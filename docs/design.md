@@ -1,6 +1,6 @@
 # carabiner 設計方針
 
-[非機能要件](non-functional-requirements.md)を満たすための構成を、環境ごとにまとめる。
+[機能要件](functional-requirements.md)と[非機能要件](non-functional-requirements.md)を満たすための設計をまとめる。
 
 ## コンテナ系クラウドでのジョブ実行の起点
 
@@ -24,6 +24,16 @@
 | リアルタイム配信 | クライアントのポーリング | クライアントのポーリング |
 | メール送信 | SMTP（招待制だけなら無効でもよい） | SMTP（招待制だけなら無効でもよい） |
 | 画像処理 | プロセス内 | プロセス内 |
+
+## DB へのアクセス
+
+SQLite と PostgreSQL のどちらも、sqlc で生成したコードから使う。
+生成するコードは、PostgreSQL では deadpool-postgres 向け、SQLite では rusqlite 向けとする。
+
+### 時刻の持ち方
+
+時刻は、UNIX 時刻のミリ秒を整数で持つ。
+SQLite には時刻の型がなく、時刻を文字列で保存すると、小数秒の有無やオフセットの違いで比較の順序が崩れるためである。
 
 ## スキーマ移行
 
