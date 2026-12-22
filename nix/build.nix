@@ -15,17 +15,11 @@ let
     inherit root;
     fileset = lib.fileset.unions [
       (craneLib.fileset.commonCargoSources root)
-      # Migrations and queries are embedded into the binary at compile time.
-      (lib.fileset.fileFilter (file: file.hasExt "sql") ../crates)
     ];
   };
 
-  # The root Cargo.toml is a virtual workspace, so name the package explicitly.
-  pname = "carabiner";
-  version = (lib.importTOML ../Cargo.toml).workspace.package.version;
-
   commonArgs = {
-    inherit src pname version;
+    inherit src;
     strictDeps = true;
     buildInputs = [ ];
     nativeBuildInputs = [ ];
@@ -38,7 +32,7 @@ let
 
   cargoArtifacts = craneLib.buildDepsOnly commonArgs;
 
-  mainProgram = "carabiner";
+  mainProgram = (craneLib.crateNameFromCargoToml { inherit src; }).pname;
 in
 craneLib.buildPackage (
   commonArgs
