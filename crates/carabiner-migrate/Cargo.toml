@@ -1,0 +1,13 @@
+[package]
+name = "carabiner-migrate"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+carabiner-db.workspace = true
+
+[dev-dependencies]
+carabiner-db = { workspace = true, features = ["testing"] }
+test-context.workspace = true
+tokio.workspace = true

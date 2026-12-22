@@ -1,12 +1,16 @@
-[package]
-name = "nix-rust-crane"
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 
-[dependencies]
-
-[dev-dependencies]
-pretty_assertions = "1.4.1"
-rstest = "0.29.1"
-proptest = "1.12.0"
+[workspace.dependencies]
+carabiner-db = { path = "crates/carabiner-db" }
+carabiner-migrate = { path = "crates/carabiner-migrate" }
+deadpool-postgres = "0.14.2"
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync"] }
+test-context = "0.5.8"
