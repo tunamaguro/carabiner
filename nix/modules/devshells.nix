@@ -11,6 +11,8 @@
         packages = [
           config.treefmt.build.wrapper
           pkgs.cargo-flamegraph
+          pkgs.sqlc
+          pkgs.postgresql_19
         ];
       };
     };

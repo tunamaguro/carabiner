@@ -1,0 +1,17 @@
+version: "2"
+plugins:
+  - name: sqlc-gen-rust
+    wasm:
+      url: https://github.com/tunamaguro/sqlc-gen-rust/releases/download/v0.1.15/sqlc-gen-rust.wasm
+      sha256: 1a209d4d158abda86b774e163c523863733baaefcd2d704646bf76dac1c0a6b3
+sql:
+  - schema: schema.sql
+    queries: queries.sql
+    engine: postgresql
+    codegen:
+      - plugin: sqlc-gen-rust
+        out: src/
+        db_crate: deadpool-postgres
+      - plugin: sqlc-gen-rust
+        out: src/
+        db_crate: rusqlite
