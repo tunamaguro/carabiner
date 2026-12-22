@@ -1,7 +1,6 @@
 # carabiner 非機能要件
 
 目的、背景課題、想定利用者と、ID と優先度（MoSCoW）の付け方は [requirements.md](requirements.md) にまとめている。
-これらの要件を満たすための構成は [design.md](design.md) にまとめている。
 
 ## 20 動作環境
 
