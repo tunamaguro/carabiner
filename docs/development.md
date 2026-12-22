@@ -4,6 +4,7 @@
 
 - マイルストーンは、GitHub のマイルストーンで管理する。各マイルストーンの説明に、目的、含める要件の ID、先に決める設計、完了の条件を書く。
 - バグや課題は、GitHub の issue で管理する。マイルストーンに関わる issue は、そのマイルストーンに割り当てる。
+- マイルストーンの実装は、PR ごとに issue を作って計画する。issue には、依存する issue、作るもの、見える結果、確かめ方を書く。
 
 マイルストーンの一覧は [GitHub のマイルストーン](https://github.com/tunamaguro/carabiner/milestones)にある。
 
