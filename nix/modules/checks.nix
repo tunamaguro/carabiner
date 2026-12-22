@@ -21,7 +21,13 @@
           }
         );
 
-        test = craneLib.cargoTest checkArgs;
+        # The sandbox has no PostgreSQL server. CI runs those tests in a separate job.
+        test = craneLib.cargoTest (
+          checkArgs
+          // {
+            cargoTestExtraArgs = "-- --skip on_postgres";
+          }
+        );
 
         audit = craneLib.cargoAudit {
           inherit src;

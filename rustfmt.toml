@@ -1,0 +1,5 @@
+edition = "2024"
+use_small_heuristics = "max"
+group_imports = "StdExternalCrate"
+imports_granularity = "Module"
+use_field_init_shorthand = true
