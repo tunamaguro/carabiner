@@ -2,9 +2,6 @@ use std::collections::BTreeMap;
 
 use crate::{Error, Migration};
 
-/// FNV-1a (64 bit) を 16 桁の小文字の 16 進数で返す。
-///
-/// 記録済みのチェックサムと比べるので、関数を変えると適用済みのマイグレーションがすべて書き換えられたことになる。
 pub(crate) fn checksum(query: &str) -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in query.bytes() {
@@ -14,7 +11,6 @@ pub(crate) fn checksum(query: &str) -> String {
     format!("{hash:016x}")
 }
 
-/// 名前で引ける形にし、名前の重複を拒む。
 pub(crate) fn index_by_name<E>(
     migrations: &[Migration],
 ) -> Result<BTreeMap<&str, &Migration>, Error<E>> {
@@ -29,7 +25,6 @@ pub(crate) fn index_by_name<E>(
     Ok(by_name)
 }
 
-/// 記録済みの `(name, checksum)` と照らし合わせ、まだ適用していないマイグレーションを名前の順に返す。
 pub(crate) fn plan<'a, E>(
     mut by_name: BTreeMap<&str, &'a Migration>,
     applied: &[(String, String)],
@@ -51,7 +46,7 @@ mod tests {
     use super::checksum;
 
     #[test]
-    fn checksum_matches_the_published_fnv1a_vectors() {
+    fn checksum_stays_fnv1a_because_databases_store_it() {
         assert_eq!(checksum(""), "cbf29ce484222325");
         assert_eq!(checksum("a"), "af63dc4c8601ec8c");
     }

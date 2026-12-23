@@ -26,7 +26,6 @@ async fn connect(config: &Config) -> Client {
     client
 }
 
-/// サーバーに使い捨ての DB を作って `test` に渡し、終わったら消す。
 async fn with_database<F, Fut>(test: F)
 where
     F: FnOnce(Config) -> Fut,
@@ -85,7 +84,6 @@ async fn table_exists(client: &Client, table: &str) -> bool {
         .get(0)
 }
 
-/// この DB で持たれているアドバイザリーロックの数。
 async fn advisory_locks(client: &Client) -> i64 {
     client
         .query_one(

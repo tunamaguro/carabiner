@@ -41,7 +41,7 @@ pub fn embed_migrations(input: TokenStream) -> TokenStream {
         }
     };
     let items = migrations.iter().map(|m| {
-        let (name, path) = (&m.name, &m.path);
+        let (name, absolute_path) = (&m.name, &m.absolute_path);
         let tx_kind = if m.preserve {
             quote!(Preserve)
         } else {
@@ -50,7 +50,7 @@ pub fn embed_migrations(input: TokenStream) -> TokenStream {
         quote! {
             ::carabiner_migrate::Migration {
                 name: ::std::borrow::Cow::Borrowed(#name),
-                query: ::std::borrow::Cow::Borrowed(::core::include_str!(#path)),
+                query: ::std::borrow::Cow::Borrowed(::core::include_str!(#absolute_path)),
                 tx_kind: ::carabiner_migrate::TransactionKind::#tx_kind,
             }
         }
@@ -66,12 +66,10 @@ pub fn embed_migrations(input: TokenStream) -> TokenStream {
 
 struct Embedded {
     name: String,
-    /// 絶対パス。
-    path: String,
+    absolute_path: String,
     preserve: bool,
 }
 
-/// `CARGO_MANIFEST_DIR` からの相対パス `relative` にある移行ファイルを、名前の順に読む。
 fn read_migrations(relative: &str) -> Result<Vec<Embedded>, String> {
     let manifest_dir =
         std::env::var("CARGO_MANIFEST_DIR").map_err(|_| "CARGO_MANIFEST_DIR is not set")?;
@@ -95,7 +93,7 @@ fn read_migrations(relative: &str) -> Result<Vec<Embedded>, String> {
             fs::read_to_string(&path).map_err(|e| format!("cannot read {path_str}: {e}"))?;
         migrations.push(Embedded {
             name: name.to_owned(),
-            path: path_str.to_owned(),
+            absolute_path: path_str.to_owned(),
             preserve: query
                 .lines()
                 .next()
@@ -106,7 +104,6 @@ fn read_migrations(relative: &str) -> Result<Vec<Embedded>, String> {
     Ok(migrations)
 }
 
-/// 拡張子を除いたファイル名が `<1 桁以上の ASCII 数字>_<空でない説明>` か。
 fn is_valid_name(stem: &str) -> bool {
     stem.split_once('_').is_some_and(|(prefix, description)| {
         !prefix.is_empty() && prefix.bytes().all(|b| b.is_ascii_digit()) && !description.is_empty()

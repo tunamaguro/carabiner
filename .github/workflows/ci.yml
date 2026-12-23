@@ -92,7 +92,6 @@ jobs:
           purge-created: 0
           purge-primary-key: never
 
-      # Runs only the ignored tests, which need a server that the nix sandbox lacks.
       - name: Test
         run: nix develop --command cargo test --workspace --locked --all-features -- --ignored
         env:

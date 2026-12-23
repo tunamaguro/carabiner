@@ -15,9 +15,7 @@ let
     inherit root;
     fileset = lib.fileset.unions [
       (craneLib.fileset.commonCargoSources root)
-      # Migrations are embedded at compile time.
       (lib.fileset.fileFilter (file: file.hasExt "sql") ../crates)
-      # Also holds a non-SQL file that the macro test expects it to skip.
       ../crates/carabiner-migrate/tests/migrations
     ];
   };
@@ -28,7 +26,6 @@ let
 
   commonArgs = {
     inherit src pname version;
-    # Driver code sits behind cargo features, so build, lint, and test every one.
     cargoExtraArgs = "--locked --workspace --all-features";
     strictDeps = true;
     buildInputs = [ ];

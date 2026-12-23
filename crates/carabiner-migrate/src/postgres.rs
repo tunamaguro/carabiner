@@ -5,8 +5,7 @@ use tokio_postgres::Client;
 use crate::plan::{checksum, index_by_name, plan};
 use crate::{AsyncMigrator, Error, Migration, TransactionKind};
 
-/// 実行中ずっと持つアドバイザリーロックの鍵。ASCII の "carabinr"。
-const LOCK_KEY: i64 = 0x6361_7261_6269_6e72;
+const LOCK_KEY: i64 = i64::from_be_bytes(*b"carabinr");
 
 const CREATE_HISTORY: &str = "CREATE TABLE IF NOT EXISTS schema_migrations (
     name TEXT PRIMARY KEY,
