@@ -9,46 +9,57 @@ fn embedded_in_a_function() -> &'static [Migration] {
     embed_migrations!("migrations")
 }
 
-fn fixture(file: &str) -> String {
-    std::fs::read_to_string(format!(
-        "{}/tests/migrations/{file}",
-        env!("CARGO_MANIFEST_DIR")
-    ))
-    .unwrap()
-}
+const FIXTURES: [(&str, &str, TransactionKind); 2] = [
+    (
+        "20250101_create_post",
+        "CREATE TABLE post (id INTEGER PRIMARY KEY);\n",
+        TransactionKind::InTx,
+    ),
+    (
+        "20250102_index_post",
+        "-- no-transaction\r\nCREATE INDEX post_id ON post (id);\n",
+        TransactionKind::Preserve,
+    ),
+];
 
-#[test]
-fn embeds_the_sql_files_directly_in_the_directory_in_name_order() {
-    let names: Vec<&str> = MIGRATIONS.iter().map(|m| m.name.as_ref()).collect();
-    assert_eq!(names, ["20250101_create_post", "20250102_index_post"]);
-}
-
-#[test]
-fn embeds_each_file_as_its_query() {
-    assert_eq!(MIGRATIONS[0].query, fixture("20250101_create_post.sql"));
-    assert_eq!(MIGRATIONS[1].query, fixture("20250102_index_post.sql"));
-}
-
-#[test]
-fn no_transaction_header_selects_preserve() {
-    assert_eq!(MIGRATIONS[0].tx_kind, TransactionKind::InTx);
-    assert_eq!(MIGRATIONS[1].tx_kind, TransactionKind::Preserve);
-}
-
-#[test]
-fn expands_to_a_static_slice_outside_a_const() {
-    let names: Vec<&str> = embedded_in_a_function()
+fn contents(migrations: &[Migration]) -> Vec<(&str, &str, TransactionKind)> {
+    migrations
         .iter()
-        .map(|m| m.name.as_ref())
-        .collect();
-    assert_eq!(names, ["20250101_create_post", "20250102_index_post"]);
+        .map(|m| (m.name.as_ref(), m.query.as_ref(), m.tx_kind))
+        .collect()
+}
+
+#[test]
+fn embeds_the_top_level_sql_files_in_name_order() {
+    assert_eq!(contents(MIGRATIONS), FIXTURES);
+    assert_eq!(contents(embedded_in_a_function()), FIXTURES);
 }
 
 #[test]
 fn resolves_the_path_from_the_calling_file() {
-    let names: Vec<&str> = from_subdir::MIGRATIONS
-        .iter()
-        .map(|m| m.name.as_ref())
-        .collect();
-    assert_eq!(names, ["20250101_create_post", "20250102_index_post"]);
+    assert_eq!(contents(from_subdir::MIGRATIONS), FIXTURES);
+}
+
+#[cfg(feature = "rusqlite")]
+#[test]
+fn embedded_migrations_apply_to_sqlite() {
+    use carabiner_migrate::Migrator;
+
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.migrate("schema_migrations", MIGRATIONS).unwrap();
+
+    let mut stmt = conn
+        .prepare(
+            "SELECT type, name FROM sqlite_master WHERE name IN ('post', 'post_id') ORDER BY name",
+        )
+        .unwrap();
+    let objects: Vec<(String, String)> = stmt
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(
+        objects,
+        [("table", "post"), ("index", "post_id")].map(|(t, n)| (t.to_owned(), n.to_owned()))
+    );
 }
