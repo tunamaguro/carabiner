@@ -4,4 +4,12 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+rusqlite = ["dep:rusqlite"]
+
 [dependencies]
+rusqlite = { workspace = true, optional = true }
+
+[[test]]
+name = "sqlite"
+required-features = ["rusqlite"]

@@ -1,27 +1,99 @@
+//! 上り方向だけのスキーマのマイグレーション。
+//!
+//! マイグレーションは [`Migration::name`] で識別し、名前の文字列順に適用する。
+//! 適用したマイグレーションは `schema_migrations` 表に、名前とクエリのチェックサムを記録する。
+//! 誤ったマイグレーションは書き換えずに、直すマイグレーションを新しく足す。
+//! 適用済みのクエリを書き換えると、チェックサムが合わずに失敗する。
+
+use std::borrow::Cow;
+use std::fmt;
+
+#[cfg(feature = "rusqlite")]
+mod plan;
+#[cfg(feature = "rusqlite")]
+mod sqlite;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransactionKind {
-    /// トランザクション中で実行する
+    /// トランザクション中で実行する。クエリと履歴の行は一緒にコミットされる。
     InTx,
-    /// 与えられたコネクションをそのまま使う
+    /// 与えられたコネクションをそのまま使う。
+    ///
+    /// トランザクションの中で実行できないクエリ（SQLite の `VACUUM`、PostgreSQL の
+    /// `CREATE INDEX CONCURRENTLY` など）に使う。クエリを実行したあとで履歴の行を書くので、
+    /// その間で止まると次の実行でもう一度実行される。何度実行しても壊れないクエリにする。
     Preserve,
 }
 
+#[derive(Debug, Clone)]
 pub struct Migration {
-    pub query: std::borrow::Cow<'static, str>,
-    pub name: std::borrow::Cow<'static, str>,
+    pub query: Cow<'static, str>,
+    /// マイグレーションの識別子。適用はこの文字列の順に行う。
+    pub name: Cow<'static, str>,
     pub tx_kind: TransactionKind,
 }
 
-// 同期でマイグレーションする
+/// 同期でマイグレーションする。
 pub trait Migrator {
     type Error: std::error::Error + Send + Sync + 'static;
+    /// まだ適用していないマイグレーションを、名前の順に適用する。
+    ///
+    /// `migrations` の並びは問わない。
     fn migrate(&mut self, migrations: &[Migration]) -> Result<(), Self::Error>;
 }
 
+/// 非同期でマイグレーションする。
 pub trait AsyncMigrator {
     type Error: std::error::Error + Send + Sync + 'static;
+    /// まだ適用していないマイグレーションを、名前の順に適用する。
+    ///
+    /// `migrations` の並びは問わない。
     fn migrate(
         &mut self,
         migrations: &[Migration],
     ) -> impl Future<Output = Result<(), Self::Error>> + Send;
 }
 
+/// マイグレーションの失敗。`E` はドライバーのエラー。
+#[derive(Debug)]
+pub enum Error<E> {
+    /// 同じ名前のマイグレーションが二つ以上ある。DB には何もしていない。
+    DuplicateName { name: String },
+    /// 適用済みのマイグレーションのクエリが、適用したあとで書き換えられた。
+    ChecksumMismatch { name: String },
+    /// 渡されたマイグレーションにない名前が、適用済みとして記録されている。
+    UnknownApplied { name: String },
+    /// マイグレーションのクエリが失敗した。
+    Migration { name: String, source: E },
+    /// 履歴の表を読み書きできなかった。
+    History(E),
+}
+
+impl<E> fmt::Display for Error<E> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::DuplicateName { name } => write!(f, "migration {name} is listed more than once"),
+            Self::ChecksumMismatch { name } => {
+                write!(f, "migration {name} was edited after it was applied")
+            }
+            Self::UnknownApplied { name } => write!(
+                f,
+                "the database has applied migration {name}, which is not in the given migrations"
+            ),
+            Self::Migration { name, .. } => write!(f, "migration {name} failed"),
+            Self::History(_) => f.write_str("could not read or write the migration history"),
+        }
+    }
+}
+
+impl<E: std::error::Error + 'static> std::error::Error for Error<E> {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Migration { source, .. } => Some(source),
+            Self::History(source) => Some(source),
+            Self::DuplicateName { .. }
+            | Self::ChecksumMismatch { .. }
+            | Self::UnknownApplied { .. } => None,
+        }
+    }
+}

@@ -1,0 +1,174 @@
+use std::borrow::Cow;
+
+use carabiner_migrate::{Error, Migration, Migrator, TransactionKind};
+use rusqlite::Connection;
+
+fn migration(name: &'static str, query: &'static str) -> Migration {
+    Migration {
+        name: Cow::Borrowed(name),
+        query: Cow::Borrowed(query),
+        tx_kind: TransactionKind::InTx,
+    }
+}
+
+fn preserve(name: &'static str, query: &'static str) -> Migration {
+    Migration {
+        tx_kind: TransactionKind::Preserve,
+        ..migration(name, query)
+    }
+}
+
+fn history(conn: &Connection) -> Vec<String> {
+    let mut stmt = conn
+        .prepare("SELECT name FROM schema_migrations ORDER BY name")
+        .unwrap();
+    stmt.query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+}
+
+fn table_exists(conn: &Connection, table: &str) -> bool {
+    conn.query_row(
+        "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+        [table],
+        |row| row.get::<_, i64>(0),
+    )
+    .unwrap()
+        == 1
+}
+
+#[test]
+fn applies_migrations_in_name_order() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    let migrations = [
+        migration("2_add_post", "INSERT INTO post (id) VALUES (1)"),
+        migration(
+            "1_create_post",
+            "CREATE TABLE post (id INTEGER PRIMARY KEY)",
+        ),
+    ];
+
+    conn.migrate(&migrations).unwrap();
+
+    assert_eq!(history(&conn), ["1_create_post", "2_add_post"]);
+    let posts: i64 = conn
+        .query_row("SELECT count(*) FROM post", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(posts, 1);
+}
+
+#[test]
+fn running_twice_applies_nothing_new() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    let migrations = [
+        migration(
+            "1_create_post",
+            "CREATE TABLE post (id INTEGER PRIMARY KEY)",
+        ),
+        migration("2_add_post", "INSERT INTO post (id) VALUES (1)"),
+    ];
+
+    conn.migrate(&migrations).unwrap();
+    conn.migrate(&migrations).unwrap();
+
+    assert_eq!(history(&conn), ["1_create_post", "2_add_post"]);
+}
+
+#[test]
+fn edited_applied_migration_fails_and_applies_nothing() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    conn.migrate(&[migration("1_create_post", "CREATE TABLE post (id INTEGER)")])
+        .unwrap();
+
+    let result = conn.migrate(&[
+        migration("1_create_post", "CREATE TABLE post (id BIGINT)"),
+        migration("2_create_user", "CREATE TABLE user (id INTEGER)"),
+    ]);
+
+    assert!(matches!(result, Err(Error::ChecksumMismatch { name }) if name == "1_create_post"));
+    assert_eq!(history(&conn), ["1_create_post"]);
+    assert!(!table_exists(&conn, "user"));
+}
+
+#[test]
+fn applied_migration_missing_from_the_list_fails() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    conn.migrate(&[
+        migration("1_create_post", "CREATE TABLE post (id INTEGER)"),
+        migration("2_create_user", "CREATE TABLE user (id INTEGER)"),
+    ])
+    .unwrap();
+
+    let result = conn.migrate(&[migration("1_create_post", "CREATE TABLE post (id INTEGER)")]);
+
+    assert!(matches!(result, Err(Error::UnknownApplied { name }) if name == "2_create_user"));
+}
+
+#[test]
+fn duplicate_names_fail_before_touching_the_database() {
+    let mut conn = Connection::open_in_memory().unwrap();
+
+    let result = conn.migrate(&[
+        migration("1_create_post", "CREATE TABLE post (id INTEGER)"),
+        migration("1_create_post", "CREATE TABLE user (id INTEGER)"),
+    ]);
+
+    assert!(matches!(result, Err(Error::DuplicateName { name }) if name == "1_create_post"));
+    assert!(!table_exists(&conn, "schema_migrations"));
+    assert!(!table_exists(&conn, "post"));
+}
+
+#[test]
+fn failed_migration_leaves_no_trace_and_a_new_one_fixes_it() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    let first = migration("1_create_post", "CREATE TABLE post (id INTEGER)");
+
+    let result = conn.migrate(&[
+        first.clone(),
+        migration(
+            "2_broken",
+            "CREATE TABLE user (id INTEGER); INSERT INTO missing VALUES (1);",
+        ),
+    ]);
+
+    assert!(matches!(result, Err(Error::Migration { name, .. }) if name == "2_broken"));
+    assert_eq!(history(&conn), ["1_create_post"]);
+    assert!(table_exists(&conn, "post"));
+    assert!(!table_exists(&conn, "user"));
+
+    conn.migrate(&[
+        first,
+        migration("3_create_user", "CREATE TABLE user (id INTEGER)"),
+    ])
+    .unwrap();
+    assert_eq!(history(&conn), ["1_create_post", "3_create_user"]);
+    assert!(table_exists(&conn, "user"));
+}
+
+#[test]
+fn preserve_runs_outside_a_transaction() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    conn.migrate(&[preserve("1_vacuum", "VACUUM")]).unwrap();
+    assert_eq!(history(&conn), ["1_vacuum"]);
+
+    let mut conn = Connection::open_in_memory().unwrap();
+    let result = conn.migrate(&[migration("1_vacuum", "VACUUM")]);
+    assert!(matches!(result, Err(Error::Migration { name, .. }) if name == "1_vacuum"));
+}
+
+#[test]
+fn pending_migration_sorting_before_an_applied_one_is_applied() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    let later = migration("2_create_user", "CREATE TABLE user (id INTEGER)");
+    conn.migrate(std::slice::from_ref(&later)).unwrap();
+
+    conn.migrate(&[
+        later,
+        migration("1_create_post", "CREATE TABLE post (id INTEGER)"),
+    ])
+    .unwrap();
+
+    assert_eq!(history(&conn), ["1_create_post", "2_create_user"]);
+    assert!(table_exists(&conn, "post"));
+}

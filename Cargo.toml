@@ -8,6 +8,8 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+
 # test utilities
 pretty_assertions = "1.4.1"
 rstest = "0.29.1"
