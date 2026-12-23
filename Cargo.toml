@@ -1,12 +1,14 @@
-[package]
-name = "nix-rust-crane"
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 
-[dependencies]
-
-[dev-dependencies]
+[workspace.dependencies]
+# test utilities
 pretty_assertions = "1.4.1"
 rstest = "0.29.1"
 proptest = "1.12.0"
