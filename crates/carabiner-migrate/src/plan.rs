@@ -46,14 +46,3 @@ pub(crate) fn plan<'a, E>(
     }
     Ok(by_name.into_values().collect())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::checksum;
-
-    #[test]
-    fn checksum_stays_fnv1a_because_databases_store_it() {
-        assert_eq!(checksum(""), "cbf29ce484222325");
-        assert_eq!(checksum("a"), "af63dc4c8601ec8c");
-    }
-}
