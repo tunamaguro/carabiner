@@ -14,6 +14,8 @@ rusqlite = { workspace = true, optional = true }
 tokio-postgres = { workspace = true, optional = true }
 
 [dev-dependencies]
+carabiner-test-db.workspace = true
+test-context.workspace = true
 tokio = { workspace = true, features = ["macros", "rt"] }
 tokio-postgres = { workspace = true, features = ["runtime"] }
 

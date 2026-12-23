@@ -57,7 +57,9 @@ name = "carabiner-migrate"
 version = "0.1.0"
 dependencies = [
  "carabiner-migrate-macro",
+ "carabiner-test-db",
  "rusqlite",
+ "test-context",
  "tokio",
  "tokio-postgres",
 ]
