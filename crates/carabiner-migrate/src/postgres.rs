@@ -2,32 +2,28 @@ use std::collections::BTreeMap;
 
 use tokio_postgres::Client;
 
-use crate::plan::{checksum, index_by_name, plan};
+use crate::plan::{checksum, fnv1a, index_by_name, plan, quote_identifier};
 use crate::{AsyncMigrator, Error, Migration, TransactionKind};
-
-const LOCK_KEY: i64 = i64::from_be_bytes(*b"carabinr");
-
-const CREATE_HISTORY: &str = "CREATE TABLE IF NOT EXISTS schema_migrations (
-    name TEXT PRIMARY KEY,
-    checksum TEXT NOT NULL,
-    applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
-)";
-
-const INSERT_HISTORY: &str = "INSERT INTO schema_migrations (name, checksum) VALUES ($1, $2)";
 
 impl AsyncMigrator for Client {
     type Error = Error<tokio_postgres::Error>;
 
     /// 同じ DB に複数のプロセスが同時にマイグレーションしてもよい。
-    /// 実行の間はセッションのアドバイザリーロックを持ち、一度に一つずつ進める。
-    async fn migrate(&mut self, migrations: &[Migration]) -> Result<(), Self::Error> {
+    /// 実行の間は、`table` から決まるキーでセッションのアドバイザリーロックを持ち、一度に一つずつ進める。
+    ///
+    /// PgBouncer のトランザクションプーリングを通すと、セッションのアドバイザリーロックで排他できない。
+    /// マイグレーションは DB に直接つないだコネクションで実行する。
+    ///
+    /// 返る future を最後まで待たずに捨てたときは、ロックを外していないので、`Client` も捨てる。
+    async fn migrate(&mut self, table: &str, migrations: &[Migration]) -> Result<(), Self::Error> {
         let by_name = index_by_name(migrations)?;
-        self.execute("SELECT pg_advisory_lock($1)", &[&LOCK_KEY])
+        let lock_key = fnv1a(table.as_bytes()).cast_signed();
+        self.execute("SELECT pg_advisory_lock($1)", &[&lock_key])
             .await
             .map_err(Error::History)?;
-        let result = migrate_locked(self, by_name).await;
+        let result = migrate_locked(self, &quote_identifier(table), by_name).await;
         let unlocked = self
-            .execute("SELECT pg_advisory_unlock($1)", &[&LOCK_KEY])
+            .execute("SELECT pg_advisory_unlock($1)", &[&lock_key])
             .await;
         match (result, unlocked) {
             (Err(e), _) => Err(e),
@@ -39,14 +35,21 @@ impl AsyncMigrator for Client {
 
 async fn migrate_locked(
     client: &mut Client,
+    table: &str,
     by_name: BTreeMap<&str, &Migration>,
 ) -> Result<(), Error<tokio_postgres::Error>> {
     client
-        .batch_execute(CREATE_HISTORY)
+        .batch_execute(&format!(
+            "CREATE TABLE IF NOT EXISTS {table} (
+                name TEXT PRIMARY KEY,
+                checksum TEXT NOT NULL,
+                applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
+            )"
+        ))
         .await
         .map_err(Error::History)?;
     let applied = client
-        .query("SELECT name, checksum FROM schema_migrations", &[])
+        .query(&format!("SELECT name, checksum FROM {table}"), &[])
         .await
         .and_then(|rows| {
             rows.iter()
@@ -54,6 +57,7 @@ async fn migrate_locked(
                 .collect::<Result<Vec<(String, String)>, _>>()
         })
         .map_err(Error::History)?;
+    let insert_history = format!("INSERT INTO {table} (name, checksum) VALUES ($1, $2)");
 
     for migration in plan(by_name, &applied)? {
         let name: &str = &migration.name;
@@ -66,7 +70,7 @@ async fn migrate_locked(
             TransactionKind::InTx => {
                 let tx = client.transaction().await.map_err(Error::History)?;
                 tx.batch_execute(&migration.query).await.map_err(failed)?;
-                tx.execute(INSERT_HISTORY, &[&name, &sum])
+                tx.execute(&insert_history, &[&name, &sum])
                     .await
                     .map_err(Error::History)?;
                 tx.commit().await.map_err(failed)?;
@@ -77,7 +81,7 @@ async fn migrate_locked(
                     .await
                     .map_err(failed)?;
                 client
-                    .execute(INSERT_HISTORY, &[&name, &sum])
+                    .execute(&insert_history, &[&name, &sum])
                     .await
                     .map_err(Error::History)?;
             }

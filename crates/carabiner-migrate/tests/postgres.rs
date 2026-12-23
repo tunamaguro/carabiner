@@ -5,6 +5,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use carabiner_migrate::{AsyncMigrator, Error, Migration, TransactionKind};
 use tokio_postgres::{Client, Config, NoTls};
 
+const TABLE: &str = "schema_migrations";
+
 fn migration(name: &'static str, query: &'static str) -> Migration {
     Migration {
         name: Cow::Borrowed(name),
@@ -64,8 +66,12 @@ where
 }
 
 async fn history(client: &Client) -> Vec<String> {
+    names(client, &format!("SELECT name FROM {TABLE} ORDER BY name")).await
+}
+
+async fn names(client: &Client, query: &str) -> Vec<String> {
     client
-        .query("SELECT name FROM schema_migrations ORDER BY name", &[])
+        .query(query, &[])
         .await
         .unwrap()
         .iter()
@@ -109,7 +115,7 @@ async fn applies_migrations_in_name_order() {
             ),
         ];
 
-        client.migrate(&migrations).await.unwrap();
+        client.migrate(TABLE, &migrations).await.unwrap();
 
         assert_eq!(history(&client).await, ["1_create_post", "2_add_post"]);
         let posts: i64 = client
@@ -135,8 +141,8 @@ async fn running_twice_applies_nothing_new() {
             migration("2_add_post", "INSERT INTO post (id) VALUES (1)"),
         ];
 
-        client.migrate(&migrations).await.unwrap();
-        client.migrate(&migrations).await.unwrap();
+        client.migrate(TABLE, &migrations).await.unwrap();
+        client.migrate(TABLE, &migrations).await.unwrap();
 
         assert_eq!(history(&client).await, ["1_create_post", "2_add_post"]);
     })
@@ -149,15 +155,21 @@ async fn edited_applied_migration_fails_and_applies_nothing() {
     with_database(|config| async move {
         let mut client = connect(&config).await;
         client
-            .migrate(&[migration("1_create_post", "CREATE TABLE post (id INTEGER)")])
+            .migrate(
+                TABLE,
+                &[migration("1_create_post", "CREATE TABLE post (id INTEGER)")],
+            )
             .await
             .unwrap();
 
         let result = client
-            .migrate(&[
-                migration("1_create_post", "CREATE TABLE post (id BIGINT)"),
-                migration("2_create_account", "CREATE TABLE account (id INTEGER)"),
-            ])
+            .migrate(
+                TABLE,
+                &[
+                    migration("1_create_post", "CREATE TABLE post (id BIGINT)"),
+                    migration("2_create_account", "CREATE TABLE account (id INTEGER)"),
+                ],
+            )
             .await;
 
         assert!(matches!(result, Err(Error::ChecksumMismatch { name }) if name == "1_create_post"));
@@ -174,18 +186,24 @@ async fn applied_migration_missing_from_the_list_is_ignored() {
         let mut client = connect(&config).await;
         let first = migration("1_create_post", "CREATE TABLE post (id INTEGER)");
         client
-            .migrate(&[
-                first.clone(),
-                migration("2_create_account", "CREATE TABLE account (id INTEGER)"),
-            ])
+            .migrate(
+                TABLE,
+                &[
+                    first.clone(),
+                    migration("2_create_account", "CREATE TABLE account (id INTEGER)"),
+                ],
+            )
             .await
             .unwrap();
 
         client
-            .migrate(&[
-                first,
-                migration("3_create_tag", "CREATE TABLE tag (id INTEGER)"),
-            ])
+            .migrate(
+                TABLE,
+                &[
+                    first,
+                    migration("3_create_tag", "CREATE TABLE tag (id INTEGER)"),
+                ],
+            )
             .await
             .unwrap();
 
@@ -205,10 +223,13 @@ async fn duplicate_names_fail_before_touching_the_database() {
         let mut client = connect(&config).await;
 
         let result = client
-            .migrate(&[
-                migration("1_create_post", "CREATE TABLE post (id INTEGER)"),
-                migration("1_create_post", "CREATE TABLE account (id INTEGER)"),
-            ])
+            .migrate(
+                TABLE,
+                &[
+                    migration("1_create_post", "CREATE TABLE post (id INTEGER)"),
+                    migration("1_create_post", "CREATE TABLE account (id INTEGER)"),
+                ],
+            )
             .await;
 
         assert!(matches!(result, Err(Error::DuplicateName { name }) if name == "1_create_post"));
@@ -226,13 +247,16 @@ async fn failed_migration_leaves_no_trace_and_a_new_one_fixes_it() {
         let first = migration("1_create_post", "CREATE TABLE post (id INTEGER)");
 
         let result = client
-            .migrate(&[
-                first.clone(),
-                migration(
-                    "2_broken",
-                    "CREATE TABLE account (id INTEGER); INSERT INTO missing VALUES (1);",
-                ),
-            ])
+            .migrate(
+                TABLE,
+                &[
+                    first.clone(),
+                    migration(
+                        "2_broken",
+                        "CREATE TABLE account (id INTEGER); INSERT INTO missing VALUES (1);",
+                    ),
+                ],
+            )
             .await;
 
         assert!(matches!(result, Err(Error::Migration { name, .. }) if name == "2_broken"));
@@ -242,10 +266,13 @@ async fn failed_migration_leaves_no_trace_and_a_new_one_fixes_it() {
         assert!(!table_exists(&client, "account").await);
 
         client
-            .migrate(&[
-                first,
-                migration("3_create_account", "CREATE TABLE account (id INTEGER)"),
-            ])
+            .migrate(
+                TABLE,
+                &[
+                    first,
+                    migration("3_create_account", "CREATE TABLE account (id INTEGER)"),
+                ],
+            )
             .await
             .unwrap();
         assert_eq!(
@@ -269,20 +296,23 @@ async fn preserve_runs_outside_a_transaction() {
         );
 
         client
-            .migrate(&[create.clone(), index.clone()])
+            .migrate(TABLE, &[create.clone(), index.clone()])
             .await
             .unwrap();
         assert_eq!(history(&client).await, ["1_create_post", "2_index_post"]);
 
         let result = client
-            .migrate(&[
-                create,
-                index,
-                migration(
-                    "3_index_post_again",
-                    "CREATE INDEX CONCURRENTLY post_id_again ON post (id)",
-                ),
-            ])
+            .migrate(
+                TABLE,
+                &[
+                    create,
+                    index,
+                    migration(
+                        "3_index_post_again",
+                        "CREATE INDEX CONCURRENTLY post_id_again ON post (id)",
+                    ),
+                ],
+            )
             .await;
         assert!(
             matches!(result, Err(Error::Migration { name, .. }) if name == "3_index_post_again")
@@ -297,13 +327,19 @@ async fn pending_migration_sorting_before_an_applied_one_is_applied() {
     with_database(|config| async move {
         let mut client = connect(&config).await;
         let later = migration("2_create_account", "CREATE TABLE account (id INTEGER)");
-        client.migrate(std::slice::from_ref(&later)).await.unwrap();
+        client
+            .migrate(TABLE, std::slice::from_ref(&later))
+            .await
+            .unwrap();
 
         client
-            .migrate(&[
-                later,
-                migration("1_create_post", "CREATE TABLE post (id INTEGER)"),
-            ])
+            .migrate(
+                TABLE,
+                &[
+                    later,
+                    migration("1_create_post", "CREATE TABLE post (id INTEGER)"),
+                ],
+            )
             .await
             .unwrap();
 
@@ -330,7 +366,8 @@ async fn concurrent_runs_apply_each_migration_once() {
             migration("2_add_post", "INSERT INTO post (id) VALUES (1)"),
         ];
 
-        let (from_a, from_b) = tokio::join!(a.migrate(&migrations), b.migrate(&migrations));
+        let (from_a, from_b) =
+            tokio::join!(a.migrate(TABLE, &migrations), b.migrate(TABLE, &migrations));
 
         from_a.unwrap();
         from_b.unwrap();
@@ -341,6 +378,31 @@ async fn concurrent_runs_apply_each_migration_once() {
             .unwrap()
             .get(0);
         assert_eq!(posts, 1);
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL; set CARABINER_TEST_POSTGRES_URL"]
+async fn records_history_in_the_given_table() {
+    with_database(|config| async move {
+        let mut client = connect(&config).await;
+        let migrations = [migration("1_create_post", "CREATE TABLE post (id INTEGER)")];
+
+        client
+            .migrate(r#"app "Migrations""#, &migrations)
+            .await
+            .unwrap();
+        client
+            .migrate(r#"app "Migrations""#, &migrations)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            names(&client, r#"SELECT name FROM "app ""Migrations""""#).await,
+            ["1_create_post"]
+        );
+        assert!(!table_exists(&client, "schema_migrations").await);
     })
     .await;
 }

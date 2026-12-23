@@ -1,7 +1,7 @@
 //! 上り方向だけのスキーマのマイグレーション。
 //!
 //! マイグレーションは [`Migration::name`] で識別し、名前の文字列順に適用する。
-//! 適用したマイグレーションは `schema_migrations` 表に、名前とクエリのチェックサムを記録する。
+//! 適用したマイグレーションは、呼び出す側が名前を決める履歴の表に、名前とクエリのチェックサムを記録する。
 //! 誤ったマイグレーションは書き換えずに、直すマイグレーションを新しく足す。
 //! 適用済みのクエリを書き換えると、チェックサムが合わずに失敗する。
 //!
@@ -53,7 +53,10 @@ pub trait Migrator {
     /// まだ適用していないマイグレーションを、名前の順に適用する。
     ///
     /// `migrations` の並びは問わない。適用済みとして記録されていて `migrations` にない名前は無視する。
-    fn migrate(&mut self, migrations: &[Migration]) -> Result<(), Self::Error>;
+    ///
+    /// `table` は履歴の表の名前（例: `schema_migrations`）。ない場合は作る。
+    /// 識別子として引用符で囲むので、文字列がそのまま一つの表の名前になる。`.` でスキーマは指定できない。
+    fn migrate(&mut self, table: &str, migrations: &[Migration]) -> Result<(), Self::Error>;
 }
 
 /// 非同期でマイグレーションする。
@@ -62,8 +65,12 @@ pub trait AsyncMigrator {
     /// まだ適用していないマイグレーションを、名前の順に適用する。
     ///
     /// `migrations` の並びは問わない。適用済みとして記録されていて `migrations` にない名前は無視する。
+    ///
+    /// `table` は履歴の表の名前（例: `schema_migrations`）。ない場合は作る。
+    /// 識別子として引用符で囲むので、文字列がそのまま一つの表の名前になる。`.` でスキーマは指定できない。
     fn migrate(
         &mut self,
+        table: &str,
         migrations: &[Migration],
     ) -> impl Future<Output = Result<(), Self::Error>> + Send;
 }

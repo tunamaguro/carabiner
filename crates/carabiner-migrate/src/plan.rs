@@ -2,13 +2,21 @@ use std::collections::BTreeMap;
 
 use crate::{Error, Migration};
 
-pub(crate) fn checksum(query: &str) -> String {
+pub(crate) fn fnv1a(bytes: &[u8]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in query.bytes() {
+    for &byte in bytes {
         hash ^= u64::from(byte);
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
-    format!("{hash:016x}")
+    hash
+}
+
+pub(crate) fn checksum(query: &str) -> String {
+    format!("{:016x}", fnv1a(query.as_bytes()))
+}
+
+pub(crate) fn quote_identifier(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
 }
 
 pub(crate) fn index_by_name<E>(
