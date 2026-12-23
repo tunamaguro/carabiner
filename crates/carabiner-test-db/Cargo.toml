@@ -1,0 +1,11 @@
+[package]
+name = "carabiner-test-db"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+test-context.workspace = true
+tokio = { workspace = true, features = ["rt"] }
+tokio-postgres = { workspace = true, features = ["runtime"] }

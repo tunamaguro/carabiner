@@ -9,6 +9,7 @@ license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
 carabiner-migrate-macro = { path = "crates/carabiner-migrate-macro" }
+carabiner-test-db = { path = "crates/carabiner-test-db" }
 quote = "1.0.47"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 syn = { version = "3.0.10", default-features = false, features = [
@@ -22,3 +23,4 @@ tokio-postgres = { version = "0.7.19", default-features = false }
 pretty_assertions = "1.4.1"
 rstest = "0.29.1"
 proptest = "1.12.0"
+test-context = "0.5.8"
