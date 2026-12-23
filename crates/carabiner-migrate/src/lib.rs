@@ -35,6 +35,8 @@ pub enum TransactionKind {
     /// PostgreSQL は、複数の文を含むクエリを一つのトランザクションとして実行する。
     /// `CREATE INDEX CONCURRENTLY` は、それだけを一つのマイグレーションにする。
     ///
+    /// SQLite では書き込みのロックを持たずに実行するので、同時に二つの実行が同じマイグレーションを実行することがある。
+    ///
     /// [`embed_migrations!`] では、1 行目が `-- no-transaction` のファイルがこれになる。
     Preserve,
 }

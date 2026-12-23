@@ -1,4 +1,6 @@
 use std::borrow::Cow;
+use std::sync::Barrier;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use carabiner_migrate::{Error, Migration, Migrator, TransactionKind};
 use rusqlite::Connection;
@@ -224,4 +226,55 @@ fn records_history_in_the_given_table() {
         ["1_create_post"]
     );
     assert!(!table_exists(&conn, "schema_migrations"));
+}
+
+#[test]
+fn concurrent_runs_apply_each_migration_once() {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .subsec_nanos();
+    let path = std::env::temp_dir().join(format!(
+        "carabiner_migrate_{}_{nanos}.sqlite",
+        std::process::id()
+    ));
+    let migrations = [
+        migration("1_create_post", "CREATE TABLE post (id INTEGER)"),
+        migration(
+            "2_fill_post",
+            "INSERT INTO post (id) WITH RECURSIVE n(i) AS \
+             (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1500000) SELECT i FROM n",
+        ),
+        migration("3_add_post", "INSERT INTO post (id) VALUES (0)"),
+    ];
+    Connection::open(&path)
+        .unwrap()
+        .migrate(TABLE, &migrations[..1])
+        .unwrap();
+    let barrier = Barrier::new(2);
+
+    let results = std::thread::scope(|scope| {
+        let run = || {
+            let mut conn = Connection::open(&path).unwrap();
+            conn.busy_timeout(Duration::from_secs(60)).unwrap();
+            barrier.wait();
+            conn.migrate(TABLE, &migrations)
+        };
+        let a = scope.spawn(run);
+        let b = scope.spawn(run);
+        [a.join().unwrap(), b.join().unwrap()]
+    });
+
+    let conn = Connection::open(&path).unwrap();
+    let history = history(&conn);
+    let posts: i64 = conn
+        .query_row("SELECT count(*) FROM post", [], |row| row.get(0))
+        .unwrap();
+    drop(conn);
+    std::fs::remove_file(&path).unwrap();
+    for result in results {
+        result.unwrap();
+    }
+    assert_eq!(history, ["1_create_post", "2_fill_post", "3_add_post"]);
+    assert_eq!(posts, 1_500_001);
 }
