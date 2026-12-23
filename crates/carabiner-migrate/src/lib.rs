@@ -52,7 +52,7 @@ pub trait Migrator {
     type Error: std::error::Error + Send + Sync + 'static;
     /// まだ適用していないマイグレーションを、名前の順に適用する。
     ///
-    /// `migrations` の並びは問わない。
+    /// `migrations` の並びは問わない。適用済みとして記録されていて `migrations` にない名前は無視する。
     fn migrate(&mut self, migrations: &[Migration]) -> Result<(), Self::Error>;
 }
 
@@ -61,7 +61,7 @@ pub trait AsyncMigrator {
     type Error: std::error::Error + Send + Sync + 'static;
     /// まだ適用していないマイグレーションを、名前の順に適用する。
     ///
-    /// `migrations` の並びは問わない。
+    /// `migrations` の並びは問わない。適用済みとして記録されていて `migrations` にない名前は無視する。
     fn migrate(
         &mut self,
         migrations: &[Migration],
@@ -75,8 +75,6 @@ pub enum Error<E> {
     DuplicateName { name: String },
     /// 適用済みのマイグレーションのクエリが、適用したあとで書き換えられた。
     ChecksumMismatch { name: String },
-    /// 渡されたマイグレーションにない名前が、適用済みとして記録されている。
-    UnknownApplied { name: String },
     /// マイグレーションのクエリが失敗した。
     Migration { name: String, source: E },
     /// 履歴の表を読み書きできなかった。
@@ -90,10 +88,6 @@ impl<E> fmt::Display for Error<E> {
             Self::ChecksumMismatch { name } => {
                 write!(f, "migration {name} was edited after it was applied")
             }
-            Self::UnknownApplied { name } => write!(
-                f,
-                "the database has applied migration {name}, which is not in the given migrations"
-            ),
             Self::Migration { name, .. } => write!(f, "migration {name} failed"),
             Self::History(_) => f.write_str("could not read or write the migration history"),
         }
@@ -105,9 +99,7 @@ impl<E: std::error::Error + 'static> std::error::Error for Error<E> {
         match self {
             Self::Migration { source, .. } => Some(source),
             Self::History(source) => Some(source),
-            Self::DuplicateName { .. }
-            | Self::ChecksumMismatch { .. }
-            | Self::UnknownApplied { .. } => None,
+            Self::DuplicateName { .. } | Self::ChecksumMismatch { .. } => None,
         }
     }
 }

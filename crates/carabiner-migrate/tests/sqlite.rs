@@ -92,17 +92,26 @@ fn edited_applied_migration_fails_and_applies_nothing() {
 }
 
 #[test]
-fn applied_migration_missing_from_the_list_fails() {
+fn applied_migration_missing_from_the_list_is_ignored() {
     let mut conn = Connection::open_in_memory().unwrap();
+    let first = migration("1_create_post", "CREATE TABLE post (id INTEGER)");
     conn.migrate(&[
-        migration("1_create_post", "CREATE TABLE post (id INTEGER)"),
+        first.clone(),
         migration("2_create_user", "CREATE TABLE user (id INTEGER)"),
     ])
     .unwrap();
 
-    let result = conn.migrate(&[migration("1_create_post", "CREATE TABLE post (id INTEGER)")]);
+    conn.migrate(&[
+        first,
+        migration("3_create_tag", "CREATE TABLE tag (id INTEGER)"),
+    ])
+    .unwrap();
 
-    assert!(matches!(result, Err(Error::UnknownApplied { name }) if name == "2_create_user"));
+    assert_eq!(
+        history(&conn),
+        ["1_create_post", "2_create_user", "3_create_tag"]
+    );
+    assert!(table_exists(&conn, "tag"));
 }
 
 #[test]

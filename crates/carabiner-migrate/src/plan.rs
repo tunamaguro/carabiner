@@ -30,12 +30,10 @@ pub(crate) fn plan<'a, E>(
     applied: &[(String, String)],
 ) -> Result<Vec<&'a Migration>, Error<E>> {
     for (name, sum) in applied {
-        match by_name.remove(name.as_str()) {
-            Some(migration) if checksum(&migration.query) != *sum => {
-                return Err(Error::ChecksumMismatch { name: name.clone() });
-            }
-            Some(_) => {}
-            None => return Err(Error::UnknownApplied { name: name.clone() }),
+        if let Some(migration) = by_name.remove(name.as_str())
+            && checksum(&migration.query) != *sum
+        {
+            return Err(Error::ChecksumMismatch { name: name.clone() });
         }
     }
     Ok(by_name.into_values().collect())

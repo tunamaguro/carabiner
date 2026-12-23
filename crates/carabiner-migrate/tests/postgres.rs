@@ -169,24 +169,31 @@ async fn edited_applied_migration_fails_and_applies_nothing() {
 
 #[tokio::test]
 #[ignore = "needs PostgreSQL; set CARABINER_TEST_POSTGRES_URL"]
-async fn applied_migration_missing_from_the_list_fails() {
+async fn applied_migration_missing_from_the_list_is_ignored() {
     with_database(|config| async move {
         let mut client = connect(&config).await;
+        let first = migration("1_create_post", "CREATE TABLE post (id INTEGER)");
         client
             .migrate(&[
-                migration("1_create_post", "CREATE TABLE post (id INTEGER)"),
+                first.clone(),
                 migration("2_create_account", "CREATE TABLE account (id INTEGER)"),
             ])
             .await
             .unwrap();
 
-        let result = client
-            .migrate(&[migration("1_create_post", "CREATE TABLE post (id INTEGER)")])
-            .await;
+        client
+            .migrate(&[
+                first,
+                migration("3_create_tag", "CREATE TABLE tag (id INTEGER)"),
+            ])
+            .await
+            .unwrap();
 
-        assert!(
-            matches!(result, Err(Error::UnknownApplied { name }) if name == "2_create_account")
+        assert_eq!(
+            history(&client).await,
+            ["1_create_post", "2_create_account", "3_create_tag"]
         );
+        assert!(table_exists(&client, "tag").await);
     })
     .await;
 }
