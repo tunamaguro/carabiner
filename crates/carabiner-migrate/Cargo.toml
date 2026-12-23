@@ -9,6 +9,7 @@ rusqlite = ["dep:rusqlite"]
 tokio-postgres = ["dep:tokio-postgres"]
 
 [dependencies]
+carabiner-migrate-macro.workspace = true
 rusqlite = { workspace = true, optional = true }
 tokio-postgres = { workspace = true, optional = true }
 

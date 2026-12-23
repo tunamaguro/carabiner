@@ -4,9 +4,16 @@
 //! 適用したマイグレーションは `schema_migrations` 表に、名前とクエリのチェックサムを記録する。
 //! 誤ったマイグレーションは書き換えずに、直すマイグレーションを新しく足す。
 //! 適用済みのクエリを書き換えると、チェックサムが合わずに失敗する。
+//!
+//! ドライバーは feature で有効にする。
+//!
+//! - `rusqlite`: `rusqlite::Connection` の [`Migrator`]
+//! - `tokio-postgres`: `tokio_postgres::Client` の [`AsyncMigrator`]
 
 use std::borrow::Cow;
 use std::fmt;
+
+pub use carabiner_migrate_macro::embed_migrations;
 
 #[cfg(any(feature = "rusqlite", feature = "tokio-postgres"))]
 mod plan;
@@ -24,6 +31,8 @@ pub enum TransactionKind {
     /// トランザクションの中で実行できないクエリ（SQLite の `VACUUM`、PostgreSQL の
     /// `CREATE INDEX CONCURRENTLY` など）に使う。クエリを実行したあとで履歴の行を書くので、
     /// その間で止まると次の実行でもう一度実行される。何度実行しても壊れないクエリにする。
+    ///
+    /// [`embed_migrations!`] では、1 行目が `-- no-transaction` のファイルがこれになる。
     Preserve,
 }
 

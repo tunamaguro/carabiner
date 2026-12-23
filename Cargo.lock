@@ -56,6 +56,7 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 name = "carabiner-migrate"
 version = "0.1.0"
 dependencies = [
+ "carabiner-migrate-macro",
  "rusqlite",
  "tokio",
  "tokio-postgres",
@@ -64,6 +65,10 @@ dependencies = [
 [[package]]
 name = "carabiner-migrate-macro"
 version = "0.1.0"
+dependencies = [
+ "quote",
+ "syn",
+]
 
 [[package]]
 name = "cc"
