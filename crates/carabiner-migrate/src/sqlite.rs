@@ -66,7 +66,6 @@ impl Migrator for Connection {
     }
 }
 
-/// `name` が `sum` のチェックサムで記録済みなら `true` を返す。違うチェックサムで記録済みなら [`Error::ChecksumMismatch`] を返す。
 fn is_recorded(
     conn: &Connection,
     select_checksum: &str,

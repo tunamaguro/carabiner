@@ -19,7 +19,6 @@ syn = { version = "3.0.10", default-features = false, features = [
 tokio = "1.55.0"
 tokio-postgres = { version = "0.7.19", default-features = false }
 
-# test utilities
 pretty_assertions = "1.4.1"
 rstest = "0.29.1"
 proptest = "1.12.0"

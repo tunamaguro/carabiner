@@ -73,7 +73,6 @@ pub fn embed_migrations(input: TokenStream) -> TokenStream {
     .into()
 }
 
-/// マクロを呼んだファイルのディレクトリ。rust-analyzer の中では分からないので `None` を返す。
 fn caller_dir() -> Result<Option<PathBuf>, String> {
     let Some(file) = Span::call_site().local_file() else {
         if std::env::var_os("RUST_ANALYZER_INTERNALS_DO_NOT_USE").is_some() {
