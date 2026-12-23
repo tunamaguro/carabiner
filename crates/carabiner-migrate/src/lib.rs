@@ -8,8 +8,10 @@
 use std::borrow::Cow;
 use std::fmt;
 
-#[cfg(feature = "rusqlite")]
+#[cfg(any(feature = "rusqlite", feature = "tokio-postgres"))]
 mod plan;
+#[cfg(feature = "tokio-postgres")]
+mod postgres;
 #[cfg(feature = "rusqlite")]
 mod sqlite;
 

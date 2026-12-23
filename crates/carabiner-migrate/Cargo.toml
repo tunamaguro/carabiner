@@ -6,10 +6,20 @@ license.workspace = true
 
 [features]
 rusqlite = ["dep:rusqlite"]
+tokio-postgres = ["dep:tokio-postgres"]
 
 [dependencies]
 rusqlite = { workspace = true, optional = true }
+tokio-postgres = { workspace = true, optional = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }
+tokio-postgres = { workspace = true, features = ["runtime"] }
 
 [[test]]
 name = "sqlite"
 required-features = ["rusqlite"]
+
+[[test]]
+name = "postgres"
+required-features = ["tokio-postgres"]
