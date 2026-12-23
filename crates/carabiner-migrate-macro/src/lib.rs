@@ -1,9 +1,9 @@
 //! `carabiner-migrate` の `embed_migrations!` マクロ。`carabiner_migrate::embed_migrations` から使う。
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use proc_macro::TokenStream;
+use proc_macro::{Span, TokenStream};
 use quote::quote;
 use syn::{LitStr, parse_macro_input};
 
@@ -11,10 +11,11 @@ use syn::{LitStr, parse_macro_input};
 ///
 /// ```ignore
 /// const MIGRATIONS: &[carabiner_migrate::Migration] =
-///     carabiner_migrate::embed_migrations!("migrations");
+///     carabiner_migrate::embed_migrations!("../migrations");
 /// ```
 ///
-/// - パスは、呼び出す crate の `CARGO_MANIFEST_DIR` からの相対パスで書く。
+/// - パスは `include_str!` と同じく、マクロを呼ぶファイルのディレクトリからの相対パスで書く。
+///   絶対パスはそのまま使う。
 /// - ディレクトリの直下にある `*.sql` ファイルだけを読み、ほかは無視する。サブディレクトリは読まない。
 /// - ファイル名は `<1 桁以上の数字>_<説明>.sql`（例: `20250101_create_post.sql`）にする。
 ///   拡張子を除いたファイル名が `Migration::name` になる。
@@ -22,17 +23,25 @@ use syn::{LitStr, parse_macro_input};
 ///
 /// ファイルの中身は `include_str!` で埋め込むので、ファイルを書き換えると crate は作り直される。
 /// しかし、ディレクトリにファイルを足しても、このマクロからは cargo に知らせられない。
-/// 呼び出す crate に次の `build.rs` を置く。
+/// 呼び出す crate に `build.rs` を置き、ディレクトリを `rerun-if-changed` で知らせる。
+/// このパスは crate のルート（`Cargo.toml` のあるディレクトリ）からの相対パスになる。
+/// 上の例を `src/lib.rs` で呼ぶなら、次のように書く。
 ///
 /// ```ignore
 /// fn main() {
 ///     println!("cargo:rerun-if-changed=migrations");
 /// }
 /// ```
+///
+/// rust-analyzer は呼び出し元のファイルの場所をマクロに渡さないので、そこでは空のスライスに展開する。
 #[proc_macro]
 pub fn embed_migrations(input: TokenStream) -> TokenStream {
     let dir = parse_macro_input!(input as LitStr);
-    let migrations = match read_migrations(&dir.value()) {
+    let migrations = caller_dir().and_then(|caller| match caller {
+        Some(caller) => read_migrations(&caller.join(dir.value())),
+        None => Ok(Vec::new()),
+    });
+    let migrations = match migrations {
         Ok(migrations) => migrations,
         Err(message) => {
             return syn::Error::new(dir.span(), message)
@@ -64,19 +73,33 @@ pub fn embed_migrations(input: TokenStream) -> TokenStream {
     .into()
 }
 
+/// マクロを呼んだファイルのディレクトリ。rust-analyzer の中では分からないので `None` を返す。
+fn caller_dir() -> Result<Option<PathBuf>, String> {
+    let Some(file) = Span::call_site().local_file() else {
+        if std::env::var_os("RUST_ANALYZER_INTERNALS_DO_NOT_USE").is_some() {
+            return Ok(None);
+        }
+        return Err("cannot find the file that calls embed_migrations!".to_owned());
+    };
+    let cwd = std::env::current_dir()
+        .map_err(|e| format!("cannot read the compiler's working directory: {e}"))?;
+    let file = cwd.join(file);
+    let dir = file
+        .parent()
+        .ok_or_else(|| format!("{} has no parent directory", file.display()))?;
+    Ok(Some(dir.to_owned()))
+}
+
 struct Embedded {
     name: String,
     absolute_path: String,
     preserve: bool,
 }
 
-fn read_migrations(relative: &str) -> Result<Vec<Embedded>, String> {
-    let manifest_dir =
-        std::env::var("CARGO_MANIFEST_DIR").map_err(|_| "CARGO_MANIFEST_DIR is not set")?;
-    let dir = Path::new(&manifest_dir).join(relative);
+fn read_migrations(dir: &Path) -> Result<Vec<Embedded>, String> {
     let unreadable = |e| format!("cannot read migration directory {}: {e}", dir.display());
     let mut migrations = Vec::new();
-    for entry in fs::read_dir(&dir).map_err(unreadable)? {
+    for entry in fs::read_dir(dir).map_err(unreadable)? {
         let path = entry.map_err(unreadable)?.path();
         if !path.is_file() || path.extension().is_none_or(|ext| ext != "sql") {
             continue;

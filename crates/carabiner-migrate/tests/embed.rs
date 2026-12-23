@@ -1,9 +1,12 @@
 use carabiner_migrate::{Migration, TransactionKind, embed_migrations};
 
-const MIGRATIONS: &[Migration] = embed_migrations!("tests/migrations");
+#[path = "embed/from_subdir.rs"]
+mod from_subdir;
+
+const MIGRATIONS: &[Migration] = embed_migrations!("migrations");
 
 fn embedded_in_a_function() -> &'static [Migration] {
-    embed_migrations!("tests/migrations")
+    embed_migrations!("migrations")
 }
 
 fn fixture(file: &str) -> String {
@@ -35,6 +38,15 @@ fn no_transaction_header_selects_preserve() {
 #[test]
 fn expands_to_a_static_slice_outside_a_const() {
     let names: Vec<&str> = embedded_in_a_function()
+        .iter()
+        .map(|m| m.name.as_ref())
+        .collect();
+    assert_eq!(names, ["20250101_create_post", "20250102_index_post"]);
+}
+
+#[test]
+fn resolves_the_path_from_the_calling_file() {
+    let names: Vec<&str> = from_subdir::MIGRATIONS
         .iter()
         .map(|m| m.name.as_ref())
         .collect();
