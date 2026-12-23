@@ -32,6 +32,9 @@ pub enum TransactionKind {
     /// `CREATE INDEX CONCURRENTLY` など）に使う。クエリを実行したあとで履歴の行を書くので、
     /// その間で止まると次の実行でもう一度実行される。何度実行しても壊れないクエリにする。
     ///
+    /// PostgreSQL は、複数の文を含むクエリを一つのトランザクションとして実行する。
+    /// `CREATE INDEX CONCURRENTLY` は、それだけを一つのマイグレーションにする。
+    ///
     /// [`embed_migrations!`] では、1 行目が `-- no-transaction` のファイルがこれになる。
     Preserve,
 }
