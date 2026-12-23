@@ -33,11 +33,6 @@ pub struct PostgresDatabase {
 }
 
 impl PostgresDatabase {
-    /// このデータベースに接続する設定。
-    pub fn config(&self) -> &Config {
-        &self.config
-    }
-
     /// このデータベースに接続する。コネクションを動かすタスクは tokio のランタイムに spawn する。
     pub async fn connect(&self) -> Client {
         connect(&self.config).await
