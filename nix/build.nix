@@ -15,11 +15,21 @@ let
     inherit root;
     fileset = lib.fileset.unions [
       (craneLib.fileset.commonCargoSources root)
+      # Migrations are embedded at compile time.
+      (lib.fileset.fileFilter (file: file.hasExt "sql") ../crates)
+      # Also holds a non-SQL file that the macro test expects it to skip.
+      ../crates/carabiner-migrate/tests/migrations
     ];
   };
 
+  # The root Cargo.toml is a virtual workspace, so name the package explicitly.
+  pname = "carabiner";
+  version = (lib.importTOML ../Cargo.toml).workspace.package.version;
+
   commonArgs = {
-    inherit src;
+    inherit src pname version;
+    # Driver code sits behind cargo features, so build, lint, and test every one.
+    cargoExtraArgs = "--locked --workspace --all-features";
     strictDeps = true;
     buildInputs = [ ];
     nativeBuildInputs = [ ];
@@ -31,8 +41,6 @@ let
   };
 
   cargoArtifacts = craneLib.buildDepsOnly commonArgs;
-
-  mainProgram = (craneLib.crateNameFromCargoToml { inherit src; }).pname;
 in
 craneLib.buildPackage (
   commonArgs
@@ -50,7 +58,5 @@ craneLib.buildPackage (
         rustToolchain
         ;
     };
-
-    meta = { inherit mainProgram; };
   }
 )
