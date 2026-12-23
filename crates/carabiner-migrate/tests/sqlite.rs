@@ -3,11 +3,14 @@ use std::sync::Barrier;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use carabiner_migrate::{Error, Migration, Migrator, TransactionKind};
-use common::{Model, TABLE, log_insert, migration, quoted};
+use common::{Deploy, Model, Query, TABLE, log_insert, migration, quoted};
 use proptest::prelude::*;
+use proptest::sample::Index;
 use rusqlite::Connection;
 
 mod common;
+
+const UNIVERSE: usize = 6;
 
 const CREATE_LOG: &str =
     "CREATE TABLE log (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL)";
@@ -46,19 +49,52 @@ fn history(conn: &Connection, table: &str) -> BTreeSet<String> {
         .collect()
 }
 
+fn query() -> impl Strategy<Value = Query> {
+    prop_oneof![
+        6 => Just(Query::Original),
+        1 => Just(Query::Edited),
+        1 => Just(Query::Failing),
+    ]
+}
+
+fn deploy() -> impl Strategy<Value = Deploy> {
+    let picked = prop::collection::vec(prop::option::weighted(0.7, query()), UNIVERSE);
+    let duplicate = prop::option::weighted(0.1, (any::<Index>(), query()));
+    (picked, duplicate)
+        .prop_map(|(picked, duplicate)| {
+            let mut deploy: Deploy = picked
+                .into_iter()
+                .enumerate()
+                .filter_map(|(i, query)| Some((format!("{i:03}_m"), query?)))
+                .collect();
+            if let Some((index, query)) = duplicate
+                && !deploy.is_empty()
+            {
+                let name = deploy[index.index(deploy.len())].0.clone();
+                deploy.push((name, query));
+            }
+            deploy
+        })
+        .prop_shuffle()
+}
+
+fn deploys() -> impl Strategy<Value = Vec<Deploy>> {
+    prop::collection::vec(deploy(), 1..=6)
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(128))]
 
     #[test]
-    fn every_deploy_does_what_the_model_says(deploys in common::deploys()) {
+    fn every_deploy_does_what_the_model_says(deploys in deploys()) {
         let mut conn = database();
         let mut model = Model::default();
         for deploy in &deploys {
             let migrations = common::migrations(deploy);
             for _ in 0..2 {
-                model.deploy(deploy).check(&conn.migrate(TABLE, &migrations))?;
-                prop_assert_eq!(log(&conn), model.log());
-                prop_assert_eq!(history(&conn, TABLE), model.history());
+                model.deploy(deploy).assert_matches(&conn.migrate(TABLE, &migrations));
+                assert_eq!(log(&conn), model.log());
+                assert_eq!(history(&conn, TABLE), model.history());
             }
         }
     }

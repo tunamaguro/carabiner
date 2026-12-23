@@ -1,10 +1,9 @@
-use std::cell::Cell;
 use std::collections::BTreeSet;
 
 use carabiner_migrate::{AsyncMigrator, Migration, TransactionKind};
 use carabiner_test_db::PostgresDatabase;
-use common::{Model, TABLE, log_insert, migration, quoted};
-use proptest::prelude::*;
+use common::Query::{Edited, Failing, Original};
+use common::{Deploy, Model, Query, TABLE, log_insert, migration, quoted};
 use test_context::test_context;
 use tokio::task::JoinSet;
 use tokio_postgres::Client;
@@ -52,43 +51,95 @@ async fn database(db: &PostgresDatabase) -> Client {
     client
 }
 
+fn deploy(migrations: &[(&str, Query)]) -> Deploy {
+    migrations
+        .iter()
+        .map(|&(name, query)| (name.to_owned(), query))
+        .collect()
+}
+
+async fn assert_deploys_follow_the_model(db: &PostgresDatabase, deploys: &[Deploy]) {
+    let mut client = database(db).await;
+    let mut model = Model::default();
+    for deploy in deploys {
+        let migrations = common::migrations(deploy);
+        for _ in 0..2 {
+            model
+                .deploy(deploy)
+                .assert_matches(&client.migrate(TABLE, &migrations).await);
+            assert_eq!(log(&client).await, model.log());
+            assert_eq!(history(&client, TABLE).await, model.history());
+        }
+    }
+}
+
 #[test_context(PostgresDatabase)]
 #[tokio::test]
-async fn every_deploy_does_what_the_model_says(db: &PostgresDatabase) {
-    std::thread::scope(|scope| {
-        scope.spawn(|| {
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap();
-            let case = Cell::new(0);
-            proptest!(ProptestConfig::with_cases(24), |(deploys in common::deploys())| {
-                case.set(case.get() + 1);
-                let schema = format!("case_{}", case.get());
-                runtime.block_on(async {
-                    let mut client = db.connect().await;
-                    client
-                        .batch_execute(&format!(
-                            "CREATE SCHEMA {schema}; SET search_path TO {schema}; {CREATE_LOG}"
-                        ))
-                        .await
-                        .unwrap();
-                    let mut model = Model::default();
-                    for deploy in &deploys {
-                        let migrations = common::migrations(deploy);
-                        for _ in 0..2 {
-                            model
-                                .deploy(deploy)
-                                .check(&client.migrate(TABLE, &migrations).await)?;
-                            prop_assert_eq!(log(&client).await, model.log());
-                            prop_assert_eq!(history(&client, TABLE).await, model.history());
-                        }
-                    }
-                    Ok(())
-                })?;
-            });
-        });
-    });
+async fn shuffled_migrations_apply_in_name_order(db: &PostgresDatabase) {
+    let deploys = [deploy(&[
+        ("003_m", Original),
+        ("001_m", Original),
+        ("002_m", Original),
+    ])];
+    assert_deploys_follow_the_model(db, &deploys).await;
+}
+
+#[test_context(PostgresDatabase)]
+#[tokio::test]
+async fn a_new_name_sorting_before_an_applied_one_still_applies(db: &PostgresDatabase) {
+    let deploys = [
+        deploy(&[("002_m", Original)]),
+        deploy(&[("002_m", Original), ("001_m", Original)]),
+    ];
+    assert_deploys_follow_the_model(db, &deploys).await;
+}
+
+#[test_context(PostgresDatabase)]
+#[tokio::test]
+async fn applied_names_missing_from_the_list_are_ignored(db: &PostgresDatabase) {
+    let deploys = [
+        deploy(&[("001_m", Original), ("002_m", Original)]),
+        deploy(&[("001_m", Original), ("003_m", Original)]),
+    ];
+    assert_deploys_follow_the_model(db, &deploys).await;
+}
+
+#[test_context(PostgresDatabase)]
+#[tokio::test]
+async fn a_failed_migration_leaves_no_trace_until_a_later_deploy_fixes_it(db: &PostgresDatabase) {
+    let deploys = [
+        deploy(&[("001_m", Original), ("002_m", Failing), ("003_m", Original)]),
+        deploy(&[
+            ("001_m", Original),
+            ("002_m", Original),
+            ("003_m", Original),
+        ]),
+    ];
+    assert_deploys_follow_the_model(db, &deploys).await;
+}
+
+#[test_context(PostgresDatabase)]
+#[tokio::test]
+async fn editing_an_applied_migration_changes_nothing(db: &PostgresDatabase) {
+    let deploys = [
+        deploy(&[("001_m", Original)]),
+        deploy(&[("001_m", Edited), ("002_m", Original)]),
+    ];
+    assert_deploys_follow_the_model(db, &deploys).await;
+}
+
+#[test_context(PostgresDatabase)]
+#[tokio::test]
+async fn a_duplicate_name_changes_nothing(db: &PostgresDatabase) {
+    let deploys = [
+        deploy(&[("001_m", Original)]),
+        deploy(&[
+            ("002_m", Original),
+            ("001_m", Original),
+            ("002_m", Original),
+        ]),
+    ];
+    assert_deploys_follow_the_model(db, &deploys).await;
 }
 
 #[test_context(PostgresDatabase)]

@@ -1,16 +1,12 @@
-//! SQLite と PostgreSQL のテストで共有する、利用者から見たマイグレーションの約束のモデルと、その入力の生成。
+//! SQLite と PostgreSQL のテストで共有する、利用者から見たマイグレーションの約束のモデル。
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
 
 use carabiner_migrate::{Error, Migration, TransactionKind};
-use proptest::prelude::*;
-use proptest::sample::Index;
 
 pub const TABLE: &str = "schema_migrations";
-
-const UNIVERSE: usize = 6;
 
 /// マイグレーションのクエリの版。`Original` と `Edited` は同じ効果で、チェックサムだけが違う。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,7 +62,7 @@ pub enum Expected {
 }
 
 impl Expected {
-    pub fn check<E: Debug>(&self, actual: &Result<(), Error<E>>) -> Result<(), TestCaseError> {
+    pub fn assert_matches<E: Debug>(&self, actual: &Result<(), Error<E>>) {
         let matches = match (self, actual) {
             (Self::Applied, Ok(())) => true,
             (Self::DuplicateName(expected), Err(Error::DuplicateName { name })) => expected == name,
@@ -76,8 +72,7 @@ impl Expected {
             (Self::Migration(expected), Err(Error::Migration { name, .. })) => expected == name,
             _ => false,
         };
-        prop_assert!(matches, "expected {:?}, got {:?}", self, actual);
-        Ok(())
+        assert!(matches, "expected {self:?}, got {actual:?}");
     }
 }
 
@@ -123,37 +118,4 @@ impl Model {
     pub fn history(&self) -> BTreeSet<String> {
         self.applied.iter().map(|(name, _)| name.clone()).collect()
     }
-}
-
-fn query() -> impl Strategy<Value = Query> {
-    prop_oneof![
-        6 => Just(Query::Original),
-        1 => Just(Query::Edited),
-        1 => Just(Query::Failing),
-    ]
-}
-
-fn deploy() -> impl Strategy<Value = Deploy> {
-    let picked = prop::collection::vec(prop::option::weighted(0.7, query()), UNIVERSE);
-    let duplicate = prop::option::weighted(0.1, (any::<Index>(), query()));
-    (picked, duplicate)
-        .prop_map(|(picked, duplicate)| {
-            let mut deploy: Deploy = picked
-                .into_iter()
-                .enumerate()
-                .filter_map(|(i, query)| Some((format!("{i:03}_m"), query?)))
-                .collect();
-            if let Some((index, query)) = duplicate
-                && !deploy.is_empty()
-            {
-                let name = deploy[index.index(deploy.len())].0.clone();
-                deploy.push((name, query));
-            }
-            deploy
-        })
-        .prop_shuffle()
-}
-
-pub fn deploys() -> impl Strategy<Value = Vec<Deploy>> {
-    prop::collection::vec(deploy(), 1..=6)
 }
