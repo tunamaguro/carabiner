@@ -14,6 +14,8 @@
           pkgs.sqlc
           pkgs.postgresql_19
         ];
+        # The PostgreSQL server in compose.yaml.
+        CARABINER_TEST_POSTGRES = "postgres://root:password@127.0.0.1:5432/app";
       };
     };
 }
