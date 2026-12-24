@@ -2,6 +2,7 @@ use std::borrow::Cow;
 mod error;
 pub use error::Error;
 mod postgres;
+pub use postgres::PgMigrator;
 
 const DEFAULT_TABLE_NAME: &'static str = "carabiner_migrations";
 
@@ -12,6 +13,18 @@ pub enum TransactionKind {
     InTx,
     /// 与えられたコネクションを使ってマイグレーションする
     Preserve,
+}
+
+/// 手元にない新しいマイグレーションが、DBに適用済みだったときの挙動
+///
+/// 新しい版のアプリがマイグレーションしたDBに、古い版のアプリが接続したときなどに起こる。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AheadBehavior {
+    /// 警告をログに出し、何も適用せずに正常終了する
+    #[default]
+    Ignore,
+    /// エラーを返す
+    Error,
 }
 
 #[derive(Debug, Clone)]

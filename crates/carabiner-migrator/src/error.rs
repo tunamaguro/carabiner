@@ -1,6 +1,8 @@
 use std::error::Error as StdError;
 use std::fmt;
 
+use crate::{AppliedMigration, Migration};
+
 type BoxError = Box<dyn StdError + Send + Sync>;
 
 #[derive(Debug)]
@@ -21,6 +23,33 @@ impl Error {
             kind: Kind::InvalidMigration,
             inner: Some(e.into()),
         }
+    }
+    /// 手元のマイグレーションと適用履歴が分岐しているときのエラー
+    ///
+    /// `local`と`applied`には、最初に食い違った組を渡す。
+    pub(crate) fn diverged_migration(local: &Migration, applied: &AppliedMigration) -> Self {
+        use std::cmp::Ordering;
+
+        let local_name = format!("{}_{}", local.version, local.description);
+        let applied_name = format!("{}_{}", applied.version, applied.description);
+        Self::invalid_migration(match local.version.cmp(&applied.version) {
+            Ordering::Less => format!(
+                "`{local_name}` is not applied, but the newer `{applied_name}` is already applied. \
+                 change its version to one newer than every applied migration"
+            ),
+            Ordering::Greater => format!(
+                "`{applied_name}` is applied to the database, but does not exist locally. \
+                 restore the missing migration"
+            ),
+            Ordering::Equal if local.query_checksum() != applied.checksum => format!(
+                "the query of `{local_name}` has changed since it was applied as `{applied_name}`. \
+                 restore the original query and add a new migration for the change"
+            ),
+            Ordering::Equal => format!(
+                "`{applied_name}` is already applied, but it is named `{local_name}` locally. \
+                 restore the original description"
+            ),
+        })
     }
 }
 
