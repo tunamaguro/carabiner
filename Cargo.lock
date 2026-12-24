@@ -56,7 +56,9 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 name = "carabiner-migrator"
 version = "0.1.0"
 dependencies = [
+ "carabiner-test-db",
  "rusqlite",
+ "test-context",
  "tokio",
  "tokio-postgres",
  "tracing",

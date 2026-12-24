@@ -4,7 +4,7 @@ pub use error::Error;
 mod postgres;
 pub use postgres::PgMigrator;
 
-const DEFAULT_TABLE_NAME: &'static str = "carabiner_migrations";
+const DEFAULT_TABLE_NAME: &str = "carabiner_migrations";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TransactionKind {
@@ -117,7 +117,7 @@ struct Migrations<'a>(&'a [Migration]);
 
 impl Migrations<'_> {
     fn check_valid(&self) -> Result<(), Error> {
-        if !self.0.is_sorted_by(|a, b| a.version < b.version) {
+        if !self.0.is_sorted_by(|a, b| a.version <= b.version) {
             return Err(Error::invalid_migration(
                 "unsorted migration. please sort by version",
             ));
@@ -135,5 +135,40 @@ impl Migrations<'_> {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn migration(version: i64) -> Migration {
+        Migration {
+            version,
+            description: "test".into(),
+            query: "SELECT 1".into(),
+            tx_kind: TransactionKind::InTx,
+        }
+    }
+
+    #[test]
+    fn check_valid_accepts_ascending_versions() {
+        let migrations = [migration(1), migration(2), migration(10)];
+
+        assert!(Migrations(&migrations).check_valid().is_ok());
+    }
+
+    #[test]
+    fn check_valid_rejects_unsorted_versions() {
+        let migrations = [migration(1), migration(3), migration(2)];
+
+        assert!(Migrations(&migrations).check_valid().is_err());
+    }
+
+    #[test]
+    fn check_valid_rejects_duplicate_versions() {
+        let migrations = [migration(1), migration(2), migration(2)];
+
+        assert!(Migrations(&migrations).check_valid().is_err());
     }
 }

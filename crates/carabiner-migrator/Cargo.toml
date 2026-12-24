@@ -10,3 +10,8 @@ rusqlite = { workspace = true }
 tokio = { workspace = true, features = ["time"] }
 tokio-postgres = { workspace = true }
 tracing.workspace = true
+
+[dev-dependencies]
+carabiner-test-db = { workspace = true }
+test-context = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt"] }
