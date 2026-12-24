@@ -1,11 +1,10 @@
 { inputs, ... }:
 {
   perSystem =
-    { config, ... }:
+    { config, pkgs, ... }:
     let
       package = config.packages.debug;
       inherit (package.passthru) commonArgs cargoArtifacts craneLib;
-      src = commonArgs.src;
       checkArgs = commonArgs // {
         inherit cargoArtifacts;
       };
@@ -21,15 +20,27 @@
           }
         );
 
-        test = craneLib.cargoTest checkArgs;
+        test = craneLib.cargoTest (
+          checkArgs
+          // {
+            nativeCheckInputs = [
+              pkgs.postgresql_19
+              pkgs.postgresqlTestHook
+            ];
+            postgresqlTestUserOptions = "LOGIN CREATEDB";
+            postgresqlTestSetupPost = ''
+              export POSTGRES_DATABASE_URL="postgresql://$PGUSER@/$PGDATABASE?host=$PGHOST"
+            '';
+          }
+        );
 
         audit = craneLib.cargoAudit {
-          inherit src;
+          inherit (commonArgs) src pname version;
           advisory-db = inputs.advisory-db;
         };
 
         deny = craneLib.cargoDeny {
-          inherit src;
+          inherit (commonArgs) src pname version;
         };
       };
     };

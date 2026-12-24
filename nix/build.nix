@@ -18,8 +18,11 @@ let
     ];
   };
 
+  pname = "carabiner";
+  version = (lib.importTOML ../Cargo.toml).workspace.package.version;
   commonArgs = {
-    inherit src;
+    inherit src pname version;
+    cargoExtraArgs = "--locked --workspace";
     strictDeps = true;
     buildInputs = [ ];
     nativeBuildInputs = [ ];
@@ -31,8 +34,6 @@ let
   };
 
   cargoArtifacts = craneLib.buildDepsOnly commonArgs;
-
-  mainProgram = (craneLib.crateNameFromCargoToml { inherit src; }).pname;
 in
 craneLib.buildPackage (
   commonArgs
@@ -50,7 +51,5 @@ craneLib.buildPackage (
         rustToolchain
         ;
     };
-
-    meta = { inherit mainProgram; };
   }
 )

@@ -1,5 +1,5 @@
 {
-  description = "Rust + Nix template";
+  description = "carabiner federated microblog";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
