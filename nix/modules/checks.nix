@@ -30,7 +30,7 @@
             ];
             postgresqlTestUserOptions = "LOGIN CREATEDB";
             postgresqlTestSetupPost = ''
-              export CARABINER_TEST_POSTGRES="host=$PGHOST user=$PGUSER dbname=$PGDATABASE"
+              export POSTGRES_DATABASE_URL="postgresql://$PGUSER@/$PGDATABASE?host=$PGHOST"
             '';
           }
         );

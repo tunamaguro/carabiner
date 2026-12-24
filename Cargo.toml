@@ -10,6 +10,7 @@ license = "MIT OR Apache-2.0"
 [workspace.dependencies]
 carabiner-migrate-macro = { path = "crates/carabiner-migrate-macro" }
 carabiner-test-db = { path = "crates/carabiner-test-db" }
+deadpool-postgres = "0.15.0"
 quote = "1.0.47"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 syn = { version = "3.0.10", default-features = false, features = [

@@ -6,7 +6,11 @@ license.workspace = true
 publish = false
 
 [dependencies]
+deadpool-postgres.workspace = true
 test-context.workspace = true
 tokio = { workspace = true, features = ["rt"] }
 tokio-postgres = { workspace = true, features = ["runtime"] }
 rusqlite = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }
