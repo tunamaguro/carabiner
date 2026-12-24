@@ -16,7 +16,6 @@ let
     fileset = lib.fileset.unions [
       (craneLib.fileset.commonCargoSources root)
       (lib.fileset.fileFilter (file: file.hasExt "sql") ../crates)
-      ../crates/carabiner-migrate/tests/migrations
     ];
   };
 
