@@ -83,6 +83,7 @@ dependencies = [
 name = "carabiner-test-db"
 version = "0.1.0"
 dependencies = [
+ "rusqlite",
  "test-context",
  "tokio",
  "tokio-postgres",

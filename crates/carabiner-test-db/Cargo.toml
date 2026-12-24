@@ -9,3 +9,4 @@ publish = false
 test-context.workspace = true
 tokio = { workspace = true, features = ["rt"] }
 tokio-postgres = { workspace = true, features = ["runtime"] }
+rusqlite = { workspace = true }

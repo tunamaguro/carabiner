@@ -19,11 +19,3 @@ proptest = { workspace = true, features = ["std"] }
 test-context.workspace = true
 tokio = { workspace = true, features = ["macros", "rt"] }
 tokio-postgres = { workspace = true, features = ["runtime"] }
-
-[[test]]
-name = "sqlite"
-required-features = ["rusqlite"]
-
-[[test]]
-name = "postgres"
-required-features = ["tokio-postgres"]
