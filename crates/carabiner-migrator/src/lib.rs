@@ -12,6 +12,9 @@ pub enum TransactionKind {
     #[default]
     InTx,
     /// 与えられたコネクションを使ってマイグレーションする
+    ///
+    /// クエリの成功後に履歴の記録が失敗すると、次回も同じクエリを実行する。
+    /// そのため、再実行しても問題ないクエリにすること。
     Preserve,
 }
 
@@ -70,29 +73,22 @@ impl PartialEq<AppliedMigration> for Migration {
     }
 }
 
-const fn fnv_1a(bytes: &[u8]) -> u64 {
+fn fnv_1a(bytes: &[u8]) -> u64 {
     const OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
     const PRIME: u64 = 0x0000_0100_0000_01b3;
 
     let mut hash = OFFSET_BASIS;
-    let mut i = 0;
-    // `for` は Iterator のトレイトメソッドを呼ぶため、stable の const fn では使えない
-    while i < bytes.len() {
-        hash ^= bytes[i] as u64;
+    for &byte in bytes {
+        hash ^= u64::from(byte);
         hash = hash.wrapping_mul(PRIME);
-        i += 1;
     }
     hash
 }
 
 pub(crate) enum MigrationState<'a> {
-    /// すべてのマイグレーションが適用済み
     UpToDate,
-    /// 手元のマイグレーションに未適用あり
     Pending(&'a [Migration]),
-    /// DBの方が新しい
     Ahead(&'a [AppliedMigration]),
-    /// 分岐している
     Diverged {
         local: &'a [Migration],
         applied: &'a [AppliedMigration],

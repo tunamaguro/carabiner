@@ -24,9 +24,6 @@ impl Error {
             inner: Some(e.into()),
         }
     }
-    /// 手元のマイグレーションと適用履歴が分岐しているときのエラー
-    ///
-    /// `local`と`applied`には、最初に食い違った組を渡す。
     pub(crate) fn diverged_migration(local: &Migration, applied: &AppliedMigration) -> Self {
         use std::cmp::Ordering;
 

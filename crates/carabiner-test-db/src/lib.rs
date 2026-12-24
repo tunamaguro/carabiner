@@ -93,12 +93,10 @@ impl test_context::AsyncTestContext for PostgresDatabase {
     }
 }
 
-/// [`PostgresDatabase::connect`] の `Client` の通信を担うコネクション
 pub struct TokioPostgresConnection(
     pub tokio_postgres::Connection<tokio_postgres::Socket, tokio_postgres::tls::NoTlsStream>,
 );
 impl TokioPostgresConnection {
-    /// tokio のランタイムでコネクションを動かす
     pub fn spawn(self) -> tokio::task::JoinHandle<()> {
         let conn = self.0;
         tokio::spawn(async move {

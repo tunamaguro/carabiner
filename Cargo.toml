@@ -10,7 +10,6 @@ publish = false
 
 
 [workspace.dependencies]
-# crates
 carabiner-test-db = { path = "crates/carabiner-test-db" }
 
 tokio = "1.55.0"
@@ -20,7 +19,6 @@ tokio-postgres = { version = "0.7.19", default-features = false }
 deadpool-postgres = "0.15.0"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 
-# test utility
 pretty_assertions = "1.4.1"
 rstest = "0.29.1"
 proptest = "1.12.0"

@@ -2,6 +2,8 @@ use carabiner_migrator::{AsyncMigrator, Migration, PgMigrator, TransactionKind};
 use carabiner_test_db::PostgresDatabase;
 use test_context::test_context;
 
+const CREATE_RUNS_SLOW_ENOUGH_TO_OVERLAP: &str = "CREATE TABLE runs (id INT); SELECT pg_sleep(0.3)";
+
 fn migration(version: i64, query: &'static str) -> Migration {
     Migration {
         version,
@@ -11,7 +13,6 @@ fn migration(version: i64, query: &'static str) -> Migration {
     }
 }
 
-/// `runs`テーブルに残った、実行されたマイグレーションの番号を返す
 async fn runs(client: &tokio_postgres::Client) -> Vec<i32> {
     client
         .query("SELECT id FROM runs ORDER BY id", &[])
@@ -49,9 +50,8 @@ async fn concurrent_runs_apply_once(db: &PostgresDatabase) {
     conn_a.spawn();
     let (mut client_b, conn_b) = db.connect().await;
     conn_b.spawn();
-    // 排他されていなければ確実に重なるよう、適用に時間をかける
     let migrations = [
-        migration(1, "CREATE TABLE runs (id INT); SELECT pg_sleep(0.3)"),
+        migration(1, CREATE_RUNS_SLOW_ENOUGH_TO_OVERLAP),
         migration(2, "INSERT INTO runs VALUES (2)"),
     ];
 
@@ -74,11 +74,8 @@ async fn concurrent_runs_with_create_index_concurrently_succeed(db: &PostgresDat
     conn_a.spawn();
     let (mut client_b, conn_b) = db.connect().await;
     conn_b.spawn();
-    // `CREATE INDEX CONCURRENTLY`は他の接続のスナップショットの解放を待つため、
-    // ロックを待つ側がスナップショットを持ち続けるとデッドロックになる。
-    // インデックスの作成までに確実に待ちが始まるよう、先の適用に時間をかける
     let migrations = [
-        migration(1, "CREATE TABLE runs (id INT); SELECT pg_sleep(0.3)"),
+        migration(1, CREATE_RUNS_SLOW_ENOUGH_TO_OVERLAP),
         Migration {
             tx_kind: TransactionKind::Preserve,
             ..migration(2, "CREATE INDEX CONCURRENTLY runs_id ON runs (id)")
@@ -196,8 +193,7 @@ async fn migration_is_rolled_back_when_recording_fails(db: &PostgresDatabase) {
     let (mut client, conn) = db.connect().await;
     conn.spawn();
 
-    // クエリ自体の失敗では、PostgreSQLの暗黙のトランザクションでも取り消されてしまう。
-    // 履歴テーブルを消し、クエリは成功して記録だけが失敗する状況を作る
+    // クエリの失敗はPostgreSQLの暗黙のトランザクションでも取り消されるため、記録だけを失敗させる
     let result = PgMigrator::new(&mut client)
         .table_name("history")
         .run_migrate(&[

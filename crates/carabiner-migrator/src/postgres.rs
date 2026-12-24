@@ -5,8 +5,10 @@ use std::time::Duration;
 
 use tokio_postgres::types::ToSql;
 
-use crate::{AheadBehavior, AppliedMigration, TransactionKind};
-pub use crate::{AsyncMigrator, Error};
+use crate::{
+    AheadBehavior, AppliedMigration, AsyncMigrator, Error, Migration, MigrationState,
+    TransactionKind,
+};
 
 const LOCK_RETRY_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -53,10 +55,7 @@ impl<'a> PgMigrator<'a> {
         }
     }
 
-    /// アドバイザリロックを取ってから`f`を実行し、終わったらロックを解放する
-    ///
-    /// `f`がエラーを返しても、panicしても解放する。
-    /// ただし、このFutureを途中でdropした場合は解放できない。
+    /// このFutureを途中でdropした場合はロックを解放できない。
     async fn with_lock(
         &mut self,
         f: impl AsyncFnOnce(&mut tokio_postgres::Client) -> Result<(), Error>,
@@ -65,8 +64,6 @@ impl<'a> PgMigrator<'a> {
 
         let result = {
             let mut fut = std::pin::pin!(f(self.conn));
-            // panicしたFutureは二度とpollせず、解放後にpanicを再開するため、
-            // 壊れた状態を観測することはない
             std::future::poll_fn(|cx| {
                 match catch_unwind(AssertUnwindSafe(|| fut.as_mut().poll(cx))) {
                     Ok(poll) => poll.map(Ok),
@@ -78,26 +75,21 @@ impl<'a> PgMigrator<'a> {
 
         let unlocked = self.unlock().await;
 
-        // `f`も失敗したときは、原因である`f`のエラーやpanicを優先する
         if let (Err(_) | Ok(Err(_)), Err(e)) = (&result, &unlocked) {
             tracing::error!(error = ?e, "failed to release migration lock");
         }
         match result {
-            Ok(result) => result.and_then(|value| unlocked.map(|()| value)),
+            Ok(result) => result.and(unlocked),
             Err(payload) => resume_unwind(payload),
         }
     }
 
-    /// セッション単位のアドバイザリロックを取る
-    ///
-    /// 取れなければ`lock_retry_count`に従って再試行する。
     #[tracing::instrument(skip_all)]
     async fn lock(&self) -> Result<(), Error> {
-        let mut remaining_retries: Option<u32> = self.lock_retry_count;
+        let mut remaining_retries = self.lock_retry_count;
 
-        // `pg_advisory_lock`で待つと、待っている間もスナップショットを保持し続ける。
-        // ロックの保持側が`CREATE INDEX CONCURRENTLY`を実行するとその解放を待つため、
-        // デッドロックになる。これを避けるためにポーリングする
+        // `pg_advisory_lock`は待つ間もスナップショットを保持する。保持側の
+        // `CREATE INDEX CONCURRENTLY`とデッドロックするため、ポーリングする
         loop {
             let locked: bool = self
                 .conn
@@ -122,7 +114,6 @@ impl<'a> PgMigrator<'a> {
         }
     }
 
-    /// `lock`で取ったロックを解放する
     #[tracing::instrument(skip_all)]
     async fn unlock(&self) -> Result<(), Error> {
         let released: bool = self
@@ -143,32 +134,25 @@ impl<'a> PgMigrator<'a> {
         crate::fnv_1a(self.table_name.as_bytes()).cast_signed()
     }
 
-    /// 適用履歴をversionの昇順で取得する
-    ///
-    /// 履歴テーブルがなければ作り、空の履歴を返す。
-    /// 同時に作成しないよう、ロックを取ってから呼ぶこと。
-    /// `table`には引用符で囲んだテーブル名を渡す。
     #[tracing::instrument(skip_all)]
     async fn load_history(
         conn: &tokio_postgres::Client,
-        table: &str,
-    ) -> Result<Vec<AppliedMigration>, Error> {
+        quoted_table: &str,
+    ) -> Result<Vec<AppliedMigration>, tokio_postgres::Error> {
         conn.batch_execute(&format!(
-            "CREATE TABLE IF NOT EXISTS {table} (
+            "CREATE TABLE IF NOT EXISTS {quoted_table} (
                 version BIGINT PRIMARY KEY,
                 description TEXT NOT NULL,
                 checksum BIGINT NOT NULL
             )"
         ))
-        .await
-        .map_err(Error::database_error)?;
+        .await?;
 
         conn.query(
-            &format!("SELECT version, description, checksum FROM {table} ORDER BY version"),
+            &format!("SELECT version, description, checksum FROM {quoted_table} ORDER BY version"),
             &[],
         )
-        .await
-        .map_err(Error::database_error)?
+        .await?
         .iter()
         .map(|row| {
             Ok(AppliedMigration {
@@ -177,22 +161,18 @@ impl<'a> PgMigrator<'a> {
                 checksum: row.try_get("checksum")?,
             })
         })
-        .collect::<Result<_, tokio_postgres::Error>>()
-        .map_err(Error::database_error)
+        .collect()
     }
 
-    /// 未適用のマイグレーションを先頭から順に適用し、一つごとに履歴へ記録する
-    ///
-    /// 途中で失敗したら、そこで止める。それより前のものは適用済みのまま残る。
-    /// `table`には引用符で囲んだテーブル名を渡す。
     #[tracing::instrument(skip_all)]
     async fn apply_pending(
         conn: &mut tokio_postgres::Client,
-        table: &str,
-        pending: &[crate::Migration],
-    ) -> Result<(), Error> {
-        let insert =
-            format!("INSERT INTO {table} (version, description, checksum) VALUES ($1, $2, $3)");
+        quoted_table: &str,
+        pending: &[Migration],
+    ) -> Result<(), tokio_postgres::Error> {
+        let insert = format!(
+            "INSERT INTO {quoted_table} (version, description, checksum) VALUES ($1, $2, $3)"
+        );
 
         for migration in pending {
             tracing::info!(
@@ -206,23 +186,14 @@ impl<'a> PgMigrator<'a> {
 
             match migration.tx_kind {
                 TransactionKind::InTx => {
-                    let tx = conn.transaction().await.map_err(Error::database_error)?;
-                    tx.batch_execute(&migration.query)
-                        .await
-                        .map_err(Error::database_error)?;
-                    tx.execute(&insert, &record)
-                        .await
-                        .map_err(Error::database_error)?;
-                    tx.commit().await.map_err(Error::database_error)?;
+                    let tx = conn.transaction().await?;
+                    tx.batch_execute(&migration.query).await?;
+                    tx.execute(&insert, &record).await?;
+                    tx.commit().await?;
                 }
-                // クエリと記録を不可分にできないため、間で失敗すると適用済みでも記録が残らない
                 TransactionKind::Preserve => {
-                    conn.batch_execute(&migration.query)
-                        .await
-                        .map_err(Error::database_error)?;
-                    conn.execute(&insert, &record)
-                        .await
-                        .map_err(Error::database_error)?;
+                    conn.batch_execute(&migration.query).await?;
+                    conn.execute(&insert, &record).await?;
                 }
             }
         }
@@ -232,22 +203,22 @@ impl<'a> PgMigrator<'a> {
 
 impl AsyncMigrator for PgMigrator<'_> {
     #[tracing::instrument(skip_all)]
-    async fn run_migrate(&mut self, migrations: &[crate::Migration]) -> Result<(), Error> {
+    async fn run_migrate(&mut self, migrations: &[Migration]) -> Result<(), Error> {
         crate::Migrations(migrations).check_valid()?;
 
-        let table = format!("\"{}\"", self.table_name.replace('"', "\"\""));
+        let quoted_table = format!("\"{}\"", self.table_name.replace('"', "\"\""));
         let ahead_behavior = self.ahead_behavior;
         self.with_lock(async |conn| {
-            let applied = Self::load_history(conn, &table).await?;
+            let applied = Self::load_history(conn, &quoted_table).await.map_err(Error::database_error)?;
             match crate::compare(migrations, &applied) {
-                crate::MigrationState::UpToDate => {
+                MigrationState::UpToDate => {
                     tracing::debug!("all migrations are up to date");
                     Ok(())
                 }
-                crate::MigrationState::Pending(pending) => {
-                    Self::apply_pending(conn, &table, pending).await
+                MigrationState::Pending(pending) => {
+                    Self::apply_pending(conn, &quoted_table, pending).await.map_err(Error::database_error)
                 }
-                crate::MigrationState::Ahead(ahead) => {
+                MigrationState::Ahead(ahead) => {
                     let latest = &ahead[ahead.len() - 1];
                     match ahead_behavior {
                         AheadBehavior::Ignore => {
@@ -265,7 +236,7 @@ impl AsyncMigrator for PgMigrator<'_> {
                         ))),
                     }
                 }
-                crate::MigrationState::Diverged { local, applied } => {
+                MigrationState::Diverged { local, applied } => {
                     Err(Error::diverged_migration(&local[0], &applied[0]))
                 }
             }
