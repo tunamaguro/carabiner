@@ -10,16 +10,20 @@ license = "MIT OR Apache-2.0"
 [workspace.dependencies]
 carabiner-migrate-macro = { path = "crates/carabiner-migrate-macro" }
 carabiner-test-db = { path = "crates/carabiner-test-db" }
+
+tokio = "1.55.0"
+tokio-postgres = { version = "0.7.19", default-features = false }
 deadpool-postgres = "0.15.0"
-quote = "1.0.47"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
+
+quote = "1.0.47"
 syn = { version = "3.0.10", default-features = false, features = [
   "parsing",
   "printing",
   "proc-macro",
 ] }
-tokio = "1.55.0"
-tokio-postgres = { version = "0.7.19", default-features = false }
+
+tracing = "0.1.45"
 
 pretty_assertions = "1.4.1"
 rstest = "0.29.1"

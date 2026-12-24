@@ -1,0 +1,1 @@
+CREATE TABLE nested (id INTEGER);

@@ -6,16 +6,26 @@ license.workspace = true
 
 [features]
 rusqlite = ["dep:rusqlite"]
-tokio-postgres = ["dep:tokio-postgres"]
+tokio-postgres = ["dep:tokio-postgres", "dep:tokio"]
 
 [dependencies]
 carabiner-migrate-macro.workspace = true
 rusqlite = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true, features = ["time"] }
 tokio-postgres = { workspace = true, optional = true }
+tracing.workspace = true
 
 [dev-dependencies]
 carabiner-test-db.workspace = true
 proptest = { workspace = true, features = ["std"] }
 test-context.workspace = true
-tokio = { workspace = true, features = ["macros", "rt"] }
+tokio = { workspace = true, features = ["macros", "rt", "time"] }
 tokio-postgres = { workspace = true, features = ["runtime"] }
+
+[[test]]
+name = "sqlite"
+required-features = ["rusqlite"]
+
+[[test]]
+name = "postgres"
+required-features = ["tokio-postgres"]
