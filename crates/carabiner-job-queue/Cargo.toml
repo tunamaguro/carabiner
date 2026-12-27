@@ -6,3 +6,16 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+carabiner-migrator = { workspace = true }
+carabiner-rusqlite = { workspace = true }
+deadpool-postgres = { workspace = true }
+rusqlite = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+tokio-postgres = { workspace = true }
+tokio-util = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+carabiner-test-db = { workspace = true }
+test-context = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }

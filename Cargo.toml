@@ -10,10 +10,14 @@ publish = false
 
 
 [workspace.dependencies]
+carabiner-migrator = { path = "crates/carabiner-migrator" }
 carabiner-migrator-macro = { path = "crates/carabiner-migrator-macro" }
+carabiner-rusqlite = { path = "crates/carabiner-rusqlite" }
+carabiner-job-queue = { path = "crates/carabiner-job-queue" }
 carabiner-test-db = { path = "crates/carabiner-test-db" }
 
 tokio = "1.55.0"
+tokio-util = "0.7.20"
 tracing = "0.1.45"
 
 tokio-postgres = { version = "0.7.19", default-features = false }
