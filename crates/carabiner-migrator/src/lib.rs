@@ -3,6 +3,8 @@ mod error;
 pub use error::Error;
 mod postgres;
 pub use postgres::PgMigrator;
+mod rusqlite;
+pub use rusqlite::RusqliteMigrator;
 
 const DEFAULT_TABLE_NAME: &str = "carabiner_migrations";
 
