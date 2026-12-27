@@ -24,7 +24,7 @@ CREATE TABLE carabiner_jobs (
     )
 );
 
-CREATE INDEX carabiner_jobs_claimable_at ON carabiner_jobs (queue_name, claimable_at, id);
+CREATE INDEX carabiner_jobs_claimable_at ON carabiner_jobs (queue_name, claimable_at);
 
 CREATE UNIQUE INDEX carabiner_jobs_waiting_unique_key
     ON carabiner_jobs (unique_key) WHERE state = 'waiting';

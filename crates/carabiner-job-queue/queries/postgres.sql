@@ -26,11 +26,11 @@ UPDATE carabiner_jobs AS job SET
 WHERE job.id = ANY(ARRAY(
     SELECT candidate.id FROM carabiner_jobs AS candidate
     WHERE candidate.queue_name = sqlc.arg(queue_name) AND candidate.claimable_at <= now()
-    ORDER BY candidate.claimable_at, candidate.id
+    ORDER BY candidate.claimable_at
     LIMIT sqlc.arg(max_jobs)::bigint
     FOR UPDATE SKIP LOCKED
 ))
-RETURNING job.id, job.state, job.attempts, job.max_attempts, job.timeout_ms, job.payload;
+RETURNING job.id, job.state, job.attempts, job.max_attempts, job.payload;
 
 -- name: ExtendRun :exec
 UPDATE carabiner_jobs AS job SET

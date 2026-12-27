@@ -13,12 +13,6 @@ VALUES (
 )
 ON CONFLICT (unique_key) WHERE state = 'waiting' DO NOTHING;
 
--- name: HasClaimableJob :one
-SELECT EXISTS (
-    SELECT 1 FROM carabiner_jobs
-    WHERE queue_name = sqlc.arg(queue_name) AND claimable_at <= CAST(sqlc.arg(now) AS INTEGER)
-) AS has_claimable_job;
-
 -- name: ClaimJobs :many
 UPDATE carabiner_jobs SET
     state = CASE WHEN attempts < max_attempts THEN 'running' ELSE 'failed' END,
@@ -33,10 +27,10 @@ WHERE id IN (
     SELECT next.id FROM carabiner_jobs AS next
     WHERE next.queue_name = sqlc.arg(queue_name)
         AND next.claimable_at <= CAST(sqlc.arg(now) AS INTEGER)
-    ORDER BY next.claimable_at, next.id
+    ORDER BY next.claimable_at
     LIMIT sqlc.arg(max_jobs)
 )
-RETURNING id, state, attempts, max_attempts, timeout_ms, payload;
+RETURNING id, state, attempts, max_attempts, payload;
 
 -- name: ExtendRun :exec
 UPDATE carabiner_jobs SET

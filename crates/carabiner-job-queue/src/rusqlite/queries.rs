@@ -286,102 +286,11 @@ impl<'a> EnqueueJobBuilder<'a, (&'a str, &'a [u8], Option<&'a str>, i64, i64, i6
         }
     }
 }
-pub struct HasClaimableJobRow {
-    pub has_claimable_job: bool,
-}
-impl HasClaimableJobRow {
-    pub fn from_row(row: &rusqlite::Row) -> rusqlite::Result<Self> {
-        Ok(Self {
-            has_claimable_job: row.get(0)?,
-        })
-    }
-}
-pub struct HasClaimableJob<'a> {
-    queue_name: &'a str,
-    now: i64,
-}
-impl<'a> HasClaimableJob<'a> {
-    pub const QUERY: &'static str = r"SELECT EXISTS (
-    SELECT 1 FROM carabiner_jobs
-    WHERE queue_name = ?1 AND claimable_at <= CAST(?2 AS INTEGER)
-) AS has_claimable_job";
-    pub fn query_str(&self) -> &str {
-        Self::QUERY
-    }
-}
-impl<'a> HasClaimableJob<'a> {
-    pub fn query_one(
-        &self,
-        client: &rusqlite::Connection,
-    ) -> rusqlite::Result<HasClaimableJobRow> {
-        self.prepare(client)?.query_row(self.as_params(), HasClaimableJobRow::from_row)
-    }
-    pub fn query_opt(
-        &self,
-        client: &rusqlite::Connection,
-    ) -> rusqlite::Result<Option<HasClaimableJobRow>> {
-        self.prepare(client)?
-            .query_map(self.as_params(), HasClaimableJobRow::from_row)?
-            .next()
-            .transpose()
-    }
-    pub fn prepare<'conn>(
-        &self,
-        client: &'conn rusqlite::Connection,
-    ) -> rusqlite::Result<rusqlite::Statement<'conn>> {
-        client.prepare(self.query_str())
-    }
-    pub fn as_params(&self) -> impl rusqlite::Params {
-        (self.queue_name, self.now)
-    }
-}
-impl<'a> HasClaimableJob<'a> {
-    pub const fn builder() -> HasClaimableJobBuilder<'a, ((), ())> {
-        HasClaimableJobBuilder {
-            fields: ((), ()),
-            _phantom: std::marker::PhantomData,
-        }
-    }
-}
-pub struct HasClaimableJobBuilder<'a, Fields = ((), ())> {
-    fields: Fields,
-    _phantom: std::marker::PhantomData<&'a ()>,
-}
-impl<'a, __Now> HasClaimableJobBuilder<'a, ((), __Now)> {
-    pub fn queue_name(
-        self,
-        queue_name: &'a str,
-    ) -> HasClaimableJobBuilder<'a, (&'a str, __Now)> {
-        let ((), now) = self.fields;
-        let _phantom = self._phantom;
-        HasClaimableJobBuilder {
-            fields: (queue_name, now),
-            _phantom,
-        }
-    }
-}
-impl<'a, __QueueName> HasClaimableJobBuilder<'a, (__QueueName, ())> {
-    pub fn now(self, now: i64) -> HasClaimableJobBuilder<'a, (__QueueName, i64)> {
-        let (queue_name, ()) = self.fields;
-        let _phantom = self._phantom;
-        HasClaimableJobBuilder {
-            fields: (queue_name, now),
-            _phantom,
-        }
-    }
-}
-impl<'a> HasClaimableJobBuilder<'a, (&'a str, i64)> {
-    pub fn build(self) -> HasClaimableJob<'a> {
-        let (queue_name, now) = self.fields;
-        HasClaimableJob { queue_name, now }
-    }
-}
 pub struct ClaimJobsRow {
     pub id: i64,
     pub state: String,
     pub attempts: i64,
     pub max_attempts: i64,
-    pub timeout_ms: i64,
     pub payload: Vec<u8>,
 }
 impl ClaimJobsRow {
@@ -391,8 +300,7 @@ impl ClaimJobsRow {
             state: row.get(1)?,
             attempts: row.get(2)?,
             max_attempts: row.get(3)?,
-            timeout_ms: row.get(4)?,
-            payload: row.get(5)?,
+            payload: row.get(4)?,
         })
     }
 }
@@ -416,10 +324,10 @@ WHERE id IN (
     SELECT next.id FROM carabiner_jobs AS next
     WHERE next.queue_name = ?3
         AND next.claimable_at <= CAST(?1 AS INTEGER)
-    ORDER BY next.claimable_at, next.id
+    ORDER BY next.claimable_at
     LIMIT ?4
 )
-RETURNING id, state, attempts, max_attempts, timeout_ms, payload";
+RETURNING id, state, attempts, max_attempts, payload";
     pub fn query_str(&self) -> &str {
         Self::QUERY
     }

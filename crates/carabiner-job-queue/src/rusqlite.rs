@@ -34,7 +34,6 @@ impl RusqliteQueue {
 
     /// アプリのトランザクションの中でジョブを登録する。`tx` をコミットしたときだけ登録される。
     pub fn enqueue_tx(tx: &rusqlite::Transaction<'_>, job: NewJob) -> Result<(), Error> {
-        job.check_supported()?;
         insert(tx, &job).map_err(Error::database)
     }
 
@@ -74,10 +73,7 @@ fn unix_millis_now() -> i64 {
 
 impl crate::Enqueue for RusqliteQueue {
     fn enqueue(&self, job: NewJob) -> BoxFuture<'_, Result<(), Error>> {
-        Box::pin(async move {
-            job.check_supported()?;
-            self.call(move |conn| insert(conn, &job)).await
-        })
+        Box::pin(self.call(move |conn| insert(conn, &job)))
     }
 }
 
@@ -142,28 +138,15 @@ impl crate::RunStore for RusqliteQueue {
         max_jobs: usize,
     ) -> BoxFuture<'_, Result<Vec<ClaimedJob>, Error>> {
         Box::pin(async move {
-            let (claimed_at, rows) = self
+            let rows = self
                 .call(move |conn| {
-                    let claimed_at = tokio::time::Instant::now();
-                    let now = unix_millis_now();
-                    // 該当する行がなくても UPDATE は書き込みロックを取るので、先に調べる
-                    let has_claimable_job = queries::HasClaimableJob::builder()
-                        .queue_name(queue_name)
-                        .now(now)
-                        .build()
-                        .query_one(conn)?
-                        .has_claimable_job;
-                    if !has_claimable_job {
-                        return Ok((claimed_at, Vec::new()));
-                    }
-                    let rows = queries::ClaimJobs::builder()
-                        .now(now)
+                    queries::ClaimJobs::builder()
+                        .now(unix_millis_now())
                         .lost_run_cause(crate::LOST_RUN_CAUSE)
                         .queue_name(queue_name)
                         .max_jobs(max_jobs.try_into().unwrap_or(i64::MAX))
                         .build()
-                        .query_many(conn)?;
-                    Ok((claimed_at, rows))
+                        .query_many(conn)
                 })
                 .await?;
             Ok(rows
@@ -176,8 +159,6 @@ impl crate::RunStore for RusqliteQueue {
                     },
                     payload: row.payload,
                     max_attempts: row.max_attempts.try_into().unwrap_or(u32::MAX),
-                    expires_at: claimed_at
-                        + std::time::Duration::from_millis(row.timeout_ms.unsigned_abs()),
                 })
                 .collect())
         })

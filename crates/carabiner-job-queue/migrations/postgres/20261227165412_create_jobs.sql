@@ -15,6 +15,6 @@ CREATE TABLE "carabiner_jobs" (
     CONSTRAINT "carabiner_jobs_state" CHECK (((state = 'waiting'::text) AND ((attempts >= 0) AND (attempts <= (max_attempts - 1))) AND (claimable_at IS NOT NULL) AND (failed_at IS NULL) AND (cause IS NULL)) OR ((state = 'running'::text) AND ((attempts >= 1) AND (attempts <= max_attempts)) AND (claimable_at IS NOT NULL) AND (failed_at IS NULL) AND (cause IS NULL)) OR ((state = 'failed'::text) AND ((attempts >= 1) AND (attempts <= max_attempts)) AND (claimable_at IS NULL) AND (failed_at IS NOT NULL) AND (cause IS NOT NULL)))
 );
 -- Create index "carabiner_jobs_claimable_at" to table: "carabiner_jobs"
-CREATE INDEX "carabiner_jobs_claimable_at" ON "carabiner_jobs" ("queue_name", "claimable_at", "id");
+CREATE INDEX "carabiner_jobs_claimable_at" ON "carabiner_jobs" ("queue_name", "claimable_at");
 -- Create index "carabiner_jobs_waiting_unique_key" to table: "carabiner_jobs"
 CREATE UNIQUE INDEX "carabiner_jobs_waiting_unique_key" ON "carabiner_jobs" ("unique_key") WHERE (state = 'waiting'::text);

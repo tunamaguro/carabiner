@@ -25,6 +25,6 @@ CREATE TABLE `carabiner_jobs` (
     )
 ) STRICT;
 -- Create index "carabiner_jobs_claimable_at" to table: "carabiner_jobs"
-CREATE INDEX `carabiner_jobs_claimable_at` ON `carabiner_jobs` (`queue_name`, `claimable_at`, `id`);
+CREATE INDEX `carabiner_jobs_claimable_at` ON `carabiner_jobs` (`queue_name`, `claimable_at`);
 -- Create index "carabiner_jobs_waiting_unique_key" to table: "carabiner_jobs"
 CREATE UNIQUE INDEX `carabiner_jobs_waiting_unique_key` ON `carabiner_jobs` (`unique_key`) WHERE state = 'waiting';

@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use futures_util::FutureExt;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
-use tokio::time::Instant;
+use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
@@ -50,7 +50,6 @@ impl<C: Clone + Send + Sync + 'static> Worker<C> {
     /// 実行するジョブの型に `P::Job` を加え、保存されたバイト列を `P` で変換する
     ///
     /// `max_concurrency` は、同時に実行するこの型のジョブの上限である。
-    /// この `Worker` で [`run`](Self::run) などを同時に呼んだときは、その合計の上限になる。
     ///
     /// # Panics
     ///
@@ -103,19 +102,14 @@ impl<C: Clone + Send + Sync + 'static> Worker<C> {
     /// 実行中のジョブがすべて終わり、結果を記録できたら戻る。待つ時間に上限はない。
     pub async fn run_with_graceful_shutdown(&self, signal: impl Future<Output = ()> + Send) {
         let stopping = CancellationToken::new();
-        let job_types: Vec<_> = self
-            .job_types
-            .iter()
-            .map(|job_type| {
-                let run = job_type
-                    .clone()
-                    .run(Arc::clone(&self.store), stopping.clone());
-                tokio_util::task::AbortOnDropHandle::new(tokio::spawn(run))
-            })
-            .collect();
+        let mut job_types = JoinSet::new();
+        for job_type in &self.job_types {
+            let store = Arc::clone(&self.store);
+            job_types.spawn(job_type.clone().run(store, stopping.clone()));
+        }
         signal.await;
         stopping.cancel();
-        futures_util::future::join_all(job_types).await;
+        job_types.join_all().await;
     }
 }
 
@@ -184,11 +178,6 @@ async fn execute(
     job: ClaimedJob,
     slot: OwnedSemaphorePermit,
 ) {
-    if Instant::now() >= job.expires_at {
-        tracing::warn!("did not start the job because its claim has expired");
-        return;
-    }
-
     let attempt = StoredAttempt {
         store,
         run: job.run,

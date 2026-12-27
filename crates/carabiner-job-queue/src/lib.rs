@@ -136,16 +136,6 @@ impl NewJob {
             unique_key: None,
         })
     }
-
-    fn check_supported(&self) -> Result<(), Error> {
-        if self.max_attempts == 0 {
-            return Err(Error(Kind::NoAttempts));
-        }
-        if self.delay > MAX_DURATION || self.timeout > MAX_DURATION {
-            return Err(Error(Kind::DurationTooLong));
-        }
-        Ok(())
-    }
 }
 
 pub trait Enqueue: Send + Sync {
@@ -208,8 +198,6 @@ enum Kind {
         queue_name: &'static str,
         cause: BoxError,
     },
-    NoAttempts,
-    DurationTooLong,
     RunExpired,
     Custom(BoxError),
 }
@@ -243,12 +231,6 @@ impl std::fmt::Display for Error {
             Kind::Deserialize { queue_name, .. } => {
                 write!(f, "cannot deserialize a job from the queue `{queue_name}`")
             }
-            Kind::NoAttempts => write!(f, "max_attempts must be at least 1"),
-            Kind::DurationTooLong => write!(
-                f,
-                "delay and timeout must be at most {} days",
-                MAX_DURATION.as_secs() / 86_400
-            ),
             Kind::RunExpired => write!(
                 f,
                 "the run has expired, so the job was run again or kept as failed"
@@ -266,7 +248,7 @@ impl std::error::Error for Error {
             | Kind::Serialize { cause, .. }
             | Kind::Deserialize { cause, .. } => Some(&**cause),
             Kind::Custom(cause) => cause.source(),
-            Kind::NoAttempts | Kind::DurationTooLong | Kind::RunExpired => None,
+            Kind::RunExpired => None,
         }
     }
 }
@@ -294,7 +276,6 @@ struct ClaimedJob {
     run: Run,
     payload: Vec<u8>,
     max_attempts: u32,
-    expires_at: tokio::time::Instant,
 }
 
 #[derive(Debug, Clone)]
@@ -306,12 +287,11 @@ enum Outcome {
 
 const MIGRATION_TABLE: &str = "carabiner_jobs_migrations";
 
-const MAX_DURATION: std::time::Duration = std::time::Duration::from_secs(36_500 * 86_400);
-
 const LOST_RUN_CAUSE: &str =
     "the last run neither finished nor sent a heartbeat before its timeout";
 
 fn saturating_ceil_millis(duration: std::time::Duration) -> i64 {
-    i64::try_from(duration.min(MAX_DURATION).as_nanos().div_ceil(1_000_000))
-        .expect("MAX_DURATION fits in i64")
+    const HUNDRED_YEARS: std::time::Duration = std::time::Duration::from_secs(36_500 * 86_400);
+    i64::try_from(duration.min(HUNDRED_YEARS).as_nanos().div_ceil(1_000_000))
+        .expect("a hundred years fit in i64")
 }
