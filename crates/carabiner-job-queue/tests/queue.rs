@@ -3,7 +3,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use carabiner_job_queue::{
-    Attempt, Error, Job, JobFailure, JobStore, NewJob, PgQueue, RusqliteQueue, Worker,
+    Attempt, Error, Job, JobFailure, JobStore, Json, NewJob, Payload, PgQueue, RusqliteQueue,
+    Worker,
 };
 use carabiner_test_db::PostgresDatabase;
 use test_context::test_context;
@@ -14,33 +15,31 @@ type Script = Arc<
     dyn for<'a> Fn(String, &'a dyn Attempt) -> BoxFuture<'a, Result<(), JobFailure>> + Send + Sync,
 >;
 
-struct Task(&'static str);
-
-struct OtherTask;
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Task(String);
 
 impl Job for Task {
     const QUEUE_NAME: &'static str = "task";
     type Context = Script;
 
-    fn serialize(&self, buf: &mut Vec<u8>) -> Result<(), Error> {
-        buf.extend_from_slice(self.0.as_bytes());
-        Ok(())
-    }
-
-    fn deserialize(payload: &[u8]) -> Result<Self, Error> {
-        std::str::from_utf8(payload)
-            .map(|name| Self(name.to_owned().leak()))
-            .map_err(Error::new)
-    }
-
     async fn call(self, script: Script, attempt: &dyn Attempt) -> Result<(), JobFailure> {
-        script(self.0.to_owned(), attempt).await
+        script(self.0, attempt).await
     }
 }
+
+struct OtherTask;
 
 impl Job for OtherTask {
     const QUEUE_NAME: &'static str = "other";
     type Context = Script;
+
+    async fn call(self, script: Script, attempt: &dyn Attempt) -> Result<(), JobFailure> {
+        script("other".to_owned(), attempt).await
+    }
+}
+
+impl Payload for OtherTask {
+    type Job = Self;
 
     fn serialize(&self, _: &mut Vec<u8>) -> Result<(), Error> {
         Ok(())
@@ -49,14 +48,10 @@ impl Job for OtherTask {
     fn deserialize(_: &[u8]) -> Result<Self, Error> {
         Ok(Self)
     }
-
-    async fn call(self, script: Script, attempt: &dyn Attempt) -> Result<(), JobFailure> {
-        script("other".to_owned(), attempt).await
-    }
 }
 
-fn task(name: &'static str) -> NewJob {
-    NewJob::new(&Task(name)).expect("cannot serialize the task")
+fn task(name: &str) -> NewJob {
+    NewJob::new(Json(Task(name.to_owned()))).expect("cannot serialize the task")
 }
 
 fn worker<F>(store: &Arc<dyn JobStore>, max_concurrency: usize, script: F) -> Worker<Script>
@@ -67,7 +62,7 @@ where
         + 'static,
 {
     Worker::new(Arc::clone(store), Arc::new(script) as Script)
-        .register::<Task>(max_concurrency.try_into().expect("must not be zero"))
+        .register::<Json<Task>>(max_concurrency.try_into().expect("must not be zero"))
 }
 
 #[derive(Clone, Default)]
@@ -177,6 +172,7 @@ test_both_stores! {
     waiting_key_blocks_enqueue,
     key_waiting_for_retry_blocks_enqueue,
     failing_job_and_its_successor_with_same_key_both_run,
+    periodic_job_goes_on_while_failed_run_waits_for_retry,
     unregistered_queue_is_left_alone,
     max_concurrency_is_shared_between_calls,
     full_job_type_does_not_block_others,
@@ -330,15 +326,50 @@ async fn failing_job_and_its_successor_with_same_key_both_run(store: Arc<dyn Job
     assert_eq!(events, ["current#1", "current#2", "next#1"]);
 }
 
+async fn periodic_job_goes_on_while_failed_run_waits_for_retry(store: Arc<dyn JobStore>) {
+    let log = Log::default();
+    let keyed = |name| NewJob {
+        unique_key: Some("key".to_owned()),
+        ..task(name)
+    };
+    let worker = worker(&store, 1, {
+        let (store, log) = (Arc::clone(&store), log.clone());
+        move |name, attempt| {
+            let store = Arc::clone(&store);
+            log.push(format!("{name}#{}", attempt.number()));
+            Box::pin(async move {
+                match name.as_str() {
+                    "first" => {
+                        store.enqueue(keyed("second")).await?;
+                        Err(JobFailure::Retry {
+                            after: Some(Duration::from_secs(3600)),
+                            cause: "failed after enqueueing the next".into(),
+                        })
+                    }
+                    "second" => Ok(store.enqueue(keyed("third")).await?),
+                    _ => Ok(()),
+                }
+            })
+        }
+    });
+
+    store.enqueue(keyed("first")).await.unwrap();
+    worker
+        .run_with_graceful_shutdown(log.wait_for("third#1"))
+        .await;
+
+    assert_eq!(log.events(), ["first#1", "second#1", "third#1"]);
+}
+
 async fn unregistered_queue_is_left_alone(store: Arc<dyn JobStore>) {
     let log = Log::default();
     let script: Script = Arc::new(recorder(&log, || Ok(())));
     let one = 1.try_into().unwrap();
-    let worker = Worker::new(Arc::clone(&store), Arc::clone(&script)).register::<Task>(one);
+    let worker = Worker::new(Arc::clone(&store), Arc::clone(&script)).register::<Json<Task>>(one);
     let other = Worker::new(Arc::clone(&store), script).register::<OtherTask>(one);
 
     store
-        .enqueue(NewJob::new(&OtherTask).unwrap())
+        .enqueue(NewJob::new(OtherTask).unwrap())
         .await
         .unwrap();
     store.enqueue(task("a")).await.unwrap();
@@ -405,7 +436,7 @@ async fn full_job_type_does_not_block_others(store: Arc<dyn JobStore>) {
     })
     .register::<OtherTask>(1.try_into().unwrap());
 
-    for job in [task("a"), task("b"), NewJob::new(&OtherTask).unwrap()] {
+    for job in [task("a"), task("b"), NewJob::new(OtherTask).unwrap()] {
         store.enqueue(job).await.unwrap();
     }
     worker
@@ -498,7 +529,7 @@ async fn exhausted_job_is_kept_with_cause(store: Arc<dyn JobStore>) {
     let failed = store.failed_jobs(10).await.unwrap();
     assert_eq!(failed.len(), 1);
     assert_eq!(failed[0].queue_name, "task");
-    assert_eq!(failed[0].payload, b"a");
+    assert_eq!(failed[0].payload, br#""a""#);
     assert_eq!(failed[0].attempts, 3);
     assert!(failed[0].cause.contains("the root"), "{}", failed[0].cause);
 }
@@ -521,20 +552,31 @@ async fn abort_is_not_retried(store: Arc<dyn JobStore>) {
 }
 
 async fn undecodable_job_is_not_retried(store: Arc<dyn JobStore>) {
-    let worker = worker(&store, 1, |_, _| Box::pin(async { Ok(()) }));
+    struct Unreadable;
 
-    store
-        .enqueue(NewJob {
-            payload: vec![0xff],
-            ..task("a")
-        })
-        .await
-        .unwrap();
+    impl Payload for Unreadable {
+        type Job = Task;
+
+        fn serialize(&self, _: &mut Vec<u8>) -> Result<(), Error> {
+            Ok(())
+        }
+
+        fn deserialize(_: &[u8]) -> Result<Task, Error> {
+            Err(Error::new("unknown format"))
+        }
+    }
+
+    let log = Log::default();
+    let script: Script = Arc::new(recorder(&log, || Ok(())));
+    let worker =
+        Worker::new(Arc::clone(&store), script).register::<Unreadable>(1.try_into().unwrap());
+
+    store.enqueue(task("a")).await.unwrap();
     run_until_failed(&worker, &store, 1).await;
 
+    assert!(log.events().is_empty());
     let failed = store.failed_jobs(10).await.unwrap();
-    assert_eq!(failed.len(), 1);
-    assert!(failed[0].cause.contains("utf-8"), "{}", failed[0].cause);
+    assert!(failed[0].cause.contains("unknown format"));
 }
 
 async fn panic_is_a_failure(store: Arc<dyn JobStore>) {
@@ -552,7 +594,7 @@ async fn panic_is_a_failure(store: Arc<dyn JobStore>) {
 
     let failed = store.failed_jobs(10).await.unwrap();
     assert_eq!(failed.len(), 1);
-    assert_eq!(failed[0].payload, b"exhausted");
+    assert_eq!(failed[0].payload, br#""exhausted""#);
     assert!(failed[0].cause.contains("boom"), "{}", failed[0].cause);
 }
 
@@ -587,12 +629,12 @@ async fn timed_out_run_is_dropped_and_fails(store: Arc<dyn JobStore>) {
 
 async fn heartbeat_extends_timeout(store: Arc<dyn JobStore>) {
     let log = Log::default();
-    let worker = worker(&store, 1, {
+    let worker = worker(&store, 2, {
         let log = log.clone();
         move |_, attempt| {
             let log = log.clone();
             Box::pin(async move {
-                for _ in 0..10 {
+                for _ in 0..40 {
                     tokio::time::sleep(Duration::from_millis(200)).await;
                     attempt.heartbeat().await?;
                 }
@@ -605,7 +647,7 @@ async fn heartbeat_extends_timeout(store: Arc<dyn JobStore>) {
     store
         .enqueue(NewJob {
             max_attempts: 1,
-            timeout: Duration::from_secs(1),
+            timeout: Duration::from_millis(500),
             ..task("a")
         })
         .await
@@ -808,7 +850,7 @@ async fn failed_jobs_are_listed_from_newest(store: Arc<dyn JobStore>) {
         .into_iter()
         .map(|job| job.payload)
         .collect();
-    assert_eq!(payloads, [b"c", b"b"]);
+    assert_eq!(payloads, [br#""c""#, br#""b""#]);
 }
 
 async fn retry_failed_restarts_from_first_attempt(store: Arc<dyn JobStore>) {
@@ -862,7 +904,7 @@ async fn delete_failed_removes_only_old_ones(store: Arc<dyn JobStore>) {
 
     let failed = store.failed_jobs(10).await.unwrap();
     assert_eq!(failed.len(), 1);
-    assert_eq!(failed[0].payload, b"new");
+    assert_eq!(failed[0].payload, br#""new""#);
 }
 
 async fn id_of_deleted_job_is_not_reused(store: Arc<dyn JobStore>) {
@@ -991,6 +1033,52 @@ async fn job_that_absorbed_registration_starts_after_commit(db: &PostgresDatabas
 }
 
 #[test_context(PostgresDatabase)]
+#[tokio::test]
+async fn retry_and_uncommitted_registration_with_same_key_both_run(db: &PostgresDatabase) {
+    let store: Arc<dyn JobStore> = Arc::new(postgres(db).await);
+    let keyed = |name| NewJob {
+        unique_key: Some("key".to_owned()),
+        ..task(name)
+    };
+    let log = Log::default();
+    let next_is_registered = Arc::new(tokio::sync::Notify::new());
+    let worker = worker(&store, 1, {
+        let (log, next_is_registered) = (log.clone(), Arc::clone(&next_is_registered));
+        move |name, attempt| {
+            let next_is_registered = Arc::clone(&next_is_registered);
+            log.push(format!("{name}#{}", attempt.number()));
+            Box::pin(async move {
+                if name == "failing" && attempt.number() == 1 {
+                    next_is_registered.notified().await;
+                    return Err(JobFailure::Retry {
+                        after: Some(Duration::ZERO),
+                        cause: "failed before the next is committed".into(),
+                    });
+                }
+                Ok(())
+            })
+        }
+    });
+    let mut client = db.get().await.unwrap();
+
+    store.enqueue(keyed("failing")).await.unwrap();
+    let register_next = async {
+        log.wait_for("failing#1").await;
+        let tx = client.transaction().await.unwrap();
+        PgQueue::enqueue_tx(&tx, keyed("next")).await.unwrap();
+        next_is_registered.notify_one();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        tx.commit().await.unwrap();
+        log.wait_until(|events| events.len() >= 3).await;
+    };
+    worker.run_with_graceful_shutdown(register_next).await;
+
+    let mut events = log.events();
+    events.sort();
+    assert_eq!(events, ["failing#1", "failing#2", "next#1"]);
+}
+
+#[test_context(PostgresDatabase)]
 #[tokio::test(flavor = "multi_thread")]
 async fn concurrent_workers_run_each_job_once(db: &PostgresDatabase) {
     let store: Arc<dyn JobStore> = Arc::new(postgres(db).await);
@@ -1035,6 +1123,18 @@ async fn migrates_next_to_migrations_of_app(db: &PostgresDatabase) {
         .run_migrate(&app)
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn run_works_in_a_spawned_task() {
+    let store: Arc<dyn JobStore> = Arc::new(sqlite().await);
+    let log = Log::default();
+    let worker = worker(&store, 1, recorder(&log, || Ok(())));
+
+    store.enqueue(task("a")).await.unwrap();
+    let run = tokio::spawn(async move { worker.run().await });
+    log.wait_for("a#1").await;
+    run.abort();
 }
 
 #[tokio::test]

@@ -13,7 +13,9 @@ type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 type BoxFuture<'a, T> = std::pin::Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-/// ジョブの型。種類を表す名前、バイト列との変換、処理をまとめて決める。
+/// ジョブの型。種類を表す名前と、実行する処理を決める。
+///
+/// 保存するバイト列との変換は [`Payload`] が決める。
 ///
 /// 同じジョブを二度以上実行することがあるので、何度実行しても同じ結果になるように作る。
 pub trait Job: Sized + Send + 'static {
@@ -22,11 +24,6 @@ pub trait Job: Sized + Send + 'static {
 
     /// アプリ全体で共有する値
     type Context: Clone + Send + Sync + 'static;
-
-    fn serialize(&self, buf: &mut Vec<u8>) -> Result<(), crate::Error>;
-
-    /// `Err` を返したジョブは、再試行せずに失敗として残す
-    fn deserialize(payload: &[u8]) -> Result<Self, crate::Error>;
 
     /// ジョブを 1 回実行する。`Ok` を返すとジョブは完了する。
     ///
@@ -40,6 +37,35 @@ pub trait Job: Sized + Send + 'static {
         context: Self::Context,
         attempt: &dyn crate::Attempt,
     ) -> impl std::future::Future<Output = Result<(), crate::JobFailure>> + Send;
+}
+
+/// [`Job`] と、保存するバイト列との変換
+///
+/// JSON で保存するなら [`Json`] を使う。ほかの形式で保存するなら、`Json` と同じように
+/// ジョブを包む型を作って実装する。登録するときと実行するときには、同じ型を使う。
+pub trait Payload: Sized {
+    type Job: crate::Job;
+
+    fn serialize(&self, buf: &mut Vec<u8>) -> Result<(), crate::Error>;
+
+    /// `Err` を返したジョブは、再試行せずに失敗として残す
+    fn deserialize(payload: &[u8]) -> Result<Self::Job, crate::Error>;
+}
+
+/// `J` を JSON で保存する
+#[derive(Debug, Clone)]
+pub struct Json<J>(pub J);
+
+impl<J: Job + serde::Serialize + serde::de::DeserializeOwned> Payload for Json<J> {
+    type Job = J;
+
+    fn serialize(&self, buf: &mut Vec<u8>) -> Result<(), Error> {
+        serde_json::to_writer(buf, &self.0).map_err(Error::new)
+    }
+
+    fn deserialize(payload: &[u8]) -> Result<J, Error> {
+        serde_json::from_slice(payload).map_err(Error::new)
+    }
 }
 
 /// 今の実行。保存先ごとに実装する。テストでは、テスト用の型に実装して [`Job::call`] に渡す。
@@ -96,18 +122,19 @@ pub struct NewJob {
 }
 
 impl NewJob {
-    /// `job` を [`Job::serialize`] で変換し、ほかは既定値のジョブを作る
-    pub fn new<J: Job>(job: &J) -> Result<Self, Error> {
-        let mut payload = Vec::new();
-        job.serialize(&mut payload).map_err(|e| {
+    /// `payload` を [`Payload::serialize`] で変換し、ほかは既定値のジョブを作る
+    pub fn new<P: Payload>(payload: P) -> Result<Self, Error> {
+        let queue_name = P::Job::QUEUE_NAME;
+        let mut buf = Vec::new();
+        payload.serialize(&mut buf).map_err(|e| {
             Error(Kind::Serialize {
-                queue_name: J::QUEUE_NAME,
+                queue_name,
                 cause: Box::new(e),
             })
         })?;
         Ok(Self {
-            queue_name: J::QUEUE_NAME,
-            payload,
+            queue_name,
+            payload: buf,
             delay: std::time::Duration::ZERO,
             max_attempts: 10,
             timeout: std::time::Duration::from_secs(60),
@@ -137,19 +164,19 @@ pub trait Enqueue: Send + Sync {
 /// `Arc<dyn JobStore>` は、そのまま `Arc<dyn Enqueue>` としても渡せる。
 #[expect(
     private_bounds,
-    reason = "only this crate implements and calls the operations of `WorkerBackend`"
+    reason = "only this crate implements and calls the operations of `RunStore`"
 )]
-pub trait JobStore: Enqueue + WorkerBackend + 'static {
+pub trait JobStore: Enqueue + RunStore + 'static {
     /// 失敗したジョブを、新しく失敗したものから `limit` 件まで返す
     fn failed_jobs(
         &self,
         limit: u32,
     ) -> crate::BoxFuture<'_, Result<Vec<crate::FailedJob>, crate::Error>>;
 
-    /// 失敗したジョブを、もう一度実行を待つ状態に戻す。実行回数は 1 回目から数え直す。
+    /// 失敗したジョブを消し、同じ内容のジョブを登録し直す。新しいジョブは 1 回目から数える。
     ///
     /// `id` のジョブが失敗として残っていなければ、何もせずに `false` を返す。
-    /// 重複を防ぐキーは登録するときだけ調べるので、ここでは調べない。
+    /// 同じキーのジョブが実行を待っていれば、キーのないジョブとして登録する。
     fn retry_failed(&self, id: i64) -> crate::BoxFuture<'_, Result<bool, crate::Error>>;
 
     /// 失敗してから `age` が過ぎたジョブを削除する
@@ -194,13 +221,20 @@ enum Kind {
 }
 
 impl Error {
-    /// この crate の外で [`Job`]、[`Attempt`]、[`Enqueue`] を実装するときに使う。`cause` と同じ文を表示する。
+    /// この crate の外で [`Payload`]、[`Attempt`]、[`Enqueue`] を実装するときに使う。`cause` と同じ文を表示する。
     pub fn new(cause: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> Self {
         Self(Kind::Custom(cause.into()))
     }
 
     fn database(cause: impl Into<BoxError>) -> Self {
         Self(Kind::Database(cause.into()))
+    }
+
+    fn taken_over_if(no_row_matched: bool) -> Result<(), Self> {
+        if no_row_matched {
+            return Err(Self(Kind::RunTakenOver));
+        }
+        Ok(())
     }
 }
 
@@ -240,43 +274,28 @@ impl std::error::Error for Error {
     }
 }
 
-trait WorkerBackend {
+trait RunStore {
     fn claim(
         &self,
         queue_name: &'static str,
         max_jobs: usize,
     ) -> BoxFuture<'_, Result<Vec<ClaimedJob>, Error>>;
 
-    fn fail_lost<'a>(&'a self, queue_names: &'a [&'static str])
-    -> BoxFuture<'a, Result<(), Error>>;
+    fn heartbeat(&self, run: Run) -> BoxFuture<'_, Result<(), Error>>;
 
-    fn heartbeat(&self, run: Run) -> BoxFuture<'_, Result<Ownership, Error>>;
-
-    fn finish(&self, run: Run, outcome: Outcome) -> BoxFuture<'_, Result<Ownership, Error>>;
+    fn finish(&self, run: Run, outcome: Outcome) -> BoxFuture<'_, Result<(), Error>>;
 }
 
 #[derive(Debug, Clone, Copy)]
 struct Run {
     job_id: i64,
-    claim_count: i64,
-}
-
-enum Ownership {
-    Held,
-    Lost,
-}
-
-impl Ownership {
-    fn held_if(updated: bool) -> Self {
-        if updated { Self::Held } else { Self::Lost }
-    }
+    attempt: u32,
 }
 
 #[derive(Debug)]
 struct ClaimedJob {
     run: Run,
     payload: Vec<u8>,
-    attempt: u32,
     max_attempts: u32,
     timeout: std::time::Duration,
 }
@@ -288,7 +307,7 @@ enum Outcome {
     Failed { cause: String },
 }
 
-const MIGRATION_TABLE: &str = "carabiner_job_queue_migrations";
+const MIGRATION_TABLE: &str = "carabiner_jobs_migrations";
 
 const RECLAIM_DELAY_AFTER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 

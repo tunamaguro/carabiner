@@ -1,8 +1,6 @@
 use carabiner_migrator::AsyncMigrator;
 
-use crate::{
-    BoxFuture, ClaimedJob, Error, Kind, NewJob, Outcome, Ownership, Run, saturating_ceil_millis,
-};
+use crate::{BoxFuture, ClaimedJob, Error, Kind, NewJob, Outcome, Run, saturating_ceil_millis};
 
 #[rustfmt::skip]
 #[allow(dead_code, clippy::complexity, clippy::style)]
@@ -39,7 +37,7 @@ impl PgQueue {
         tx: &tokio_postgres::Transaction<'_>,
         job: NewJob,
     ) -> Result<(), Error> {
-        insert(tx, job).await
+        insert(tx, &job).await
     }
 
     async fn client(&self) -> Result<deadpool_postgres::Object, Error> {
@@ -47,66 +45,48 @@ impl PgQueue {
     }
 }
 
-async fn insert(client: &impl tokio_postgres::GenericClient, job: NewJob) -> Result<(), Error> {
+async fn insert(client: &impl tokio_postgres::GenericClient, job: &NewJob) -> Result<(), Error> {
     job.check_supported()?;
-    loop {
-        if let Some(unique_key) = &job.unique_key {
-            let locked_until_commit = queries::LockWaitingJobByKey::builder()
-                .unique_key(unique_key)
-                .build()
-                .query_opt(client)
-                .await
-                .map_err(Error::database)?;
-            if locked_until_commit.is_some() {
-                return Ok(());
-            }
-        }
-        // 同じキーの登録がまだコミットされていなければ、コミットかロールバックを待つ。
-        // コミットされたら 0 行になるので、上の検索からやり直してそのジョブをロックする。
-        let inserted = queries::InsertJob::builder()
-            .queue_name(job.queue_name)
-            .payload(&job.payload)
-            .unique_key(job.unique_key.as_deref())
-            .max_attempts(job.max_attempts.into())
-            .timeout_ms(saturating_ceil_millis(job.timeout))
-            .delay_ms(saturating_ceil_millis(job.delay))
-            .build()
-            .execute(client)
-            .await
-            .map_err(Error::database)?;
-        if inserted > 0 {
-            return Ok(());
-        }
-    }
+    queries::EnqueueJob::builder()
+        .queue_name(job.queue_name)
+        .payload(&job.payload)
+        .unique_key(job.unique_key.as_deref())
+        .max_attempts(job.max_attempts.into())
+        .timeout_ms(saturating_ceil_millis(job.timeout))
+        .delay_ms(saturating_ceil_millis(job.delay))
+        .build()
+        .execute(client)
+        .await
+        .map_err(Error::database)?;
+    Ok(())
 }
 
 impl crate::Enqueue for PgQueue {
     fn enqueue(&self, job: NewJob) -> BoxFuture<'_, Result<(), Error>> {
-        Box::pin(async move { insert(&**self.client().await?, job).await })
+        Box::pin(async move { insert(&**self.client().await?, &job).await })
     }
 }
 
 impl crate::JobStore for PgQueue {
     fn failed_jobs(&self, limit: u32) -> BoxFuture<'_, Result<Vec<crate::FailedJob>, Error>> {
         Box::pin(async move {
-            queries::ListFailedJobs::builder()
+            let rows = queries::ListFailedJobs::builder()
                 .max_jobs(limit.into())
                 .build()
                 .query_many(&**self.client().await?)
                 .await
-                .map_err(Error::database)?
+                .map_err(Error::database)?;
+            Ok(rows
                 .into_iter()
-                .map(|row| {
-                    Ok(crate::FailedJob {
-                        id: row.id,
-                        queue_name: row.queue_name,
-                        payload: row.payload,
-                        attempts: row.attempts.try_into().map_err(Error::database)?,
-                        cause: row.cause,
-                        failed_at: row.failed_at,
-                    })
+                .map(|row| crate::FailedJob {
+                    id: row.id,
+                    queue_name: row.queue_name,
+                    payload: row.payload,
+                    attempts: row.attempts.try_into().unwrap_or(u32::MAX),
+                    cause: row.cause,
+                    failed_at: row.failed_at,
                 })
-                .collect()
+                .collect())
         })
     }
 
@@ -117,14 +97,14 @@ impl crate::JobStore for PgQueue {
                 .build()
                 .execute(&**self.client().await?)
                 .await
-                .map(|updated| updated > 0)
+                .map(|inserted| inserted > 0)
                 .map_err(Error::database)
         })
     }
 
     fn delete_failed(&self, age: std::time::Duration) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async move {
-            queries::DeleteFailedJobs::builder()
+            queries::DeleteOldFailedJobs::builder()
                 .age_ms(saturating_ceil_millis(age))
                 .build()
                 .execute(&**self.client().await?)
@@ -135,7 +115,7 @@ impl crate::JobStore for PgQueue {
     }
 }
 
-impl crate::WorkerBackend for PgQueue {
+impl crate::RunStore for PgQueue {
     fn claim(
         &self,
         queue_name: &'static str,
@@ -144,9 +124,10 @@ impl crate::WorkerBackend for PgQueue {
         Box::pin(async move {
             let client = self.client().await?;
             let query = queries::ClaimJobs::builder()
-                .reclaim_delay_ms(saturating_ceil_millis(crate::RECLAIM_DELAY_AFTER_TIMEOUT))
                 .queue_name(queue_name)
                 .max_jobs(max_jobs.try_into().unwrap_or(i64::MAX))
+                .reclaim_delay_ms(saturating_ceil_millis(crate::RECLAIM_DELAY_AFTER_TIMEOUT))
+                .lost_run_cause(crate::LOST_RUN_CAUSE)
                 .build();
             let statement = client
                 .prepare_cached(query.query_str())
@@ -158,13 +139,13 @@ impl crate::WorkerBackend for PgQueue {
                 .map_err(Error::database)?;
             Ok(rows
                 .into_iter()
+                .filter(|row| row.state == "running")
                 .map(|row| ClaimedJob {
                     run: Run {
                         job_id: row.id,
-                        claim_count: row.claim_count,
+                        attempt: row.attempts.try_into().unwrap_or(u32::MAX),
                     },
                     payload: row.payload,
-                    attempt: row.attempts.try_into().unwrap_or(u32::MAX),
                     max_attempts: row.max_attempts.try_into().unwrap_or(u32::MAX),
                     timeout: std::time::Duration::from_millis(row.timeout_ms.unsigned_abs()),
                 })
@@ -172,44 +153,28 @@ impl crate::WorkerBackend for PgQueue {
         })
     }
 
-    fn fail_lost<'a>(
-        &'a self,
-        queue_names: &'a [&'static str],
-    ) -> BoxFuture<'a, Result<(), Error>> {
+    fn heartbeat(&self, run: Run) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async move {
-            queries::FailLostJobs::builder()
-                .cause(crate::LOST_RUN_CAUSE)
-                .queue_names(queue_names)
+            let updated = queries::ExtendRun::builder()
+                .reclaim_delay_ms(saturating_ceil_millis(crate::RECLAIM_DELAY_AFTER_TIMEOUT))
+                .id(run.job_id)
+                .attempt(run.attempt.into())
                 .build()
                 .execute(&**self.client().await?)
                 .await
                 .map_err(Error::database)?;
-            Ok(())
+            Error::taken_over_if(updated == 0)
         })
     }
 
-    fn heartbeat(&self, run: Run) -> BoxFuture<'_, Result<Ownership, Error>> {
-        Box::pin(async move {
-            queries::ExtendRun::builder()
-                .reclaim_delay_ms(saturating_ceil_millis(crate::RECLAIM_DELAY_AFTER_TIMEOUT))
-                .id(run.job_id)
-                .claim_count(run.claim_count)
-                .build()
-                .execute(&**self.client().await?)
-                .await
-                .map(|updated| Ownership::held_if(updated > 0))
-                .map_err(Error::database)
-        })
-    }
-
-    fn finish(&self, run: Run, outcome: Outcome) -> BoxFuture<'_, Result<Ownership, Error>> {
+    fn finish(&self, run: Run, outcome: Outcome) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async move {
             let client = self.client().await?;
-            match outcome {
+            let ended = match outcome {
                 Outcome::Completed => {
                     queries::CompleteRun::builder()
                         .id(run.job_id)
-                        .claim_count(run.claim_count)
+                        .attempt(run.attempt.into())
                         .build()
                         .execute(&**client)
                         .await
@@ -218,7 +183,7 @@ impl crate::WorkerBackend for PgQueue {
                     queries::RetryRun::builder()
                         .delay_ms(saturating_ceil_millis(after))
                         .id(run.job_id)
-                        .claim_count(run.claim_count)
+                        .attempt(run.attempt.into())
                         .build()
                         .execute(&**client)
                         .await
@@ -228,14 +193,13 @@ impl crate::WorkerBackend for PgQueue {
                         // PostgreSQL の TEXT は NUL を保存できない
                         .cause(&cause.replace('\0', "\u{fffd}"))
                         .id(run.job_id)
-                        .claim_count(run.claim_count)
+                        .attempt(run.attempt.into())
                         .build()
                         .execute(&**client)
                         .await
                 }
-            }
-            .map(|updated| Ownership::held_if(updated > 0))
-            .map_err(Error::database)
+            };
+            Error::taken_over_if(ended.map_err(Error::database)? == 0)
         })
     }
 }

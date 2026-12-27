@@ -7,23 +7,13 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
-use crate::{
-    BoxFuture, ClaimedJob, Error, Job, JobFailure, JobStore, Kind, Outcome, Ownership, Run,
-};
+use crate::{BoxFuture, ClaimedJob, Error, Job, JobFailure, JobStore, Kind, Outcome, Payload, Run};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
-
-const LOST_JOB_CHECK_INTERVAL: Duration = Duration::from_secs(5);
 
 const FIRST_RETRY_INTERVAL: Duration = Duration::from_secs(5);
 const RETRY_INTERVAL_FACTOR: u32 = 3;
 const MAX_RETRY_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
-
-type Handler = Arc<
-    dyn for<'a> Fn(Vec<u8>, &'a dyn crate::Attempt) -> BoxFuture<'a, Result<(), JobFailure>>
-        + Send
-        + Sync,
->;
 
 /// 保存先からジョブを取り出して実行し、結果を記録する
 ///
@@ -42,6 +32,12 @@ struct JobType {
     slots: Arc<Semaphore>,
 }
 
+type Handler = Arc<
+    dyn for<'a> Fn(Vec<u8>, &'a dyn crate::Attempt) -> BoxFuture<'a, Result<(), JobFailure>>
+        + Send
+        + Sync,
+>;
+
 impl<C: Clone + Send + Sync + 'static> Worker<C> {
     /// `context` は、実行するすべてのジョブに [`Job::Context`] として渡す。
     pub fn new(store: Arc<dyn JobStore>, context: C) -> Self {
@@ -52,40 +48,41 @@ impl<C: Clone + Send + Sync + 'static> Worker<C> {
         }
     }
 
-    /// 実行するジョブの型に `J` を加える
+    /// 実行するジョブの型に `P::Job` を加え、保存されたバイト列を `P` で変換する
     ///
-    /// `max_concurrency` は、同時に実行する `J` 型のジョブの上限である。
+    /// `max_concurrency` は、同時に実行するこの型のジョブの上限である。
     /// この `Worker` で [`run`](Self::run) などを同時に呼んだときは、その合計の上限になる。
     ///
     /// # Panics
     ///
     /// 同じ [`Job::QUEUE_NAME`] の型をすでに加えているとき。
-    pub fn register<J: Job<Context = C>>(
+    pub fn register<P: Payload<Job: Job<Context = C>>>(
         mut self,
         max_concurrency: std::num::NonZeroUsize,
     ) -> Self {
+        let queue_name = P::Job::QUEUE_NAME;
         assert!(
-            self.job_types.iter().all(|t| t.queue_name != J::QUEUE_NAME),
-            "a job type for the queue `{}` is already registered",
-            J::QUEUE_NAME
+            self.job_types.iter().all(|t| t.queue_name != queue_name),
+            "a job type for the queue `{queue_name}` is already registered"
         );
         let context = self.context.clone();
-        let slots = max_concurrency.get().min(Semaphore::MAX_PERMITS);
         self.job_types.push(JobType {
-            queue_name: J::QUEUE_NAME,
+            queue_name,
             handler: Arc::new(move |payload, attempt| {
                 let context = context.clone();
                 Box::pin(async move {
-                    let job = J::deserialize(&payload).map_err(|e| JobFailure::Abort {
+                    let job = P::deserialize(&payload).map_err(|e| JobFailure::Abort {
                         cause: Box::new(Error(Kind::Deserialize {
-                            queue_name: J::QUEUE_NAME,
+                            queue_name,
                             cause: Box::new(e),
                         })),
                     })?;
                     job.call(context, attempt).await
                 })
             }),
-            slots: Arc::new(Semaphore::new(slots)),
+            slots: Arc::new(Semaphore::new(
+                max_concurrency.get().min(Semaphore::MAX_PERMITS),
+            )),
         });
         self
     }
@@ -106,108 +103,86 @@ impl<C: Clone + Send + Sync + 'static> Worker<C> {
     /// `signal` が完了したら新しいジョブを始めるのをやめ、実行中のジョブが終わるのを待って戻る。
     /// 待つ時間に上限はない。
     pub async fn run_with_graceful_shutdown(&self, signal: impl Future<Output = ()> + Send) {
-        let tasks = Tasks::default();
-        let _abort_on_drop = tasks.aborted.clone().drop_guard();
-
-        for job_type in &self.job_types {
-            tasks.spawn(fetch(
-                Arc::clone(&self.store),
-                job_type.clone(),
-                tasks.clone(),
-            ));
-        }
-        let queue_names = self.job_types.iter().map(|t| t.queue_name).collect();
-        tasks.spawn(fail_lost_jobs(
-            Arc::clone(&self.store),
-            queue_names,
-            tasks.stopping.clone(),
-        ));
-
+        let stopping = CancellationToken::new();
+        let job_types: Vec<_> = self
+            .job_types
+            .iter()
+            .map(|job_type| {
+                let run = job_type
+                    .clone()
+                    .run(Arc::clone(&self.store), stopping.clone());
+                tokio_util::task::AbortOnDropHandle::new(tokio::spawn(run))
+            })
+            .collect();
         signal.await;
-        tasks.stopping.cancel();
-        tasks.tracker.close();
-        tasks.tracker.wait().await;
+        stopping.cancel();
+        futures_util::future::join_all(job_types).await;
     }
 }
 
-#[derive(Clone, Default)]
-struct Tasks {
-    tracker: tokio_util::task::TaskTracker,
-    stopping: CancellationToken,
-    aborted: CancellationToken,
-}
+impl JobType {
+    async fn run(self, store: Arc<dyn JobStore>, stopping: CancellationToken) {
+        let executions = tokio_util::task::TaskTracker::new();
+        let run_dropped = CancellationToken::new();
+        let _guard = run_dropped.clone().drop_guard();
 
-impl Tasks {
-    fn spawn(&self, task: impl Future<Output = ()> + Send + 'static) {
-        self.tracker
-            .spawn(self.aborted.clone().run_until_cancelled_owned(task));
-    }
-}
+        let mut may_have_more = true;
+        loop {
+            if !may_have_more {
+                let next_poll = tokio::time::sleep(POLL_INTERVAL);
+                stopping.run_until_cancelled(next_poll).await;
+            }
+            let first_slot = Arc::clone(&self.slots).acquire_owned();
+            let Some(first_slot) = stopping.run_until_cancelled(first_slot).await else {
+                break;
+            };
+            let mut free_slots = first_slot.expect("the semaphore is never closed");
+            let others = self
+                .slots
+                .available_permits()
+                .try_into()
+                .unwrap_or(u32::MAX);
+            if let Ok(others) = Arc::clone(&self.slots).try_acquire_many_owned(others) {
+                free_slots.merge(others);
+            }
 
-async fn fetch(store: Arc<dyn JobStore>, job_type: JobType, tasks: Tasks) {
-    let JobType {
-        queue_name,
-        handler,
-        slots,
-    } = job_type;
-    loop {
-        let first_slot = Arc::clone(&slots).acquire_owned();
-        let Some(first_slot) = tasks.stopping.run_until_cancelled(first_slot).await else {
-            return;
-        };
-        let mut free_slots = first_slot.expect("the semaphore is never closed");
-        let others = slots.available_permits().try_into().unwrap_or(u32::MAX);
-        if let Ok(others) = Arc::clone(&slots).try_acquire_many_owned(others) {
-            free_slots.merge(others);
+            let max_jobs = free_slots.num_permits();
+            let claimed_at = Instant::now();
+            let jobs = store
+                .claim(self.queue_name, max_jobs)
+                .await
+                .unwrap_or_else(|e| {
+                    let error = error_chain(&e);
+                    tracing::error!(queue = self.queue_name, error, "cannot claim jobs");
+                    Vec::new()
+                });
+            may_have_more = jobs.len() == max_jobs;
+            for job in jobs {
+                let slot = free_slots
+                    .split(1)
+                    .expect("the store returns at most `max_jobs` jobs");
+                let span = tracing::info_span!(
+                    "job",
+                    id = job.run.job_id,
+                    queue = self.queue_name,
+                    attempt = job.run.attempt
+                );
+                let execution = execute(
+                    Arc::clone(&store),
+                    Arc::clone(&self.handler),
+                    job,
+                    claimed_at,
+                    slot,
+                );
+                executions.spawn(
+                    run_dropped
+                        .clone()
+                        .run_until_cancelled_owned(execution.instrument(span)),
+                );
+            }
         }
-
-        let max_jobs = free_slots.num_permits();
-        let claimed_at = Instant::now();
-        let jobs = store.claim(queue_name, max_jobs).await.unwrap_or_else(|e| {
-            tracing::error!(queue = queue_name, error = %error_chain(&e), "cannot claim jobs");
-            Vec::new()
-        });
-        let may_have_more = jobs.len() == max_jobs;
-        for job in jobs {
-            let slot = free_slots
-                .split(1)
-                .expect("the store returns at most `max_jobs` jobs");
-            let span = tracing::info_span!(
-                "job",
-                id = job.run.job_id,
-                queue = queue_name,
-                attempt = job.attempt
-            );
-            let execution = execute(
-                Arc::clone(&store),
-                Arc::clone(&handler),
-                job,
-                claimed_at,
-                slot,
-            );
-            tasks.spawn(execution.instrument(span));
-        }
-        drop(free_slots);
-
-        if !may_have_more {
-            let next_poll = tokio::time::sleep(POLL_INTERVAL);
-            tasks.stopping.run_until_cancelled(next_poll).await;
-        }
-    }
-}
-
-async fn fail_lost_jobs(
-    store: Arc<dyn JobStore>,
-    queue_names: Vec<&'static str>,
-    stopping: CancellationToken,
-) {
-    while let Some(()) = stopping
-        .run_until_cancelled(tokio::time::sleep(LOST_JOB_CHECK_INTERVAL))
-        .await
-    {
-        if let Err(e) = store.fail_lost(&queue_names).await {
-            tracing::error!(error = %error_chain(&e), "cannot mark lost jobs as failed");
-        }
+        executions.close();
+        executions.wait().await;
     }
 }
 
@@ -219,9 +194,8 @@ async fn execute(
     slot: OwnedSemaphorePermit,
 ) {
     let attempt = StoredAttempt {
-        store: Arc::clone(&store),
+        store,
         run: job.run,
-        number: job.attempt,
         timeout: job.timeout,
         deadline: std::sync::Mutex::new(claimed_at + job.timeout),
     };
@@ -250,17 +224,14 @@ async fn execute(
 
     let outcome = match result {
         Ok(()) => Outcome::Completed,
-        Err(JobFailure::Retry { after, cause }) if job.attempt < job.max_attempts => {
+        Err(JobFailure::Retry { after, cause }) if job.run.attempt < job.max_attempts => {
             let after = after.unwrap_or_else(|| {
                 FIRST_RETRY_INTERVAL
-                    .saturating_mul(RETRY_INTERVAL_FACTOR.saturating_pow(job.attempt - 1))
+                    .saturating_mul(RETRY_INTERVAL_FACTOR.saturating_pow(job.run.attempt - 1))
                     .min(MAX_RETRY_INTERVAL)
             });
-            tracing::warn!(
-                cause = error_chain(&*cause),
-                ?after,
-                "job failed and will be retried"
-            );
+            let cause = error_chain(&*cause);
+            tracing::warn!(cause, ?after, "job failed and will be retried");
             Outcome::Retry { after }
         }
         Err(JobFailure::Retry { cause, .. } | JobFailure::Abort { cause }) => {
@@ -273,27 +244,25 @@ async fn execute(
     let give_up_at = attempt.deadline().max(Instant::now()) + crate::RECLAIM_DELAY_AFTER_TIMEOUT;
     let recorded = tokio::time::timeout_at(give_up_at, async {
         loop {
-            match store.finish(job.run, outcome.clone()).await {
-                Ok(ownership) => break ownership,
-                Err(e) => tracing::error!(error = %error_chain(&e), "cannot record the result"),
+            match attempt.store.finish(attempt.run, outcome.clone()).await {
+                Ok(()) => return,
+                Err(e @ Error(Kind::RunTakenOver)) => {
+                    tracing::warn!(error = %e, "discarded the result");
+                    return;
+                }
+                Err(e) => tracing::error!(error = error_chain(&e), "cannot record the result"),
             }
             tokio::time::sleep(POLL_INTERVAL).await;
         }
-    })
-    .await;
-    match recorded {
-        Ok(Ownership::Held) => {}
-        Ok(Ownership::Lost) => {
-            tracing::warn!("discarded the result because another run has taken over the job");
-        }
-        Err(_) => tracing::error!("gave up recording the result"),
+    });
+    if recorded.await.is_err() {
+        tracing::error!("gave up recording the result");
     }
 }
 
 struct StoredAttempt {
     store: Arc<dyn JobStore>,
     run: Run,
-    number: u32,
     timeout: Duration,
     deadline: std::sync::Mutex<Instant>,
 }
@@ -306,19 +275,15 @@ impl StoredAttempt {
 
 impl crate::Attempt for StoredAttempt {
     fn number(&self) -> u32 {
-        self.number
+        self.run.attempt
     }
 
     fn heartbeat(&self) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async move {
             let deadline = Instant::now() + self.timeout;
-            match self.store.heartbeat(self.run).await? {
-                Ownership::Held => {
-                    *self.deadline.lock().expect("no code panics with the lock") = deadline;
-                    Ok(())
-                }
-                Ownership::Lost => Err(Error(Kind::RunTakenOver)),
-            }
+            self.store.heartbeat(self.run).await?;
+            *self.deadline.lock().expect("no code panics with the lock") = deadline;
+            Ok(())
         })
     }
 }

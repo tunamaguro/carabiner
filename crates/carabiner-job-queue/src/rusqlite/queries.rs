@@ -2,19 +2,7 @@
 //! sqlc version: v1.31.1
 //! sqlc-gen-rust version: v0.1.16
 
-mod __sealed {
-    pub trait Sealed<T, B: ?Sized> {}
-    impl<T, B: ?Sized> Sealed<T, B> for T {}
-}
-/// Element type of slice parameters.
-///
-/// Implemented for the owned type `T` and the borrowed type `&B`, i.e. `rs_type` and `rs_slice`
-/// in the config. e.g. a slice parameter bounded by `SliceElem<String, str>` accepts both
-/// `&[String]` and `&[&str]`.
-pub trait SliceElem<T, B: ?Sized>: __sealed::Sealed<T, B> + rusqlite::ToSql {}
-impl<T, B: ?Sized, E: __sealed::Sealed<T, B> + rusqlite::ToSql> SliceElem<T, B> for E {}
-impl __sealed::Sealed<String, str> for &str {}
-pub struct InsertJob<'a> {
+pub struct EnqueueJob<'a> {
     queue_name: &'a str,
     payload: &'a [u8],
     unique_key: Option<&'a str>,
@@ -22,25 +10,25 @@ pub struct InsertJob<'a> {
     timeout_ms: i64,
     claimable_at: i64,
 }
-impl<'a> InsertJob<'a> {
-    pub const QUERY: &'static str = r"INSERT INTO carabiner_job_queue_jobs
-    (queue_name, payload, unique_key, max_attempts, timeout_ms, claimable_at)
-SELECT
-    CAST(?1 AS TEXT),
-    CAST(?2 AS BLOB),
+impl<'a> EnqueueJob<'a> {
+    pub const QUERY: &'static str = r"INSERT INTO carabiner_jobs
+    (queue_name, payload, unique_key, max_attempts, timeout_ms, state, attempts, claimable_at)
+VALUES (
+    ?1,
+    ?2,
     ?3,
-    CAST(?4 AS INTEGER),
-    CAST(?5 AS INTEGER),
+    ?4,
+    ?5,
+    'waiting',
+    0,
     CAST(?6 AS INTEGER)
-WHERE ?3 IS NULL OR NOT EXISTS (
-    SELECT 1 FROM carabiner_job_queue_jobs
-    WHERE unique_key = ?3 AND state = 'waiting'
-)";
+)
+ON CONFLICT (unique_key) WHERE state = 'waiting' DO NOTHING";
     pub fn query_str(&self) -> &str {
         Self::QUERY
     }
 }
-impl<'a> InsertJob<'a> {
+impl<'a> EnqueueJob<'a> {
     pub fn execute(&self, client: &rusqlite::Connection) -> rusqlite::Result<usize> {
         self.prepare(client)?.execute(self.as_params())
     }
@@ -61,15 +49,15 @@ impl<'a> InsertJob<'a> {
         )
     }
 }
-impl<'a> InsertJob<'a> {
-    pub const fn builder() -> InsertJobBuilder<'a, ((), (), (), (), (), ())> {
-        InsertJobBuilder {
+impl<'a> EnqueueJob<'a> {
+    pub const fn builder() -> EnqueueJobBuilder<'a, ((), (), (), (), (), ())> {
+        EnqueueJobBuilder {
             fields: ((), (), (), (), (), ()),
             _phantom: std::marker::PhantomData,
         }
     }
 }
-pub struct InsertJobBuilder<'a, Fields = ((), (), (), (), (), ())> {
+pub struct EnqueueJobBuilder<'a, Fields = ((), (), (), (), (), ())> {
     fields: Fields,
     _phantom: std::marker::PhantomData<&'a ()>,
 }
@@ -80,21 +68,21 @@ impl<
     __MaxAttempts,
     __TimeoutMs,
     __ClaimableAt,
-> InsertJobBuilder<
+> EnqueueJobBuilder<
     'a,
     ((), __Payload, __UniqueKey, __MaxAttempts, __TimeoutMs, __ClaimableAt),
 > {
     pub fn queue_name(
         self,
         queue_name: &'a str,
-    ) -> InsertJobBuilder<
+    ) -> EnqueueJobBuilder<
         'a,
         (&'a str, __Payload, __UniqueKey, __MaxAttempts, __TimeoutMs, __ClaimableAt),
     > {
         let ((), payload, unique_key, max_attempts, timeout_ms, claimable_at) = self
             .fields;
         let _phantom = self._phantom;
-        InsertJobBuilder {
+        EnqueueJobBuilder {
             fields: (
                 queue_name,
                 payload,
@@ -114,21 +102,21 @@ impl<
     __MaxAttempts,
     __TimeoutMs,
     __ClaimableAt,
-> InsertJobBuilder<
+> EnqueueJobBuilder<
     'a,
     (__QueueName, (), __UniqueKey, __MaxAttempts, __TimeoutMs, __ClaimableAt),
 > {
     pub fn payload(
         self,
         payload: &'a [u8],
-    ) -> InsertJobBuilder<
+    ) -> EnqueueJobBuilder<
         'a,
         (__QueueName, &'a [u8], __UniqueKey, __MaxAttempts, __TimeoutMs, __ClaimableAt),
     > {
         let (queue_name, (), unique_key, max_attempts, timeout_ms, claimable_at) = self
             .fields;
         let _phantom = self._phantom;
-        InsertJobBuilder {
+        EnqueueJobBuilder {
             fields: (
                 queue_name,
                 payload,
@@ -148,14 +136,14 @@ impl<
     __MaxAttempts,
     __TimeoutMs,
     __ClaimableAt,
-> InsertJobBuilder<
+> EnqueueJobBuilder<
     'a,
     (__QueueName, __Payload, (), __MaxAttempts, __TimeoutMs, __ClaimableAt),
 > {
     pub fn unique_key(
         self,
         unique_key: Option<&'a str>,
-    ) -> InsertJobBuilder<
+    ) -> EnqueueJobBuilder<
         'a,
         (
             __QueueName,
@@ -169,7 +157,7 @@ impl<
         let (queue_name, payload, (), max_attempts, timeout_ms, claimable_at) = self
             .fields;
         let _phantom = self._phantom;
-        InsertJobBuilder {
+        EnqueueJobBuilder {
             fields: (
                 queue_name,
                 payload,
@@ -189,21 +177,21 @@ impl<
     __UniqueKey,
     __TimeoutMs,
     __ClaimableAt,
-> InsertJobBuilder<
+> EnqueueJobBuilder<
     'a,
     (__QueueName, __Payload, __UniqueKey, (), __TimeoutMs, __ClaimableAt),
 > {
     pub fn max_attempts(
         self,
         max_attempts: i64,
-    ) -> InsertJobBuilder<
+    ) -> EnqueueJobBuilder<
         'a,
         (__QueueName, __Payload, __UniqueKey, i64, __TimeoutMs, __ClaimableAt),
     > {
         let (queue_name, payload, unique_key, (), timeout_ms, claimable_at) = self
             .fields;
         let _phantom = self._phantom;
-        InsertJobBuilder {
+        EnqueueJobBuilder {
             fields: (
                 queue_name,
                 payload,
@@ -223,21 +211,21 @@ impl<
     __UniqueKey,
     __MaxAttempts,
     __ClaimableAt,
-> InsertJobBuilder<
+> EnqueueJobBuilder<
     'a,
     (__QueueName, __Payload, __UniqueKey, __MaxAttempts, (), __ClaimableAt),
 > {
     pub fn timeout_ms(
         self,
         timeout_ms: i64,
-    ) -> InsertJobBuilder<
+    ) -> EnqueueJobBuilder<
         'a,
         (__QueueName, __Payload, __UniqueKey, __MaxAttempts, i64, __ClaimableAt),
     > {
         let (queue_name, payload, unique_key, max_attempts, (), claimable_at) = self
             .fields;
         let _phantom = self._phantom;
-        InsertJobBuilder {
+        EnqueueJobBuilder {
             fields: (
                 queue_name,
                 payload,
@@ -257,21 +245,21 @@ impl<
     __UniqueKey,
     __MaxAttempts,
     __TimeoutMs,
-> InsertJobBuilder<
+> EnqueueJobBuilder<
     'a,
     (__QueueName, __Payload, __UniqueKey, __MaxAttempts, __TimeoutMs, ()),
 > {
     pub fn claimable_at(
         self,
         claimable_at: i64,
-    ) -> InsertJobBuilder<
+    ) -> EnqueueJobBuilder<
         'a,
         (__QueueName, __Payload, __UniqueKey, __MaxAttempts, __TimeoutMs, i64),
     > {
         let (queue_name, payload, unique_key, max_attempts, timeout_ms, ()) = self
             .fields;
         let _phantom = self._phantom;
-        InsertJobBuilder {
+        EnqueueJobBuilder {
             fields: (
                 queue_name,
                 payload,
@@ -284,11 +272,11 @@ impl<
         }
     }
 }
-impl<'a> InsertJobBuilder<'a, (&'a str, &'a [u8], Option<&'a str>, i64, i64, i64)> {
-    pub fn build(self) -> InsertJob<'a> {
+impl<'a> EnqueueJobBuilder<'a, (&'a str, &'a [u8], Option<&'a str>, i64, i64, i64)> {
+    pub fn build(self) -> EnqueueJob<'a> {
         let (queue_name, payload, unique_key, max_attempts, timeout_ms, claimable_at) = self
             .fields;
-        InsertJob {
+        EnqueueJob {
             queue_name,
             payload,
             unique_key,
@@ -296,208 +284,6 @@ impl<'a> InsertJobBuilder<'a, (&'a str, &'a [u8], Option<&'a str>, i64, i64, i64
             timeout_ms,
             claimable_at,
         }
-    }
-}
-pub struct ListFailedJobsRow {
-    pub id: i64,
-    pub queue_name: String,
-    pub payload: Vec<u8>,
-    pub attempts: i64,
-    pub cause: String,
-    pub failed_at: i64,
-}
-impl ListFailedJobsRow {
-    pub fn from_row(row: &rusqlite::Row) -> rusqlite::Result<Self> {
-        Ok(Self {
-            id: row.get(0)?,
-            queue_name: row.get(1)?,
-            payload: row.get(2)?,
-            attempts: row.get(3)?,
-            cause: row.get(4)?,
-            failed_at: row.get(5)?,
-        })
-    }
-}
-pub struct ListFailedJobs {
-    max_jobs: i64,
-}
-impl ListFailedJobs {
-    pub const QUERY: &'static str = r"SELECT
-    id,
-    queue_name,
-    payload,
-    attempts,
-    CAST(cause AS TEXT) AS cause,
-    CAST(failed_at AS INTEGER) AS failed_at
-FROM carabiner_job_queue_jobs
-WHERE state = 'failed'
-ORDER BY failed_at DESC, id DESC
-LIMIT ?1";
-    pub fn query_str(&self) -> &str {
-        Self::QUERY
-    }
-}
-impl ListFailedJobs {
-    pub fn query_many(
-        &self,
-        client: &rusqlite::Connection,
-    ) -> rusqlite::Result<Vec<ListFailedJobsRow>> {
-        self.prepare(client)?
-            .query_map(self.as_params(), ListFailedJobsRow::from_row)?
-            .collect()
-    }
-    pub fn prepare<'conn>(
-        &self,
-        client: &'conn rusqlite::Connection,
-    ) -> rusqlite::Result<rusqlite::Statement<'conn>> {
-        client.prepare(self.query_str())
-    }
-    pub fn as_params(&self) -> impl rusqlite::Params {
-        (self.max_jobs,)
-    }
-}
-impl ListFailedJobs {
-    pub const fn builder() -> ListFailedJobsBuilder<'static, ((),)> {
-        ListFailedJobsBuilder {
-            fields: ((),),
-            _phantom: std::marker::PhantomData,
-        }
-    }
-}
-pub struct ListFailedJobsBuilder<'a, Fields = ((),)> {
-    fields: Fields,
-    _phantom: std::marker::PhantomData<&'a ()>,
-}
-impl<'a> ListFailedJobsBuilder<'a, ((),)> {
-    pub fn max_jobs(self, max_jobs: i64) -> ListFailedJobsBuilder<'a, (i64,)> {
-        let ((),) = self.fields;
-        let _phantom = self._phantom;
-        ListFailedJobsBuilder {
-            fields: (max_jobs,),
-            _phantom,
-        }
-    }
-}
-impl<'a> ListFailedJobsBuilder<'a, (i64,)> {
-    pub fn build(self) -> ListFailedJobs {
-        let (max_jobs,) = self.fields;
-        ListFailedJobs { max_jobs }
-    }
-}
-pub struct RetryFailedJob {
-    now: i64,
-    id: i64,
-}
-impl RetryFailedJob {
-    pub const QUERY: &'static str = r"UPDATE carabiner_job_queue_jobs
-SET state = 'waiting', attempts = 0, claimable_at = ?1, failed_at = NULL, cause = NULL
-WHERE id = ?2 AND state = 'failed'";
-    pub fn query_str(&self) -> &str {
-        Self::QUERY
-    }
-}
-impl RetryFailedJob {
-    pub fn execute(&self, client: &rusqlite::Connection) -> rusqlite::Result<usize> {
-        self.prepare(client)?.execute(self.as_params())
-    }
-    pub fn prepare<'conn>(
-        &self,
-        client: &'conn rusqlite::Connection,
-    ) -> rusqlite::Result<rusqlite::Statement<'conn>> {
-        client.prepare(self.query_str())
-    }
-    pub fn as_params(&self) -> impl rusqlite::Params {
-        (self.now, self.id)
-    }
-}
-impl RetryFailedJob {
-    pub const fn builder() -> RetryFailedJobBuilder<'static, ((), ())> {
-        RetryFailedJobBuilder {
-            fields: ((), ()),
-            _phantom: std::marker::PhantomData,
-        }
-    }
-}
-pub struct RetryFailedJobBuilder<'a, Fields = ((), ())> {
-    fields: Fields,
-    _phantom: std::marker::PhantomData<&'a ()>,
-}
-impl<'a, __Id> RetryFailedJobBuilder<'a, ((), __Id)> {
-    pub fn now(self, now: i64) -> RetryFailedJobBuilder<'a, (i64, __Id)> {
-        let ((), id) = self.fields;
-        let _phantom = self._phantom;
-        RetryFailedJobBuilder {
-            fields: (now, id),
-            _phantom,
-        }
-    }
-}
-impl<'a, __Now> RetryFailedJobBuilder<'a, (__Now, ())> {
-    pub fn id(self, id: i64) -> RetryFailedJobBuilder<'a, (__Now, i64)> {
-        let (now, ()) = self.fields;
-        let _phantom = self._phantom;
-        RetryFailedJobBuilder {
-            fields: (now, id),
-            _phantom,
-        }
-    }
-}
-impl<'a> RetryFailedJobBuilder<'a, (i64, i64)> {
-    pub fn build(self) -> RetryFailedJob {
-        let (now, id) = self.fields;
-        RetryFailedJob { now, id }
-    }
-}
-pub struct DeleteFailedJobs {
-    failed_until: i64,
-}
-impl DeleteFailedJobs {
-    pub const QUERY: &'static str = r"DELETE FROM carabiner_job_queue_jobs
-WHERE state = 'failed' AND failed_at <= CAST(?1 AS INTEGER)";
-    pub fn query_str(&self) -> &str {
-        Self::QUERY
-    }
-}
-impl DeleteFailedJobs {
-    pub fn execute(&self, client: &rusqlite::Connection) -> rusqlite::Result<usize> {
-        self.prepare(client)?.execute(self.as_params())
-    }
-    pub fn prepare<'conn>(
-        &self,
-        client: &'conn rusqlite::Connection,
-    ) -> rusqlite::Result<rusqlite::Statement<'conn>> {
-        client.prepare(self.query_str())
-    }
-    pub fn as_params(&self) -> impl rusqlite::Params {
-        (self.failed_until,)
-    }
-}
-impl DeleteFailedJobs {
-    pub const fn builder() -> DeleteFailedJobsBuilder<'static, ((),)> {
-        DeleteFailedJobsBuilder {
-            fields: ((),),
-            _phantom: std::marker::PhantomData,
-        }
-    }
-}
-pub struct DeleteFailedJobsBuilder<'a, Fields = ((),)> {
-    fields: Fields,
-    _phantom: std::marker::PhantomData<&'a ()>,
-}
-impl<'a> DeleteFailedJobsBuilder<'a, ((),)> {
-    pub fn failed_until(self, failed_until: i64) -> DeleteFailedJobsBuilder<'a, (i64,)> {
-        let ((),) = self.fields;
-        let _phantom = self._phantom;
-        DeleteFailedJobsBuilder {
-            fields: (failed_until,),
-            _phantom,
-        }
-    }
-}
-impl<'a> DeleteFailedJobsBuilder<'a, (i64,)> {
-    pub fn build(self) -> DeleteFailedJobs {
-        let (failed_until,) = self.fields;
-        DeleteFailedJobs { failed_until }
     }
 }
 pub struct HasClaimableJobRow {
@@ -516,11 +302,8 @@ pub struct HasClaimableJob<'a> {
 }
 impl<'a> HasClaimableJob<'a> {
     pub const QUERY: &'static str = r"SELECT EXISTS (
-    SELECT 1 FROM carabiner_job_queue_jobs
-    WHERE queue_name = ?1
-        AND state <> 'failed'
-        AND claimable_at <= ?2
-        AND attempts < max_attempts
+    SELECT 1 FROM carabiner_jobs
+    WHERE queue_name = ?1 AND claimable_at <= CAST(?2 AS INTEGER)
 ) AS has_claimable_job";
     pub fn query_str(&self) -> &str {
         Self::QUERY
@@ -593,275 +376,52 @@ impl<'a> HasClaimableJobBuilder<'a, (&'a str, i64)> {
         HasClaimableJob { queue_name, now }
     }
 }
-pub struct HasLostJobRow {
-    pub has_lost_job: bool,
-}
-impl HasLostJobRow {
-    pub fn from_row(row: &rusqlite::Row) -> rusqlite::Result<Self> {
-        Ok(Self { has_lost_job: row.get(0)? })
-    }
-}
-pub struct HasLostJob<'a, __QueueNames = String> {
-    now: i64,
-    queue_names: &'a [__QueueNames],
-    __query: String,
-}
-impl<'a> HasLostJob<'a> {
-    pub const QUERY: &'static str = r"SELECT EXISTS (
-    SELECT 1 FROM carabiner_job_queue_jobs
-    WHERE claimable_at <= ?1
-        AND queue_name IN (/*SLICE:queue_names*/?)
-        AND state <> 'failed'
-        AND attempts >= max_attempts
-) AS has_lost_job";
-}
-impl<'a, __QueueNames: SliceElem<String, str>> HasLostJob<'a, __QueueNames> {
-    pub fn query_str(&self) -> &str {
-        &self.__query
-    }
-}
-impl<'a, __QueueNames: SliceElem<String, str>> HasLostJob<'a, __QueueNames> {
-    pub fn query_one(
-        &self,
-        client: &rusqlite::Connection,
-    ) -> rusqlite::Result<HasLostJobRow> {
-        self.prepare(client)?.query_row(self.as_params(), HasLostJobRow::from_row)
-    }
-    pub fn query_opt(
-        &self,
-        client: &rusqlite::Connection,
-    ) -> rusqlite::Result<Option<HasLostJobRow>> {
-        self.prepare(client)?
-            .query_map(self.as_params(), HasLostJobRow::from_row)?
-            .next()
-            .transpose()
-    }
-    pub fn prepare<'conn>(
-        &self,
-        client: &'conn rusqlite::Connection,
-    ) -> rusqlite::Result<rusqlite::Statement<'conn>> {
-        client.prepare(self.query_str())
-    }
-    pub fn as_params(&self) -> impl rusqlite::Params {
-        rusqlite::params_from_iter(
-            core::iter::empty()
-                .chain(core::iter::once(&self.now as &dyn rusqlite::ToSql))
-                .chain(self.queue_names.iter().map(|v| v as &dyn rusqlite::ToSql)),
-        )
-    }
-}
-impl<'a> HasLostJob<'a> {
-    pub const fn builder() -> HasLostJobBuilder<'a, ((), ())> {
-        HasLostJobBuilder {
-            fields: ((), ()),
-            _phantom: std::marker::PhantomData,
-        }
-    }
-}
-pub struct HasLostJobBuilder<'a, Fields = ((), ())> {
-    fields: Fields,
-    _phantom: std::marker::PhantomData<&'a ()>,
-}
-impl<'a, __QueueNames> HasLostJobBuilder<'a, ((), __QueueNames)> {
-    pub fn now(self, now: i64) -> HasLostJobBuilder<'a, (i64, __QueueNames)> {
-        let ((), queue_names) = self.fields;
-        let _phantom = self._phantom;
-        HasLostJobBuilder {
-            fields: (now, queue_names),
-            _phantom,
-        }
-    }
-}
-impl<'a, __Now> HasLostJobBuilder<'a, (__Now, ())> {
-    pub fn queue_names<__QueueNames: SliceElem<String, str>>(
-        self,
-        queue_names: &'a [__QueueNames],
-    ) -> HasLostJobBuilder<'a, (__Now, &'a [__QueueNames])> {
-        let (now, ()) = self.fields;
-        let _phantom = self._phantom;
-        HasLostJobBuilder {
-            fields: (now, queue_names),
-            _phantom,
-        }
-    }
-}
-impl<
-    'a,
-    __QueueNames: SliceElem<String, str>,
-> HasLostJobBuilder<'a, (i64, &'a [__QueueNames])> {
-    pub fn build(self) -> HasLostJob<'a, __QueueNames> {
-        let (now, queue_names) = self.fields;
-        let __query = HasLostJob::QUERY;
-        let __query = match queue_names.len() {
-            0 => __query.replace("/*SLICE:queue_names*/?", "SELECT NULL WHERE 1 = 0"),
-            1 => __query.replace("/*SLICE:queue_names*/?", "?"),
-            n => {
-                let to = core::iter::once("?")
-                    .chain(core::iter::repeat(",?").take(n - 1))
-                    .collect::<String>();
-                __query.replace("/*SLICE:queue_names*/?", &to)
-            }
-        };
-        HasLostJob {
-            now,
-            queue_names,
-            __query: __query.into(),
-        }
-    }
-}
-pub struct FailLostJobs<'a, __QueueNames = String> {
-    now: i64,
-    cause: &'a str,
-    queue_names: &'a [__QueueNames],
-    __query: String,
-}
-impl<'a> FailLostJobs<'a> {
-    pub const QUERY: &'static str = r"UPDATE carabiner_job_queue_jobs
-SET state = 'failed', failed_at = CAST(?1 AS INTEGER), cause = CAST(?2 AS TEXT)
-WHERE claimable_at <= ?1
-    AND queue_name IN (/*SLICE:queue_names*/?)
-    AND state <> 'failed'
-    AND attempts >= max_attempts";
-}
-impl<'a, __QueueNames: SliceElem<String, str>> FailLostJobs<'a, __QueueNames> {
-    pub fn query_str(&self) -> &str {
-        &self.__query
-    }
-}
-impl<'a, __QueueNames: SliceElem<String, str>> FailLostJobs<'a, __QueueNames> {
-    pub fn execute(&self, client: &rusqlite::Connection) -> rusqlite::Result<usize> {
-        self.prepare(client)?.execute(self.as_params())
-    }
-    pub fn prepare<'conn>(
-        &self,
-        client: &'conn rusqlite::Connection,
-    ) -> rusqlite::Result<rusqlite::Statement<'conn>> {
-        client.prepare(self.query_str())
-    }
-    pub fn as_params(&self) -> impl rusqlite::Params {
-        rusqlite::params_from_iter(
-            core::iter::empty()
-                .chain(core::iter::once(&self.now as &dyn rusqlite::ToSql))
-                .chain(core::iter::once(&self.cause as &dyn rusqlite::ToSql))
-                .chain(self.queue_names.iter().map(|v| v as &dyn rusqlite::ToSql)),
-        )
-    }
-}
-impl<'a> FailLostJobs<'a> {
-    pub const fn builder() -> FailLostJobsBuilder<'a, ((), (), ())> {
-        FailLostJobsBuilder {
-            fields: ((), (), ()),
-            _phantom: std::marker::PhantomData,
-        }
-    }
-}
-pub struct FailLostJobsBuilder<'a, Fields = ((), (), ())> {
-    fields: Fields,
-    _phantom: std::marker::PhantomData<&'a ()>,
-}
-impl<'a, __Cause, __QueueNames> FailLostJobsBuilder<'a, ((), __Cause, __QueueNames)> {
-    pub fn now(self, now: i64) -> FailLostJobsBuilder<'a, (i64, __Cause, __QueueNames)> {
-        let ((), cause, queue_names) = self.fields;
-        let _phantom = self._phantom;
-        FailLostJobsBuilder {
-            fields: (now, cause, queue_names),
-            _phantom,
-        }
-    }
-}
-impl<'a, __Now, __QueueNames> FailLostJobsBuilder<'a, (__Now, (), __QueueNames)> {
-    pub fn cause(
-        self,
-        cause: &'a str,
-    ) -> FailLostJobsBuilder<'a, (__Now, &'a str, __QueueNames)> {
-        let (now, (), queue_names) = self.fields;
-        let _phantom = self._phantom;
-        FailLostJobsBuilder {
-            fields: (now, cause, queue_names),
-            _phantom,
-        }
-    }
-}
-impl<'a, __Now, __Cause> FailLostJobsBuilder<'a, (__Now, __Cause, ())> {
-    pub fn queue_names<__QueueNames: SliceElem<String, str>>(
-        self,
-        queue_names: &'a [__QueueNames],
-    ) -> FailLostJobsBuilder<'a, (__Now, __Cause, &'a [__QueueNames])> {
-        let (now, cause, ()) = self.fields;
-        let _phantom = self._phantom;
-        FailLostJobsBuilder {
-            fields: (now, cause, queue_names),
-            _phantom,
-        }
-    }
-}
-impl<
-    'a,
-    __QueueNames: SliceElem<String, str>,
-> FailLostJobsBuilder<'a, (i64, &'a str, &'a [__QueueNames])> {
-    pub fn build(self) -> FailLostJobs<'a, __QueueNames> {
-        let (now, cause, queue_names) = self.fields;
-        let __query = FailLostJobs::QUERY;
-        let __query = match queue_names.len() {
-            0 => __query.replace("/*SLICE:queue_names*/?", "SELECT NULL WHERE 1 = 0"),
-            1 => __query.replace("/*SLICE:queue_names*/?", "?"),
-            n => {
-                let to = core::iter::once("?")
-                    .chain(core::iter::repeat(",?").take(n - 1))
-                    .collect::<String>();
-                __query.replace("/*SLICE:queue_names*/?", &to)
-            }
-        };
-        FailLostJobs {
-            now,
-            cause,
-            queue_names,
-            __query: __query.into(),
-        }
-    }
-}
 pub struct ClaimJobsRow {
     pub id: i64,
-    pub claim_count: i64,
-    pub payload: Vec<u8>,
+    pub state: String,
     pub attempts: i64,
     pub max_attempts: i64,
     pub timeout_ms: i64,
+    pub payload: Vec<u8>,
 }
 impl ClaimJobsRow {
     pub fn from_row(row: &rusqlite::Row) -> rusqlite::Result<Self> {
         Ok(Self {
             id: row.get(0)?,
-            claim_count: row.get(1)?,
-            payload: row.get(2)?,
-            attempts: row.get(3)?,
-            max_attempts: row.get(4)?,
-            timeout_ms: row.get(5)?,
+            state: row.get(1)?,
+            attempts: row.get(2)?,
+            max_attempts: row.get(3)?,
+            timeout_ms: row.get(4)?,
+            payload: row.get(5)?,
         })
     }
 }
 pub struct ClaimJobs<'a> {
     now: i64,
     reclaim_delay_ms: i64,
+    lost_run_cause: &'a str,
     queue_name: &'a str,
     max_jobs: i64,
 }
 impl<'a> ClaimJobs<'a> {
-    pub const QUERY: &'static str = r"UPDATE carabiner_job_queue_jobs
-SET state = 'running',
-    attempts = attempts + 1,
-    claim_count = claim_count + 1,
-    claimable_at = CAST(?1 AS INTEGER) + timeout_ms + CAST(?2 AS INTEGER)
+    pub const QUERY: &'static str = r"UPDATE carabiner_jobs SET
+    state = CASE WHEN attempts < max_attempts THEN 'running' ELSE 'failed' END,
+    attempts = min(attempts + 1, max_attempts),
+    claimable_at = CASE
+        WHEN attempts < max_attempts
+            THEN CAST(?1 AS INTEGER)
+                + timeout_ms + CAST(?2 AS INTEGER)
+    END,
+    failed_at = CASE WHEN attempts = max_attempts THEN CAST(?1 AS INTEGER) END,
+    cause = CASE WHEN attempts = max_attempts THEN CAST(?3 AS TEXT) END
 WHERE id IN (
-    SELECT candidate.id FROM carabiner_job_queue_jobs AS candidate
-    WHERE candidate.queue_name = ?3
-        AND candidate.state <> 'failed'
-        AND candidate.claimable_at <= ?1
-        AND candidate.attempts < candidate.max_attempts
-    ORDER BY candidate.claimable_at, candidate.id
-    LIMIT ?4
+    SELECT next.id FROM carabiner_jobs AS next
+    WHERE next.queue_name = ?4
+        AND next.claimable_at <= CAST(?1 AS INTEGER)
+    ORDER BY next.claimable_at, next.id
+    LIMIT ?5
 )
-RETURNING id, claim_count, payload, attempts, max_attempts, timeout_ms";
+RETURNING id, state, attempts, max_attempts, timeout_ms, payload";
     pub fn query_str(&self) -> &str {
         Self::QUERY
     }
@@ -882,35 +442,45 @@ impl<'a> ClaimJobs<'a> {
         client.prepare(self.query_str())
     }
     pub fn as_params(&self) -> impl rusqlite::Params {
-        (self.now, self.reclaim_delay_ms, self.queue_name, self.max_jobs)
+        (
+            self.now,
+            self.reclaim_delay_ms,
+            self.lost_run_cause,
+            self.queue_name,
+            self.max_jobs,
+        )
     }
 }
 impl<'a> ClaimJobs<'a> {
-    pub const fn builder() -> ClaimJobsBuilder<'a, ((), (), (), ())> {
+    pub const fn builder() -> ClaimJobsBuilder<'a, ((), (), (), (), ())> {
         ClaimJobsBuilder {
-            fields: ((), (), (), ()),
+            fields: ((), (), (), (), ()),
             _phantom: std::marker::PhantomData,
         }
     }
 }
-pub struct ClaimJobsBuilder<'a, Fields = ((), (), (), ())> {
+pub struct ClaimJobsBuilder<'a, Fields = ((), (), (), (), ())> {
     fields: Fields,
     _phantom: std::marker::PhantomData<&'a ()>,
 }
 impl<
     'a,
     __ReclaimDelayMs,
+    __LostRunCause,
     __QueueName,
     __MaxJobs,
-> ClaimJobsBuilder<'a, ((), __ReclaimDelayMs, __QueueName, __MaxJobs)> {
+> ClaimJobsBuilder<'a, ((), __ReclaimDelayMs, __LostRunCause, __QueueName, __MaxJobs)> {
     pub fn now(
         self,
         now: i64,
-    ) -> ClaimJobsBuilder<'a, (i64, __ReclaimDelayMs, __QueueName, __MaxJobs)> {
-        let ((), reclaim_delay_ms, queue_name, max_jobs) = self.fields;
+    ) -> ClaimJobsBuilder<
+        'a,
+        (i64, __ReclaimDelayMs, __LostRunCause, __QueueName, __MaxJobs),
+    > {
+        let ((), reclaim_delay_ms, lost_run_cause, queue_name, max_jobs) = self.fields;
         let _phantom = self._phantom;
         ClaimJobsBuilder {
-            fields: (now, reclaim_delay_ms, queue_name, max_jobs),
+            fields: (now, reclaim_delay_ms, lost_run_cause, queue_name, max_jobs),
             _phantom,
         }
     }
@@ -918,35 +488,18 @@ impl<
 impl<
     'a,
     __Now,
+    __LostRunCause,
     __QueueName,
     __MaxJobs,
-> ClaimJobsBuilder<'a, (__Now, (), __QueueName, __MaxJobs)> {
+> ClaimJobsBuilder<'a, (__Now, (), __LostRunCause, __QueueName, __MaxJobs)> {
     pub fn reclaim_delay_ms(
         self,
         reclaim_delay_ms: i64,
-    ) -> ClaimJobsBuilder<'a, (__Now, i64, __QueueName, __MaxJobs)> {
-        let (now, (), queue_name, max_jobs) = self.fields;
+    ) -> ClaimJobsBuilder<'a, (__Now, i64, __LostRunCause, __QueueName, __MaxJobs)> {
+        let (now, (), lost_run_cause, queue_name, max_jobs) = self.fields;
         let _phantom = self._phantom;
         ClaimJobsBuilder {
-            fields: (now, reclaim_delay_ms, queue_name, max_jobs),
-            _phantom,
-        }
-    }
-}
-impl<
-    'a,
-    __Now,
-    __ReclaimDelayMs,
-    __MaxJobs,
-> ClaimJobsBuilder<'a, (__Now, __ReclaimDelayMs, (), __MaxJobs)> {
-    pub fn queue_name(
-        self,
-        queue_name: &'a str,
-    ) -> ClaimJobsBuilder<'a, (__Now, __ReclaimDelayMs, &'a str, __MaxJobs)> {
-        let (now, reclaim_delay_ms, (), max_jobs) = self.fields;
-        let _phantom = self._phantom;
-        ClaimJobsBuilder {
-            fields: (now, reclaim_delay_ms, queue_name, max_jobs),
+            fields: (now, reclaim_delay_ms, lost_run_cause, queue_name, max_jobs),
             _phantom,
         }
     }
@@ -956,25 +509,74 @@ impl<
     __Now,
     __ReclaimDelayMs,
     __QueueName,
-> ClaimJobsBuilder<'a, (__Now, __ReclaimDelayMs, __QueueName, ())> {
-    pub fn max_jobs(
+    __MaxJobs,
+> ClaimJobsBuilder<'a, (__Now, __ReclaimDelayMs, (), __QueueName, __MaxJobs)> {
+    pub fn lost_run_cause(
         self,
-        max_jobs: i64,
-    ) -> ClaimJobsBuilder<'a, (__Now, __ReclaimDelayMs, __QueueName, i64)> {
-        let (now, reclaim_delay_ms, queue_name, ()) = self.fields;
+        lost_run_cause: &'a str,
+    ) -> ClaimJobsBuilder<
+        'a,
+        (__Now, __ReclaimDelayMs, &'a str, __QueueName, __MaxJobs),
+    > {
+        let (now, reclaim_delay_ms, (), queue_name, max_jobs) = self.fields;
         let _phantom = self._phantom;
         ClaimJobsBuilder {
-            fields: (now, reclaim_delay_ms, queue_name, max_jobs),
+            fields: (now, reclaim_delay_ms, lost_run_cause, queue_name, max_jobs),
             _phantom,
         }
     }
 }
-impl<'a> ClaimJobsBuilder<'a, (i64, i64, &'a str, i64)> {
+impl<
+    'a,
+    __Now,
+    __ReclaimDelayMs,
+    __LostRunCause,
+    __MaxJobs,
+> ClaimJobsBuilder<'a, (__Now, __ReclaimDelayMs, __LostRunCause, (), __MaxJobs)> {
+    pub fn queue_name(
+        self,
+        queue_name: &'a str,
+    ) -> ClaimJobsBuilder<
+        'a,
+        (__Now, __ReclaimDelayMs, __LostRunCause, &'a str, __MaxJobs),
+    > {
+        let (now, reclaim_delay_ms, lost_run_cause, (), max_jobs) = self.fields;
+        let _phantom = self._phantom;
+        ClaimJobsBuilder {
+            fields: (now, reclaim_delay_ms, lost_run_cause, queue_name, max_jobs),
+            _phantom,
+        }
+    }
+}
+impl<
+    'a,
+    __Now,
+    __ReclaimDelayMs,
+    __LostRunCause,
+    __QueueName,
+> ClaimJobsBuilder<'a, (__Now, __ReclaimDelayMs, __LostRunCause, __QueueName, ())> {
+    pub fn max_jobs(
+        self,
+        max_jobs: i64,
+    ) -> ClaimJobsBuilder<
+        'a,
+        (__Now, __ReclaimDelayMs, __LostRunCause, __QueueName, i64),
+    > {
+        let (now, reclaim_delay_ms, lost_run_cause, queue_name, ()) = self.fields;
+        let _phantom = self._phantom;
+        ClaimJobsBuilder {
+            fields: (now, reclaim_delay_ms, lost_run_cause, queue_name, max_jobs),
+            _phantom,
+        }
+    }
+}
+impl<'a> ClaimJobsBuilder<'a, (i64, i64, &'a str, &'a str, i64)> {
     pub fn build(self) -> ClaimJobs<'a> {
-        let (now, reclaim_delay_ms, queue_name, max_jobs) = self.fields;
+        let (now, reclaim_delay_ms, lost_run_cause, queue_name, max_jobs) = self.fields;
         ClaimJobs {
             now,
             reclaim_delay_ms,
+            lost_run_cause,
             queue_name,
             max_jobs,
         }
@@ -984,12 +586,13 @@ pub struct ExtendRun {
     now: i64,
     reclaim_delay_ms: i64,
     id: i64,
-    claim_count: i64,
+    attempt: i64,
 }
 impl ExtendRun {
-    pub const QUERY: &'static str = r"UPDATE carabiner_job_queue_jobs
-SET claimable_at = CAST(?1 AS INTEGER) + timeout_ms + CAST(?2 AS INTEGER)
-WHERE id = ?3 AND claim_count = ?4 AND state = 'running'";
+    pub const QUERY: &'static str = r"UPDATE carabiner_jobs SET
+    claimable_at = CAST(?1 AS INTEGER)
+        + timeout_ms + CAST(?2 AS INTEGER)
+WHERE id = ?3 AND attempts = ?4 AND state = 'running'";
     pub fn query_str(&self) -> &str {
         Self::QUERY
     }
@@ -1005,7 +608,7 @@ impl ExtendRun {
         client.prepare(self.query_str())
     }
     pub fn as_params(&self) -> impl rusqlite::Params {
-        (self.now, self.reclaim_delay_ms, self.id, self.claim_count)
+        (self.now, self.reclaim_delay_ms, self.id, self.attempt)
     }
 }
 impl ExtendRun {
@@ -1024,34 +627,29 @@ impl<
     'a,
     __ReclaimDelayMs,
     __Id,
-    __ClaimCount,
-> ExtendRunBuilder<'a, ((), __ReclaimDelayMs, __Id, __ClaimCount)> {
+    __Attempt,
+> ExtendRunBuilder<'a, ((), __ReclaimDelayMs, __Id, __Attempt)> {
     pub fn now(
         self,
         now: i64,
-    ) -> ExtendRunBuilder<'a, (i64, __ReclaimDelayMs, __Id, __ClaimCount)> {
-        let ((), reclaim_delay_ms, id, claim_count) = self.fields;
+    ) -> ExtendRunBuilder<'a, (i64, __ReclaimDelayMs, __Id, __Attempt)> {
+        let ((), reclaim_delay_ms, id, attempt) = self.fields;
         let _phantom = self._phantom;
         ExtendRunBuilder {
-            fields: (now, reclaim_delay_ms, id, claim_count),
+            fields: (now, reclaim_delay_ms, id, attempt),
             _phantom,
         }
     }
 }
-impl<
-    'a,
-    __Now,
-    __Id,
-    __ClaimCount,
-> ExtendRunBuilder<'a, (__Now, (), __Id, __ClaimCount)> {
+impl<'a, __Now, __Id, __Attempt> ExtendRunBuilder<'a, (__Now, (), __Id, __Attempt)> {
     pub fn reclaim_delay_ms(
         self,
         reclaim_delay_ms: i64,
-    ) -> ExtendRunBuilder<'a, (__Now, i64, __Id, __ClaimCount)> {
-        let (now, (), id, claim_count) = self.fields;
+    ) -> ExtendRunBuilder<'a, (__Now, i64, __Id, __Attempt)> {
+        let (now, (), id, attempt) = self.fields;
         let _phantom = self._phantom;
         ExtendRunBuilder {
-            fields: (now, reclaim_delay_ms, id, claim_count),
+            fields: (now, reclaim_delay_ms, id, attempt),
             _phantom,
         }
     }
@@ -1060,16 +658,16 @@ impl<
     'a,
     __Now,
     __ReclaimDelayMs,
-    __ClaimCount,
-> ExtendRunBuilder<'a, (__Now, __ReclaimDelayMs, (), __ClaimCount)> {
+    __Attempt,
+> ExtendRunBuilder<'a, (__Now, __ReclaimDelayMs, (), __Attempt)> {
     pub fn id(
         self,
         id: i64,
-    ) -> ExtendRunBuilder<'a, (__Now, __ReclaimDelayMs, i64, __ClaimCount)> {
-        let (now, reclaim_delay_ms, (), claim_count) = self.fields;
+    ) -> ExtendRunBuilder<'a, (__Now, __ReclaimDelayMs, i64, __Attempt)> {
+        let (now, reclaim_delay_ms, (), attempt) = self.fields;
         let _phantom = self._phantom;
         ExtendRunBuilder {
-            fields: (now, reclaim_delay_ms, id, claim_count),
+            fields: (now, reclaim_delay_ms, id, attempt),
             _phantom,
         }
     }
@@ -1080,36 +678,36 @@ impl<
     __ReclaimDelayMs,
     __Id,
 > ExtendRunBuilder<'a, (__Now, __ReclaimDelayMs, __Id, ())> {
-    pub fn claim_count(
+    pub fn attempt(
         self,
-        claim_count: i64,
+        attempt: i64,
     ) -> ExtendRunBuilder<'a, (__Now, __ReclaimDelayMs, __Id, i64)> {
         let (now, reclaim_delay_ms, id, ()) = self.fields;
         let _phantom = self._phantom;
         ExtendRunBuilder {
-            fields: (now, reclaim_delay_ms, id, claim_count),
+            fields: (now, reclaim_delay_ms, id, attempt),
             _phantom,
         }
     }
 }
 impl<'a> ExtendRunBuilder<'a, (i64, i64, i64, i64)> {
     pub fn build(self) -> ExtendRun {
-        let (now, reclaim_delay_ms, id, claim_count) = self.fields;
+        let (now, reclaim_delay_ms, id, attempt) = self.fields;
         ExtendRun {
             now,
             reclaim_delay_ms,
             id,
-            claim_count,
+            attempt,
         }
     }
 }
 pub struct CompleteRun {
     id: i64,
-    claim_count: i64,
+    attempt: i64,
 }
 impl CompleteRun {
-    pub const QUERY: &'static str = r"DELETE FROM carabiner_job_queue_jobs
-WHERE id = ?1 AND claim_count = ?2 AND state = 'running'";
+    pub const QUERY: &'static str = r"DELETE FROM carabiner_jobs
+WHERE id = ?1 AND attempts = ?2 AND state = 'running'";
     pub fn query_str(&self) -> &str {
         Self::QUERY
     }
@@ -1125,7 +723,7 @@ impl CompleteRun {
         client.prepare(self.query_str())
     }
     pub fn as_params(&self) -> impl rusqlite::Params {
-        (self.id, self.claim_count)
+        (self.id, self.attempt)
     }
 }
 impl CompleteRun {
@@ -1140,41 +738,51 @@ pub struct CompleteRunBuilder<'a, Fields = ((), ())> {
     fields: Fields,
     _phantom: std::marker::PhantomData<&'a ()>,
 }
-impl<'a, __ClaimCount> CompleteRunBuilder<'a, ((), __ClaimCount)> {
-    pub fn id(self, id: i64) -> CompleteRunBuilder<'a, (i64, __ClaimCount)> {
-        let ((), claim_count) = self.fields;
+impl<'a, __Attempt> CompleteRunBuilder<'a, ((), __Attempt)> {
+    pub fn id(self, id: i64) -> CompleteRunBuilder<'a, (i64, __Attempt)> {
+        let ((), attempt) = self.fields;
         let _phantom = self._phantom;
         CompleteRunBuilder {
-            fields: (id, claim_count),
+            fields: (id, attempt),
             _phantom,
         }
     }
 }
 impl<'a, __Id> CompleteRunBuilder<'a, (__Id, ())> {
-    pub fn claim_count(self, claim_count: i64) -> CompleteRunBuilder<'a, (__Id, i64)> {
+    pub fn attempt(self, attempt: i64) -> CompleteRunBuilder<'a, (__Id, i64)> {
         let (id, ()) = self.fields;
         let _phantom = self._phantom;
         CompleteRunBuilder {
-            fields: (id, claim_count),
+            fields: (id, attempt),
             _phantom,
         }
     }
 }
 impl<'a> CompleteRunBuilder<'a, (i64, i64)> {
     pub fn build(self) -> CompleteRun {
-        let (id, claim_count) = self.fields;
-        CompleteRun { id, claim_count }
+        let (id, attempt) = self.fields;
+        CompleteRun { id, attempt }
     }
 }
 pub struct RetryRun {
-    claimable_at: i64,
+    now: i64,
+    delay_ms: i64,
     id: i64,
-    claim_count: i64,
+    attempt: i64,
 }
 impl RetryRun {
-    pub const QUERY: &'static str = r"UPDATE carabiner_job_queue_jobs
-SET state = 'waiting', claimable_at = ?1
-WHERE id = ?2 AND claim_count = ?3 AND state = 'running'";
+    pub const QUERY: &'static str = r"UPDATE carabiner_jobs SET
+    state = 'waiting',
+    unique_key = CASE
+        WHEN NOT EXISTS (
+            SELECT 1 FROM carabiner_jobs AS other
+            WHERE other.unique_key = carabiner_jobs.unique_key AND other.state = 'waiting'
+        ) THEN carabiner_jobs.unique_key
+    END,
+    claimable_at = CAST(?1 AS INTEGER) + CAST(?2 AS INTEGER)
+WHERE carabiner_jobs.id = ?3
+    AND carabiner_jobs.attempts = ?4
+    AND carabiner_jobs.state = 'running'";
     pub fn query_str(&self) -> &str {
         Self::QUERY
     }
@@ -1190,81 +798,104 @@ impl RetryRun {
         client.prepare(self.query_str())
     }
     pub fn as_params(&self) -> impl rusqlite::Params {
-        (self.claimable_at, self.id, self.claim_count)
+        (self.now, self.delay_ms, self.id, self.attempt)
     }
 }
 impl RetryRun {
-    pub const fn builder() -> RetryRunBuilder<'static, ((), (), ())> {
+    pub const fn builder() -> RetryRunBuilder<'static, ((), (), (), ())> {
         RetryRunBuilder {
-            fields: ((), (), ()),
+            fields: ((), (), (), ()),
             _phantom: std::marker::PhantomData,
         }
     }
 }
-pub struct RetryRunBuilder<'a, Fields = ((), (), ())> {
+pub struct RetryRunBuilder<'a, Fields = ((), (), (), ())> {
     fields: Fields,
     _phantom: std::marker::PhantomData<&'a ()>,
 }
-impl<'a, __Id, __ClaimCount> RetryRunBuilder<'a, ((), __Id, __ClaimCount)> {
-    pub fn claimable_at(
+impl<
+    'a,
+    __DelayMs,
+    __Id,
+    __Attempt,
+> RetryRunBuilder<'a, ((), __DelayMs, __Id, __Attempt)> {
+    pub fn now(
         self,
-        claimable_at: i64,
-    ) -> RetryRunBuilder<'a, (i64, __Id, __ClaimCount)> {
-        let ((), id, claim_count) = self.fields;
+        now: i64,
+    ) -> RetryRunBuilder<'a, (i64, __DelayMs, __Id, __Attempt)> {
+        let ((), delay_ms, id, attempt) = self.fields;
         let _phantom = self._phantom;
         RetryRunBuilder {
-            fields: (claimable_at, id, claim_count),
+            fields: (now, delay_ms, id, attempt),
+            _phantom,
+        }
+    }
+}
+impl<'a, __Now, __Id, __Attempt> RetryRunBuilder<'a, (__Now, (), __Id, __Attempt)> {
+    pub fn delay_ms(
+        self,
+        delay_ms: i64,
+    ) -> RetryRunBuilder<'a, (__Now, i64, __Id, __Attempt)> {
+        let (now, (), id, attempt) = self.fields;
+        let _phantom = self._phantom;
+        RetryRunBuilder {
+            fields: (now, delay_ms, id, attempt),
             _phantom,
         }
     }
 }
 impl<
     'a,
-    __ClaimableAt,
-    __ClaimCount,
-> RetryRunBuilder<'a, (__ClaimableAt, (), __ClaimCount)> {
-    pub fn id(self, id: i64) -> RetryRunBuilder<'a, (__ClaimableAt, i64, __ClaimCount)> {
-        let (claimable_at, (), claim_count) = self.fields;
+    __Now,
+    __DelayMs,
+    __Attempt,
+> RetryRunBuilder<'a, (__Now, __DelayMs, (), __Attempt)> {
+    pub fn id(self, id: i64) -> RetryRunBuilder<'a, (__Now, __DelayMs, i64, __Attempt)> {
+        let (now, delay_ms, (), attempt) = self.fields;
         let _phantom = self._phantom;
         RetryRunBuilder {
-            fields: (claimable_at, id, claim_count),
+            fields: (now, delay_ms, id, attempt),
             _phantom,
         }
     }
 }
-impl<'a, __ClaimableAt, __Id> RetryRunBuilder<'a, (__ClaimableAt, __Id, ())> {
-    pub fn claim_count(
+impl<'a, __Now, __DelayMs, __Id> RetryRunBuilder<'a, (__Now, __DelayMs, __Id, ())> {
+    pub fn attempt(
         self,
-        claim_count: i64,
-    ) -> RetryRunBuilder<'a, (__ClaimableAt, __Id, i64)> {
-        let (claimable_at, id, ()) = self.fields;
+        attempt: i64,
+    ) -> RetryRunBuilder<'a, (__Now, __DelayMs, __Id, i64)> {
+        let (now, delay_ms, id, ()) = self.fields;
         let _phantom = self._phantom;
         RetryRunBuilder {
-            fields: (claimable_at, id, claim_count),
+            fields: (now, delay_ms, id, attempt),
             _phantom,
         }
     }
 }
-impl<'a> RetryRunBuilder<'a, (i64, i64, i64)> {
+impl<'a> RetryRunBuilder<'a, (i64, i64, i64, i64)> {
     pub fn build(self) -> RetryRun {
-        let (claimable_at, id, claim_count) = self.fields;
+        let (now, delay_ms, id, attempt) = self.fields;
         RetryRun {
-            claimable_at,
+            now,
+            delay_ms,
             id,
-            claim_count,
+            attempt,
         }
     }
 }
 pub struct FailRun<'a> {
-    failed_at: i64,
+    now: i64,
     cause: &'a str,
     id: i64,
-    claim_count: i64,
+    attempt: i64,
 }
 impl<'a> FailRun<'a> {
-    pub const QUERY: &'static str = r"UPDATE carabiner_job_queue_jobs
-SET state = 'failed', failed_at = CAST(?1 AS INTEGER), cause = CAST(?2 AS TEXT)
-WHERE id = ?3 AND claim_count = ?4 AND state = 'running'";
+    pub const QUERY: &'static str = r"UPDATE carabiner_jobs SET
+    state = 'failed',
+    claimable_at = NULL,
+    failed_at = CAST(?1 AS INTEGER),
+    cause = CAST(?2 AS TEXT)
+WHERE id = ?3 AND attempts = ?4 AND state = 'running'";
     pub fn query_str(&self) -> &str {
         Self::QUERY
     }
@@ -1280,7 +911,7 @@ impl<'a> FailRun<'a> {
         client.prepare(self.query_str())
     }
     pub fn as_params(&self) -> impl rusqlite::Params {
-        (self.failed_at, self.cause, self.id, self.claim_count)
+        (self.now, self.cause, self.id, self.attempt)
     }
 }
 impl<'a> FailRun<'a> {
@@ -1295,81 +926,328 @@ pub struct FailRunBuilder<'a, Fields = ((), (), (), ())> {
     fields: Fields,
     _phantom: std::marker::PhantomData<&'a ()>,
 }
-impl<
-    'a,
-    __Cause,
-    __Id,
-    __ClaimCount,
-> FailRunBuilder<'a, ((), __Cause, __Id, __ClaimCount)> {
-    pub fn failed_at(
-        self,
-        failed_at: i64,
-    ) -> FailRunBuilder<'a, (i64, __Cause, __Id, __ClaimCount)> {
-        let ((), cause, id, claim_count) = self.fields;
+impl<'a, __Cause, __Id, __Attempt> FailRunBuilder<'a, ((), __Cause, __Id, __Attempt)> {
+    pub fn now(self, now: i64) -> FailRunBuilder<'a, (i64, __Cause, __Id, __Attempt)> {
+        let ((), cause, id, attempt) = self.fields;
         let _phantom = self._phantom;
         FailRunBuilder {
-            fields: (failed_at, cause, id, claim_count),
+            fields: (now, cause, id, attempt),
             _phantom,
         }
     }
 }
-impl<
-    'a,
-    __FailedAt,
-    __Id,
-    __ClaimCount,
-> FailRunBuilder<'a, (__FailedAt, (), __Id, __ClaimCount)> {
+impl<'a, __Now, __Id, __Attempt> FailRunBuilder<'a, (__Now, (), __Id, __Attempt)> {
     pub fn cause(
         self,
         cause: &'a str,
-    ) -> FailRunBuilder<'a, (__FailedAt, &'a str, __Id, __ClaimCount)> {
-        let (failed_at, (), id, claim_count) = self.fields;
+    ) -> FailRunBuilder<'a, (__Now, &'a str, __Id, __Attempt)> {
+        let (now, (), id, attempt) = self.fields;
         let _phantom = self._phantom;
         FailRunBuilder {
-            fields: (failed_at, cause, id, claim_count),
+            fields: (now, cause, id, attempt),
             _phantom,
         }
     }
 }
-impl<
-    'a,
-    __FailedAt,
-    __Cause,
-    __ClaimCount,
-> FailRunBuilder<'a, (__FailedAt, __Cause, (), __ClaimCount)> {
-    pub fn id(
-        self,
-        id: i64,
-    ) -> FailRunBuilder<'a, (__FailedAt, __Cause, i64, __ClaimCount)> {
-        let (failed_at, cause, (), claim_count) = self.fields;
+impl<'a, __Now, __Cause, __Attempt> FailRunBuilder<'a, (__Now, __Cause, (), __Attempt)> {
+    pub fn id(self, id: i64) -> FailRunBuilder<'a, (__Now, __Cause, i64, __Attempt)> {
+        let (now, cause, (), attempt) = self.fields;
         let _phantom = self._phantom;
         FailRunBuilder {
-            fields: (failed_at, cause, id, claim_count),
+            fields: (now, cause, id, attempt),
             _phantom,
         }
     }
 }
-impl<'a, __FailedAt, __Cause, __Id> FailRunBuilder<'a, (__FailedAt, __Cause, __Id, ())> {
-    pub fn claim_count(
+impl<'a, __Now, __Cause, __Id> FailRunBuilder<'a, (__Now, __Cause, __Id, ())> {
+    pub fn attempt(
         self,
-        claim_count: i64,
-    ) -> FailRunBuilder<'a, (__FailedAt, __Cause, __Id, i64)> {
-        let (failed_at, cause, id, ()) = self.fields;
+        attempt: i64,
+    ) -> FailRunBuilder<'a, (__Now, __Cause, __Id, i64)> {
+        let (now, cause, id, ()) = self.fields;
         let _phantom = self._phantom;
         FailRunBuilder {
-            fields: (failed_at, cause, id, claim_count),
+            fields: (now, cause, id, attempt),
             _phantom,
         }
     }
 }
 impl<'a> FailRunBuilder<'a, (i64, &'a str, i64, i64)> {
     pub fn build(self) -> FailRun<'a> {
-        let (failed_at, cause, id, claim_count) = self.fields;
-        FailRun {
-            failed_at,
-            cause,
-            id,
-            claim_count,
+        let (now, cause, id, attempt) = self.fields;
+        FailRun { now, cause, id, attempt }
+    }
+}
+pub struct ListFailedJobsRow {
+    pub id: i64,
+    pub queue_name: String,
+    pub payload: Vec<u8>,
+    pub attempts: i64,
+    pub cause: String,
+    pub failed_at: i64,
+}
+impl ListFailedJobsRow {
+    pub fn from_row(row: &rusqlite::Row) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: row.get(0)?,
+            queue_name: row.get(1)?,
+            payload: row.get(2)?,
+            attempts: row.get(3)?,
+            cause: row.get(4)?,
+            failed_at: row.get(5)?,
+        })
+    }
+}
+pub struct ListFailedJobs {
+    max_jobs: i64,
+}
+impl ListFailedJobs {
+    pub const QUERY: &'static str = r"SELECT
+    id,
+    queue_name,
+    payload,
+    attempts,
+    CAST(cause AS TEXT) AS cause,
+    CAST(failed_at AS INTEGER) AS failed_at
+FROM carabiner_jobs
+WHERE state = 'failed'
+ORDER BY carabiner_jobs.failed_at DESC, id DESC
+LIMIT ?1";
+    pub fn query_str(&self) -> &str {
+        Self::QUERY
+    }
+}
+impl ListFailedJobs {
+    pub fn query_many(
+        &self,
+        client: &rusqlite::Connection,
+    ) -> rusqlite::Result<Vec<ListFailedJobsRow>> {
+        self.prepare(client)?
+            .query_map(self.as_params(), ListFailedJobsRow::from_row)?
+            .collect()
+    }
+    pub fn prepare<'conn>(
+        &self,
+        client: &'conn rusqlite::Connection,
+    ) -> rusqlite::Result<rusqlite::Statement<'conn>> {
+        client.prepare(self.query_str())
+    }
+    pub fn as_params(&self) -> impl rusqlite::Params {
+        (self.max_jobs,)
+    }
+}
+impl ListFailedJobs {
+    pub const fn builder() -> ListFailedJobsBuilder<'static, ((),)> {
+        ListFailedJobsBuilder {
+            fields: ((),),
+            _phantom: std::marker::PhantomData,
+        }
+    }
+}
+pub struct ListFailedJobsBuilder<'a, Fields = ((),)> {
+    fields: Fields,
+    _phantom: std::marker::PhantomData<&'a ()>,
+}
+impl<'a> ListFailedJobsBuilder<'a, ((),)> {
+    pub fn max_jobs(self, max_jobs: i64) -> ListFailedJobsBuilder<'a, (i64,)> {
+        let ((),) = self.fields;
+        let _phantom = self._phantom;
+        ListFailedJobsBuilder {
+            fields: (max_jobs,),
+            _phantom,
+        }
+    }
+}
+impl<'a> ListFailedJobsBuilder<'a, (i64,)> {
+    pub fn build(self) -> ListFailedJobs {
+        let (max_jobs,) = self.fields;
+        ListFailedJobs { max_jobs }
+    }
+}
+pub struct EnqueueFailedJob {
+    now: i64,
+    id: i64,
+}
+impl EnqueueFailedJob {
+    pub const QUERY: &'static str = r"INSERT INTO carabiner_jobs
+    (queue_name, payload, unique_key, max_attempts, timeout_ms, state, attempts, claimable_at)
+SELECT
+    job.queue_name,
+    job.payload,
+    CASE
+        WHEN NOT EXISTS (
+            SELECT 1 FROM carabiner_jobs AS other
+            WHERE other.unique_key = job.unique_key AND other.state = 'waiting'
+        ) THEN job.unique_key
+    END,
+    job.max_attempts,
+    job.timeout_ms,
+    'waiting',
+    0,
+    CAST(?1 AS INTEGER)
+FROM carabiner_jobs AS job
+WHERE job.id = ?2 AND job.state = 'failed'";
+    pub fn query_str(&self) -> &str {
+        Self::QUERY
+    }
+}
+impl EnqueueFailedJob {
+    pub fn execute(&self, client: &rusqlite::Connection) -> rusqlite::Result<usize> {
+        self.prepare(client)?.execute(self.as_params())
+    }
+    pub fn prepare<'conn>(
+        &self,
+        client: &'conn rusqlite::Connection,
+    ) -> rusqlite::Result<rusqlite::Statement<'conn>> {
+        client.prepare(self.query_str())
+    }
+    pub fn as_params(&self) -> impl rusqlite::Params {
+        (self.now, self.id)
+    }
+}
+impl EnqueueFailedJob {
+    pub const fn builder() -> EnqueueFailedJobBuilder<'static, ((), ())> {
+        EnqueueFailedJobBuilder {
+            fields: ((), ()),
+            _phantom: std::marker::PhantomData,
+        }
+    }
+}
+pub struct EnqueueFailedJobBuilder<'a, Fields = ((), ())> {
+    fields: Fields,
+    _phantom: std::marker::PhantomData<&'a ()>,
+}
+impl<'a, __Id> EnqueueFailedJobBuilder<'a, ((), __Id)> {
+    pub fn now(self, now: i64) -> EnqueueFailedJobBuilder<'a, (i64, __Id)> {
+        let ((), id) = self.fields;
+        let _phantom = self._phantom;
+        EnqueueFailedJobBuilder {
+            fields: (now, id),
+            _phantom,
+        }
+    }
+}
+impl<'a, __Now> EnqueueFailedJobBuilder<'a, (__Now, ())> {
+    pub fn id(self, id: i64) -> EnqueueFailedJobBuilder<'a, (__Now, i64)> {
+        let (now, ()) = self.fields;
+        let _phantom = self._phantom;
+        EnqueueFailedJobBuilder {
+            fields: (now, id),
+            _phantom,
+        }
+    }
+}
+impl<'a> EnqueueFailedJobBuilder<'a, (i64, i64)> {
+    pub fn build(self) -> EnqueueFailedJob {
+        let (now, id) = self.fields;
+        EnqueueFailedJob { now, id }
+    }
+}
+pub struct DeleteFailedJob {
+    id: i64,
+}
+impl DeleteFailedJob {
+    pub const QUERY: &'static str = r"DELETE FROM carabiner_jobs WHERE id = ?1 AND state = 'failed'";
+    pub fn query_str(&self) -> &str {
+        Self::QUERY
+    }
+}
+impl DeleteFailedJob {
+    pub fn execute(&self, client: &rusqlite::Connection) -> rusqlite::Result<usize> {
+        self.prepare(client)?.execute(self.as_params())
+    }
+    pub fn prepare<'conn>(
+        &self,
+        client: &'conn rusqlite::Connection,
+    ) -> rusqlite::Result<rusqlite::Statement<'conn>> {
+        client.prepare(self.query_str())
+    }
+    pub fn as_params(&self) -> impl rusqlite::Params {
+        (self.id,)
+    }
+}
+impl DeleteFailedJob {
+    pub const fn builder() -> DeleteFailedJobBuilder<'static, ((),)> {
+        DeleteFailedJobBuilder {
+            fields: ((),),
+            _phantom: std::marker::PhantomData,
+        }
+    }
+}
+pub struct DeleteFailedJobBuilder<'a, Fields = ((),)> {
+    fields: Fields,
+    _phantom: std::marker::PhantomData<&'a ()>,
+}
+impl<'a> DeleteFailedJobBuilder<'a, ((),)> {
+    pub fn id(self, id: i64) -> DeleteFailedJobBuilder<'a, (i64,)> {
+        let ((),) = self.fields;
+        let _phantom = self._phantom;
+        DeleteFailedJobBuilder {
+            fields: (id,),
+            _phantom,
+        }
+    }
+}
+impl<'a> DeleteFailedJobBuilder<'a, (i64,)> {
+    pub fn build(self) -> DeleteFailedJob {
+        let (id,) = self.fields;
+        DeleteFailedJob { id }
+    }
+}
+pub struct DeleteOldFailedJobs {
+    failed_until: i64,
+}
+impl DeleteOldFailedJobs {
+    pub const QUERY: &'static str = r"DELETE FROM carabiner_jobs
+WHERE state = 'failed' AND failed_at <= CAST(?1 AS INTEGER)";
+    pub fn query_str(&self) -> &str {
+        Self::QUERY
+    }
+}
+impl DeleteOldFailedJobs {
+    pub fn execute(&self, client: &rusqlite::Connection) -> rusqlite::Result<usize> {
+        self.prepare(client)?.execute(self.as_params())
+    }
+    pub fn prepare<'conn>(
+        &self,
+        client: &'conn rusqlite::Connection,
+    ) -> rusqlite::Result<rusqlite::Statement<'conn>> {
+        client.prepare(self.query_str())
+    }
+    pub fn as_params(&self) -> impl rusqlite::Params {
+        (self.failed_until,)
+    }
+}
+impl DeleteOldFailedJobs {
+    pub const fn builder() -> DeleteOldFailedJobsBuilder<'static, ((),)> {
+        DeleteOldFailedJobsBuilder {
+            fields: ((),),
+            _phantom: std::marker::PhantomData,
+        }
+    }
+}
+pub struct DeleteOldFailedJobsBuilder<'a, Fields = ((),)> {
+    fields: Fields,
+    _phantom: std::marker::PhantomData<&'a ()>,
+}
+impl<'a> DeleteOldFailedJobsBuilder<'a, ((),)> {
+    pub fn failed_until(
+        self,
+        failed_until: i64,
+    ) -> DeleteOldFailedJobsBuilder<'a, (i64,)> {
+        let ((),) = self.fields;
+        let _phantom = self._phantom;
+        DeleteOldFailedJobsBuilder {
+            fields: (failed_until,),
+            _phantom,
+        }
+    }
+}
+impl<'a> DeleteOldFailedJobsBuilder<'a, (i64,)> {
+    pub fn build(self) -> DeleteOldFailedJobs {
+        let (failed_until,) = self.fields;
+        DeleteOldFailedJobs {
+            failed_until,
         }
     }
 }

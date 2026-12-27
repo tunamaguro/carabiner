@@ -3,121 +3,7 @@
 //! sqlc-gen-rust version: v0.1.16
 
 use tokio_postgres::types::ToSql;
-mod __sealed {
-    pub trait Sealed<T, B: ?Sized> {}
-    impl<T, B: ?Sized> Sealed<T, B> for T {}
-}
-/// Element type of slice parameters.
-///
-/// Implemented for the owned type `T` and the borrowed type `&B`, i.e. `rs_type` and `rs_slice`
-/// in the config. e.g. a slice parameter bounded by `SliceElem<String, str>` accepts both
-/// `&[String]` and `&[&str]`.
-pub trait SliceElem<
-    T,
-    B: ?Sized,
->: __sealed::Sealed<T, B> + tokio_postgres::types::ToSql + Sync {}
-impl<
-    T,
-    B: ?Sized,
-    E: __sealed::Sealed<T, B> + tokio_postgres::types::ToSql + Sync,
-> SliceElem<T, B> for E {}
-impl __sealed::Sealed<String, str> for &str {}
-pub struct LockWaitingJobByKeyRow {
-    pub id: i64,
-}
-impl LockWaitingJobByKeyRow {
-    pub fn from_row(row: &tokio_postgres::Row) -> Result<Self, tokio_postgres::Error> {
-        Ok(Self { id: row.try_get(0)? })
-    }
-}
-pub struct LockWaitingJobByKey<'a> {
-    unique_key: &'a str,
-}
-impl<'a> LockWaitingJobByKey<'a> {
-    pub const QUERY: &'static str = r"SELECT id FROM carabiner_job_queue_jobs
-WHERE unique_key = $1::text AND state = 'waiting'
-LIMIT 1
-FOR SHARE";
-    pub fn query_str(&self) -> &str {
-        Self::QUERY
-    }
-}
-impl<'a> LockWaitingJobByKey<'a> {
-    pub async fn query_one(
-        &self,
-        client: &impl tokio_postgres::GenericClient,
-    ) -> Result<LockWaitingJobByKeyRow, tokio_postgres::Error> {
-        let stmt = self.prepare(client).await?;
-        self.query_one_prepared(client, &stmt).await
-    }
-    pub async fn query_one_prepared(
-        &self,
-        client: &impl tokio_postgres::GenericClient,
-        stmt: &tokio_postgres::Statement,
-    ) -> Result<LockWaitingJobByKeyRow, tokio_postgres::Error> {
-        let row = client.query_one(stmt, &self.as_params()).await?;
-        LockWaitingJobByKeyRow::from_row(&row)
-    }
-    pub async fn query_opt(
-        &self,
-        client: &impl tokio_postgres::GenericClient,
-    ) -> Result<Option<LockWaitingJobByKeyRow>, tokio_postgres::Error> {
-        let stmt = self.prepare(client).await?;
-        self.query_opt_prepared(client, &stmt).await
-    }
-    pub async fn query_opt_prepared(
-        &self,
-        client: &impl tokio_postgres::GenericClient,
-        stmt: &tokio_postgres::Statement,
-    ) -> Result<Option<LockWaitingJobByKeyRow>, tokio_postgres::Error> {
-        let row = client.query_opt(stmt, &self.as_params()).await?;
-        match row {
-            Some(row) => Ok(Some(LockWaitingJobByKeyRow::from_row(&row)?)),
-            None => Ok(None),
-        }
-    }
-    pub async fn prepare(
-        &self,
-        client: &impl tokio_postgres::GenericClient,
-    ) -> Result<tokio_postgres::Statement, tokio_postgres::Error> {
-        client.prepare(self.query_str()).await
-    }
-    pub fn as_params(&self) -> [&(dyn ToSql + Sync); 1] {
-        [&self.unique_key]
-    }
-}
-impl<'a> LockWaitingJobByKey<'a> {
-    pub const fn builder() -> LockWaitingJobByKeyBuilder<'a, ((),)> {
-        LockWaitingJobByKeyBuilder {
-            fields: ((),),
-            _phantom: std::marker::PhantomData,
-        }
-    }
-}
-pub struct LockWaitingJobByKeyBuilder<'a, Fields = ((),)> {
-    fields: Fields,
-    _phantom: std::marker::PhantomData<&'a ()>,
-}
-impl<'a> LockWaitingJobByKeyBuilder<'a, ((),)> {
-    pub fn unique_key(
-        self,
-        unique_key: &'a str,
-    ) -> LockWaitingJobByKeyBuilder<'a, (&'a str,)> {
-        let ((),) = self.fields;
-        let _phantom = self._phantom;
-        LockWaitingJobByKeyBuilder {
-            fields: (unique_key,),
-            _phantom,
-        }
-    }
-}
-impl<'a> LockWaitingJobByKeyBuilder<'a, (&'a str,)> {
-    pub fn build(self) -> LockWaitingJobByKey<'a> {
-        let (unique_key,) = self.fields;
-        LockWaitingJobByKey { unique_key }
-    }
-}
-pub struct InsertJob<'a> {
+pub struct EnqueueJob<'a> {
     queue_name: &'a str,
     payload: &'a [u8],
     unique_key: Option<&'a str>,
@@ -125,23 +11,25 @@ pub struct InsertJob<'a> {
     timeout_ms: i64,
     delay_ms: i64,
 }
-impl<'a> InsertJob<'a> {
-    pub const QUERY: &'static str = r"INSERT INTO carabiner_job_queue_jobs
-    (queue_name, payload, unique_key, max_attempts, timeout_ms, claimable_at)
+impl<'a> EnqueueJob<'a> {
+    pub const QUERY: &'static str = r"INSERT INTO carabiner_jobs
+    (queue_name, payload, unique_key, max_attempts, timeout_ms, state, attempts, claimable_at)
 VALUES (
     $1,
     $2,
     $3,
     $4,
     $5,
+    'waiting',
+    0,
     clock_timestamp() + $6::bigint * interval '1 millisecond'
 )
-ON CONFLICT (unique_key) WHERE claim_count = 0 DO NOTHING";
+ON CONFLICT (unique_key) WHERE state = 'waiting' DO UPDATE SET unique_key = excluded.unique_key";
     pub fn query_str(&self) -> &str {
         Self::QUERY
     }
 }
-impl<'a> InsertJob<'a> {
+impl<'a> EnqueueJob<'a> {
     pub async fn execute(
         &self,
         client: &impl tokio_postgres::GenericClient,
@@ -173,15 +61,15 @@ impl<'a> InsertJob<'a> {
         ]
     }
 }
-impl<'a> InsertJob<'a> {
-    pub const fn builder() -> InsertJobBuilder<'a, ((), (), (), (), (), ())> {
-        InsertJobBuilder {
+impl<'a> EnqueueJob<'a> {
+    pub const fn builder() -> EnqueueJobBuilder<'a, ((), (), (), (), (), ())> {
+        EnqueueJobBuilder {
             fields: ((), (), (), (), (), ()),
             _phantom: std::marker::PhantomData,
         }
     }
 }
-pub struct InsertJobBuilder<'a, Fields = ((), (), (), (), (), ())> {
+pub struct EnqueueJobBuilder<'a, Fields = ((), (), (), (), (), ())> {
     fields: Fields,
     _phantom: std::marker::PhantomData<&'a ()>,
 }
@@ -192,20 +80,20 @@ impl<
     __MaxAttempts,
     __TimeoutMs,
     __DelayMs,
-> InsertJobBuilder<
+> EnqueueJobBuilder<
     'a,
     ((), __Payload, __UniqueKey, __MaxAttempts, __TimeoutMs, __DelayMs),
 > {
     pub fn queue_name(
         self,
         queue_name: &'a str,
-    ) -> InsertJobBuilder<
+    ) -> EnqueueJobBuilder<
         'a,
         (&'a str, __Payload, __UniqueKey, __MaxAttempts, __TimeoutMs, __DelayMs),
     > {
         let ((), payload, unique_key, max_attempts, timeout_ms, delay_ms) = self.fields;
         let _phantom = self._phantom;
-        InsertJobBuilder {
+        EnqueueJobBuilder {
             fields: (
                 queue_name,
                 payload,
@@ -225,21 +113,21 @@ impl<
     __MaxAttempts,
     __TimeoutMs,
     __DelayMs,
-> InsertJobBuilder<
+> EnqueueJobBuilder<
     'a,
     (__QueueName, (), __UniqueKey, __MaxAttempts, __TimeoutMs, __DelayMs),
 > {
     pub fn payload(
         self,
         payload: &'a [u8],
-    ) -> InsertJobBuilder<
+    ) -> EnqueueJobBuilder<
         'a,
         (__QueueName, &'a [u8], __UniqueKey, __MaxAttempts, __TimeoutMs, __DelayMs),
     > {
         let (queue_name, (), unique_key, max_attempts, timeout_ms, delay_ms) = self
             .fields;
         let _phantom = self._phantom;
-        InsertJobBuilder {
+        EnqueueJobBuilder {
             fields: (
                 queue_name,
                 payload,
@@ -259,20 +147,20 @@ impl<
     __MaxAttempts,
     __TimeoutMs,
     __DelayMs,
-> InsertJobBuilder<
+> EnqueueJobBuilder<
     'a,
     (__QueueName, __Payload, (), __MaxAttempts, __TimeoutMs, __DelayMs),
 > {
     pub fn unique_key(
         self,
         unique_key: Option<&'a str>,
-    ) -> InsertJobBuilder<
+    ) -> EnqueueJobBuilder<
         'a,
         (__QueueName, __Payload, Option<&'a str>, __MaxAttempts, __TimeoutMs, __DelayMs),
     > {
         let (queue_name, payload, (), max_attempts, timeout_ms, delay_ms) = self.fields;
         let _phantom = self._phantom;
-        InsertJobBuilder {
+        EnqueueJobBuilder {
             fields: (
                 queue_name,
                 payload,
@@ -292,20 +180,20 @@ impl<
     __UniqueKey,
     __TimeoutMs,
     __DelayMs,
-> InsertJobBuilder<
+> EnqueueJobBuilder<
     'a,
     (__QueueName, __Payload, __UniqueKey, (), __TimeoutMs, __DelayMs),
 > {
     pub fn max_attempts(
         self,
         max_attempts: i64,
-    ) -> InsertJobBuilder<
+    ) -> EnqueueJobBuilder<
         'a,
         (__QueueName, __Payload, __UniqueKey, i64, __TimeoutMs, __DelayMs),
     > {
         let (queue_name, payload, unique_key, (), timeout_ms, delay_ms) = self.fields;
         let _phantom = self._phantom;
-        InsertJobBuilder {
+        EnqueueJobBuilder {
             fields: (
                 queue_name,
                 payload,
@@ -325,20 +213,20 @@ impl<
     __UniqueKey,
     __MaxAttempts,
     __DelayMs,
-> InsertJobBuilder<
+> EnqueueJobBuilder<
     'a,
     (__QueueName, __Payload, __UniqueKey, __MaxAttempts, (), __DelayMs),
 > {
     pub fn timeout_ms(
         self,
         timeout_ms: i64,
-    ) -> InsertJobBuilder<
+    ) -> EnqueueJobBuilder<
         'a,
         (__QueueName, __Payload, __UniqueKey, __MaxAttempts, i64, __DelayMs),
     > {
         let (queue_name, payload, unique_key, max_attempts, (), delay_ms) = self.fields;
         let _phantom = self._phantom;
-        InsertJobBuilder {
+        EnqueueJobBuilder {
             fields: (
                 queue_name,
                 payload,
@@ -358,21 +246,21 @@ impl<
     __UniqueKey,
     __MaxAttempts,
     __TimeoutMs,
-> InsertJobBuilder<
+> EnqueueJobBuilder<
     'a,
     (__QueueName, __Payload, __UniqueKey, __MaxAttempts, __TimeoutMs, ()),
 > {
     pub fn delay_ms(
         self,
         delay_ms: i64,
-    ) -> InsertJobBuilder<
+    ) -> EnqueueJobBuilder<
         'a,
         (__QueueName, __Payload, __UniqueKey, __MaxAttempts, __TimeoutMs, i64),
     > {
         let (queue_name, payload, unique_key, max_attempts, timeout_ms, ()) = self
             .fields;
         let _phantom = self._phantom;
-        InsertJobBuilder {
+        EnqueueJobBuilder {
             fields: (
                 queue_name,
                 payload,
@@ -385,11 +273,11 @@ impl<
         }
     }
 }
-impl<'a> InsertJobBuilder<'a, (&'a str, &'a [u8], Option<&'a str>, i64, i64, i64)> {
-    pub fn build(self) -> InsertJob<'a> {
+impl<'a> EnqueueJobBuilder<'a, (&'a str, &'a [u8], Option<&'a str>, i64, i64, i64)> {
+    pub fn build(self) -> EnqueueJob<'a> {
         let (queue_name, payload, unique_key, max_attempts, timeout_ms, delay_ms) = self
             .fields;
-        InsertJob {
+        EnqueueJob {
             queue_name,
             payload,
             unique_key,
@@ -397,6 +285,554 @@ impl<'a> InsertJobBuilder<'a, (&'a str, &'a [u8], Option<&'a str>, i64, i64, i64
             timeout_ms,
             delay_ms,
         }
+    }
+}
+pub struct ClaimJobsRow {
+    pub id: i64,
+    pub state: String,
+    pub attempts: i64,
+    pub max_attempts: i64,
+    pub timeout_ms: i64,
+    pub payload: Vec<u8>,
+}
+impl ClaimJobsRow {
+    pub fn from_row(row: &tokio_postgres::Row) -> Result<Self, tokio_postgres::Error> {
+        Ok(Self {
+            id: row.try_get(0)?,
+            state: row.try_get(1)?,
+            attempts: row.try_get(2)?,
+            max_attempts: row.try_get(3)?,
+            timeout_ms: row.try_get(4)?,
+            payload: row.try_get(5)?,
+        })
+    }
+}
+pub struct ClaimJobs<'a> {
+    reclaim_delay_ms: i64,
+    lost_run_cause: &'a str,
+    queue_name: &'a str,
+    max_jobs: i64,
+}
+impl<'a> ClaimJobs<'a> {
+    pub const QUERY: &'static str = r"UPDATE carabiner_jobs AS job SET
+    state = CASE WHEN job.attempts < job.max_attempts THEN 'running' ELSE 'failed' END,
+    attempts = least(job.attempts + 1, job.max_attempts),
+    claimable_at = CASE
+        WHEN job.attempts < job.max_attempts
+            THEN now()
+                + (job.timeout_ms + $1::bigint) * interval '1 millisecond'
+    END,
+    failed_at = CASE WHEN job.attempts = job.max_attempts THEN now() END,
+    cause = CASE WHEN job.attempts = job.max_attempts THEN $2::text END
+WHERE job.id = ANY(ARRAY(
+    SELECT candidate.id FROM carabiner_jobs AS candidate
+    WHERE candidate.queue_name = $3 AND candidate.claimable_at <= now()
+    ORDER BY candidate.claimable_at, candidate.id
+    LIMIT $4::bigint
+    FOR UPDATE SKIP LOCKED
+))
+RETURNING job.id, job.state, job.attempts, job.max_attempts, job.timeout_ms, job.payload";
+    pub fn query_str(&self) -> &str {
+        Self::QUERY
+    }
+}
+impl<'a> ClaimJobs<'a> {
+    pub async fn query_stream(
+        &self,
+        client: &impl tokio_postgres::GenericClient,
+    ) -> Result<tokio_postgres::RowStream, tokio_postgres::Error> {
+        let stmt = self.prepare(client).await?;
+        self.query_stream_prepared(client, &stmt).await
+    }
+    pub async fn query_stream_prepared(
+        &self,
+        client: &impl tokio_postgres::GenericClient,
+        stmt: &tokio_postgres::Statement,
+    ) -> Result<tokio_postgres::RowStream, tokio_postgres::Error> {
+        let st = client.query_raw(stmt, self.as_params()).await?;
+        Ok(st)
+    }
+    pub async fn query_many(
+        &self,
+        client: &impl tokio_postgres::GenericClient,
+    ) -> Result<Vec<ClaimJobsRow>, tokio_postgres::Error> {
+        let stmt = self.prepare(client).await?;
+        self.query_many_prepared(client, &stmt).await
+    }
+    pub async fn query_many_prepared(
+        &self,
+        client: &impl tokio_postgres::GenericClient,
+        stmt: &tokio_postgres::Statement,
+    ) -> Result<Vec<ClaimJobsRow>, tokio_postgres::Error> {
+        let rows = client.query(stmt, &self.as_params()).await?;
+        rows.into_iter().map(|r| ClaimJobsRow::from_row(&r)).collect()
+    }
+    pub async fn prepare(
+        &self,
+        client: &impl tokio_postgres::GenericClient,
+    ) -> Result<tokio_postgres::Statement, tokio_postgres::Error> {
+        client.prepare(self.query_str()).await
+    }
+    pub fn as_params(&self) -> [&(dyn ToSql + Sync); 4] {
+        [&self.reclaim_delay_ms, &self.lost_run_cause, &self.queue_name, &self.max_jobs]
+    }
+}
+impl<'a> ClaimJobs<'a> {
+    pub const fn builder() -> ClaimJobsBuilder<'a, ((), (), (), ())> {
+        ClaimJobsBuilder {
+            fields: ((), (), (), ()),
+            _phantom: std::marker::PhantomData,
+        }
+    }
+}
+pub struct ClaimJobsBuilder<'a, Fields = ((), (), (), ())> {
+    fields: Fields,
+    _phantom: std::marker::PhantomData<&'a ()>,
+}
+impl<
+    'a,
+    __LostRunCause,
+    __QueueName,
+    __MaxJobs,
+> ClaimJobsBuilder<'a, ((), __LostRunCause, __QueueName, __MaxJobs)> {
+    pub fn reclaim_delay_ms(
+        self,
+        reclaim_delay_ms: i64,
+    ) -> ClaimJobsBuilder<'a, (i64, __LostRunCause, __QueueName, __MaxJobs)> {
+        let ((), lost_run_cause, queue_name, max_jobs) = self.fields;
+        let _phantom = self._phantom;
+        ClaimJobsBuilder {
+            fields: (reclaim_delay_ms, lost_run_cause, queue_name, max_jobs),
+            _phantom,
+        }
+    }
+}
+impl<
+    'a,
+    __ReclaimDelayMs,
+    __QueueName,
+    __MaxJobs,
+> ClaimJobsBuilder<'a, (__ReclaimDelayMs, (), __QueueName, __MaxJobs)> {
+    pub fn lost_run_cause(
+        self,
+        lost_run_cause: &'a str,
+    ) -> ClaimJobsBuilder<'a, (__ReclaimDelayMs, &'a str, __QueueName, __MaxJobs)> {
+        let (reclaim_delay_ms, (), queue_name, max_jobs) = self.fields;
+        let _phantom = self._phantom;
+        ClaimJobsBuilder {
+            fields: (reclaim_delay_ms, lost_run_cause, queue_name, max_jobs),
+            _phantom,
+        }
+    }
+}
+impl<
+    'a,
+    __ReclaimDelayMs,
+    __LostRunCause,
+    __MaxJobs,
+> ClaimJobsBuilder<'a, (__ReclaimDelayMs, __LostRunCause, (), __MaxJobs)> {
+    pub fn queue_name(
+        self,
+        queue_name: &'a str,
+    ) -> ClaimJobsBuilder<'a, (__ReclaimDelayMs, __LostRunCause, &'a str, __MaxJobs)> {
+        let (reclaim_delay_ms, lost_run_cause, (), max_jobs) = self.fields;
+        let _phantom = self._phantom;
+        ClaimJobsBuilder {
+            fields: (reclaim_delay_ms, lost_run_cause, queue_name, max_jobs),
+            _phantom,
+        }
+    }
+}
+impl<
+    'a,
+    __ReclaimDelayMs,
+    __LostRunCause,
+    __QueueName,
+> ClaimJobsBuilder<'a, (__ReclaimDelayMs, __LostRunCause, __QueueName, ())> {
+    pub fn max_jobs(
+        self,
+        max_jobs: i64,
+    ) -> ClaimJobsBuilder<'a, (__ReclaimDelayMs, __LostRunCause, __QueueName, i64)> {
+        let (reclaim_delay_ms, lost_run_cause, queue_name, ()) = self.fields;
+        let _phantom = self._phantom;
+        ClaimJobsBuilder {
+            fields: (reclaim_delay_ms, lost_run_cause, queue_name, max_jobs),
+            _phantom,
+        }
+    }
+}
+impl<'a> ClaimJobsBuilder<'a, (i64, &'a str, &'a str, i64)> {
+    pub fn build(self) -> ClaimJobs<'a> {
+        let (reclaim_delay_ms, lost_run_cause, queue_name, max_jobs) = self.fields;
+        ClaimJobs {
+            reclaim_delay_ms,
+            lost_run_cause,
+            queue_name,
+            max_jobs,
+        }
+    }
+}
+pub struct ExtendRun {
+    reclaim_delay_ms: i64,
+    id: i64,
+    attempt: i64,
+}
+impl ExtendRun {
+    pub const QUERY: &'static str = r"UPDATE carabiner_jobs AS job SET
+    claimable_at = now()
+        + (job.timeout_ms + $1::bigint) * interval '1 millisecond'
+WHERE job.id = $2 AND job.attempts = $3 AND job.state = 'running'";
+    pub fn query_str(&self) -> &str {
+        Self::QUERY
+    }
+}
+impl ExtendRun {
+    pub async fn execute(
+        &self,
+        client: &impl tokio_postgres::GenericClient,
+    ) -> Result<u64, tokio_postgres::Error> {
+        let stmt = self.prepare(client).await?;
+        self.execute_prepared(client, &stmt).await
+    }
+    pub async fn execute_prepared(
+        &self,
+        client: &impl tokio_postgres::GenericClient,
+        stmt: &tokio_postgres::Statement,
+    ) -> Result<u64, tokio_postgres::Error> {
+        client.execute(stmt, &self.as_params()).await
+    }
+    pub async fn prepare(
+        &self,
+        client: &impl tokio_postgres::GenericClient,
+    ) -> Result<tokio_postgres::Statement, tokio_postgres::Error> {
+        client.prepare(self.query_str()).await
+    }
+    pub fn as_params(&self) -> [&(dyn ToSql + Sync); 3] {
+        [&self.reclaim_delay_ms, &self.id, &self.attempt]
+    }
+}
+impl ExtendRun {
+    pub const fn builder() -> ExtendRunBuilder<'static, ((), (), ())> {
+        ExtendRunBuilder {
+            fields: ((), (), ()),
+            _phantom: std::marker::PhantomData,
+        }
+    }
+}
+pub struct ExtendRunBuilder<'a, Fields = ((), (), ())> {
+    fields: Fields,
+    _phantom: std::marker::PhantomData<&'a ()>,
+}
+impl<'a, __Id, __Attempt> ExtendRunBuilder<'a, ((), __Id, __Attempt)> {
+    pub fn reclaim_delay_ms(
+        self,
+        reclaim_delay_ms: i64,
+    ) -> ExtendRunBuilder<'a, (i64, __Id, __Attempt)> {
+        let ((), id, attempt) = self.fields;
+        let _phantom = self._phantom;
+        ExtendRunBuilder {
+            fields: (reclaim_delay_ms, id, attempt),
+            _phantom,
+        }
+    }
+}
+impl<
+    'a,
+    __ReclaimDelayMs,
+    __Attempt,
+> ExtendRunBuilder<'a, (__ReclaimDelayMs, (), __Attempt)> {
+    pub fn id(
+        self,
+        id: i64,
+    ) -> ExtendRunBuilder<'a, (__ReclaimDelayMs, i64, __Attempt)> {
+        let (reclaim_delay_ms, (), attempt) = self.fields;
+        let _phantom = self._phantom;
+        ExtendRunBuilder {
+            fields: (reclaim_delay_ms, id, attempt),
+            _phantom,
+        }
+    }
+}
+impl<'a, __ReclaimDelayMs, __Id> ExtendRunBuilder<'a, (__ReclaimDelayMs, __Id, ())> {
+    pub fn attempt(
+        self,
+        attempt: i64,
+    ) -> ExtendRunBuilder<'a, (__ReclaimDelayMs, __Id, i64)> {
+        let (reclaim_delay_ms, id, ()) = self.fields;
+        let _phantom = self._phantom;
+        ExtendRunBuilder {
+            fields: (reclaim_delay_ms, id, attempt),
+            _phantom,
+        }
+    }
+}
+impl<'a> ExtendRunBuilder<'a, (i64, i64, i64)> {
+    pub fn build(self) -> ExtendRun {
+        let (reclaim_delay_ms, id, attempt) = self.fields;
+        ExtendRun {
+            reclaim_delay_ms,
+            id,
+            attempt,
+        }
+    }
+}
+pub struct CompleteRun {
+    id: i64,
+    attempt: i64,
+}
+impl CompleteRun {
+    pub const QUERY: &'static str = r"DELETE FROM carabiner_jobs AS job
+WHERE job.id = $1 AND job.attempts = $2 AND job.state = 'running'";
+    pub fn query_str(&self) -> &str {
+        Self::QUERY
+    }
+}
+impl CompleteRun {
+    pub async fn execute(
+        &self,
+        client: &impl tokio_postgres::GenericClient,
+    ) -> Result<u64, tokio_postgres::Error> {
+        let stmt = self.prepare(client).await?;
+        self.execute_prepared(client, &stmt).await
+    }
+    pub async fn execute_prepared(
+        &self,
+        client: &impl tokio_postgres::GenericClient,
+        stmt: &tokio_postgres::Statement,
+    ) -> Result<u64, tokio_postgres::Error> {
+        client.execute(stmt, &self.as_params()).await
+    }
+    pub async fn prepare(
+        &self,
+        client: &impl tokio_postgres::GenericClient,
+    ) -> Result<tokio_postgres::Statement, tokio_postgres::Error> {
+        client.prepare(self.query_str()).await
+    }
+    pub fn as_params(&self) -> [&(dyn ToSql + Sync); 2] {
+        [&self.id, &self.attempt]
+    }
+}
+impl CompleteRun {
+    pub const fn builder() -> CompleteRunBuilder<'static, ((), ())> {
+        CompleteRunBuilder {
+            fields: ((), ()),
+            _phantom: std::marker::PhantomData,
+        }
+    }
+}
+pub struct CompleteRunBuilder<'a, Fields = ((), ())> {
+    fields: Fields,
+    _phantom: std::marker::PhantomData<&'a ()>,
+}
+impl<'a, __Attempt> CompleteRunBuilder<'a, ((), __Attempt)> {
+    pub fn id(self, id: i64) -> CompleteRunBuilder<'a, (i64, __Attempt)> {
+        let ((), attempt) = self.fields;
+        let _phantom = self._phantom;
+        CompleteRunBuilder {
+            fields: (id, attempt),
+            _phantom,
+        }
+    }
+}
+impl<'a, __Id> CompleteRunBuilder<'a, (__Id, ())> {
+    pub fn attempt(self, attempt: i64) -> CompleteRunBuilder<'a, (__Id, i64)> {
+        let (id, ()) = self.fields;
+        let _phantom = self._phantom;
+        CompleteRunBuilder {
+            fields: (id, attempt),
+            _phantom,
+        }
+    }
+}
+impl<'a> CompleteRunBuilder<'a, (i64, i64)> {
+    pub fn build(self) -> CompleteRun {
+        let (id, attempt) = self.fields;
+        CompleteRun { id, attempt }
+    }
+}
+pub struct RetryRun {
+    delay_ms: i64,
+    id: i64,
+    attempt: i64,
+}
+impl RetryRun {
+    pub const QUERY: &'static str = r"UPDATE carabiner_jobs AS job SET
+    state = 'waiting',
+    unique_key = CASE
+        WHEN NOT EXISTS (
+            SELECT 1 FROM carabiner_jobs AS other
+            WHERE other.unique_key = job.unique_key AND other.state = 'waiting'
+        ) THEN job.unique_key
+    END,
+    claimable_at = now() + $1::bigint * interval '1 millisecond'
+WHERE job.id = $2 AND job.attempts = $3 AND job.state = 'running'";
+    pub fn query_str(&self) -> &str {
+        Self::QUERY
+    }
+}
+impl RetryRun {
+    pub async fn execute(
+        &self,
+        client: &impl tokio_postgres::GenericClient,
+    ) -> Result<u64, tokio_postgres::Error> {
+        let stmt = self.prepare(client).await?;
+        self.execute_prepared(client, &stmt).await
+    }
+    pub async fn execute_prepared(
+        &self,
+        client: &impl tokio_postgres::GenericClient,
+        stmt: &tokio_postgres::Statement,
+    ) -> Result<u64, tokio_postgres::Error> {
+        client.execute(stmt, &self.as_params()).await
+    }
+    pub async fn prepare(
+        &self,
+        client: &impl tokio_postgres::GenericClient,
+    ) -> Result<tokio_postgres::Statement, tokio_postgres::Error> {
+        client.prepare(self.query_str()).await
+    }
+    pub fn as_params(&self) -> [&(dyn ToSql + Sync); 3] {
+        [&self.delay_ms, &self.id, &self.attempt]
+    }
+}
+impl RetryRun {
+    pub const fn builder() -> RetryRunBuilder<'static, ((), (), ())> {
+        RetryRunBuilder {
+            fields: ((), (), ()),
+            _phantom: std::marker::PhantomData,
+        }
+    }
+}
+pub struct RetryRunBuilder<'a, Fields = ((), (), ())> {
+    fields: Fields,
+    _phantom: std::marker::PhantomData<&'a ()>,
+}
+impl<'a, __Id, __Attempt> RetryRunBuilder<'a, ((), __Id, __Attempt)> {
+    pub fn delay_ms(self, delay_ms: i64) -> RetryRunBuilder<'a, (i64, __Id, __Attempt)> {
+        let ((), id, attempt) = self.fields;
+        let _phantom = self._phantom;
+        RetryRunBuilder {
+            fields: (delay_ms, id, attempt),
+            _phantom,
+        }
+    }
+}
+impl<'a, __DelayMs, __Attempt> RetryRunBuilder<'a, (__DelayMs, (), __Attempt)> {
+    pub fn id(self, id: i64) -> RetryRunBuilder<'a, (__DelayMs, i64, __Attempt)> {
+        let (delay_ms, (), attempt) = self.fields;
+        let _phantom = self._phantom;
+        RetryRunBuilder {
+            fields: (delay_ms, id, attempt),
+            _phantom,
+        }
+    }
+}
+impl<'a, __DelayMs, __Id> RetryRunBuilder<'a, (__DelayMs, __Id, ())> {
+    pub fn attempt(self, attempt: i64) -> RetryRunBuilder<'a, (__DelayMs, __Id, i64)> {
+        let (delay_ms, id, ()) = self.fields;
+        let _phantom = self._phantom;
+        RetryRunBuilder {
+            fields: (delay_ms, id, attempt),
+            _phantom,
+        }
+    }
+}
+impl<'a> RetryRunBuilder<'a, (i64, i64, i64)> {
+    pub fn build(self) -> RetryRun {
+        let (delay_ms, id, attempt) = self.fields;
+        RetryRun { delay_ms, id, attempt }
+    }
+}
+pub struct FailRun<'a> {
+    cause: &'a str,
+    id: i64,
+    attempt: i64,
+}
+impl<'a> FailRun<'a> {
+    pub const QUERY: &'static str = r"UPDATE carabiner_jobs AS job SET
+    state = 'failed',
+    claimable_at = NULL,
+    failed_at = now(),
+    cause = $1::text
+WHERE job.id = $2 AND job.attempts = $3 AND job.state = 'running'";
+    pub fn query_str(&self) -> &str {
+        Self::QUERY
+    }
+}
+impl<'a> FailRun<'a> {
+    pub async fn execute(
+        &self,
+        client: &impl tokio_postgres::GenericClient,
+    ) -> Result<u64, tokio_postgres::Error> {
+        let stmt = self.prepare(client).await?;
+        self.execute_prepared(client, &stmt).await
+    }
+    pub async fn execute_prepared(
+        &self,
+        client: &impl tokio_postgres::GenericClient,
+        stmt: &tokio_postgres::Statement,
+    ) -> Result<u64, tokio_postgres::Error> {
+        client.execute(stmt, &self.as_params()).await
+    }
+    pub async fn prepare(
+        &self,
+        client: &impl tokio_postgres::GenericClient,
+    ) -> Result<tokio_postgres::Statement, tokio_postgres::Error> {
+        client.prepare(self.query_str()).await
+    }
+    pub fn as_params(&self) -> [&(dyn ToSql + Sync); 3] {
+        [&self.cause, &self.id, &self.attempt]
+    }
+}
+impl<'a> FailRun<'a> {
+    pub const fn builder() -> FailRunBuilder<'a, ((), (), ())> {
+        FailRunBuilder {
+            fields: ((), (), ()),
+            _phantom: std::marker::PhantomData,
+        }
+    }
+}
+pub struct FailRunBuilder<'a, Fields = ((), (), ())> {
+    fields: Fields,
+    _phantom: std::marker::PhantomData<&'a ()>,
+}
+impl<'a, __Id, __Attempt> FailRunBuilder<'a, ((), __Id, __Attempt)> {
+    pub fn cause(
+        self,
+        cause: &'a str,
+    ) -> FailRunBuilder<'a, (&'a str, __Id, __Attempt)> {
+        let ((), id, attempt) = self.fields;
+        let _phantom = self._phantom;
+        FailRunBuilder {
+            fields: (cause, id, attempt),
+            _phantom,
+        }
+    }
+}
+impl<'a, __Cause, __Attempt> FailRunBuilder<'a, (__Cause, (), __Attempt)> {
+    pub fn id(self, id: i64) -> FailRunBuilder<'a, (__Cause, i64, __Attempt)> {
+        let (cause, (), attempt) = self.fields;
+        let _phantom = self._phantom;
+        FailRunBuilder {
+            fields: (cause, id, attempt),
+            _phantom,
+        }
+    }
+}
+impl<'a, __Cause, __Id> FailRunBuilder<'a, (__Cause, __Id, ())> {
+    pub fn attempt(self, attempt: i64) -> FailRunBuilder<'a, (__Cause, __Id, i64)> {
+        let (cause, id, ()) = self.fields;
+        let _phantom = self._phantom;
+        FailRunBuilder {
+            fields: (cause, id, attempt),
+            _phantom,
+        }
+    }
+}
+impl<'a> FailRunBuilder<'a, (&'a str, i64, i64)> {
+    pub fn build(self) -> FailRun<'a> {
+        let (cause, id, attempt) = self.fields;
+        FailRun { cause, id, attempt }
     }
 }
 pub struct ListFailedJobsRow {
@@ -424,9 +860,9 @@ pub struct ListFailedJobs {
 }
 impl ListFailedJobs {
     pub const QUERY: &'static str = r"SELECT id, queue_name, payload, attempts, cause::text AS cause, failed_at::timestamptz AS failed_at
-FROM carabiner_job_queue_jobs
+FROM carabiner_jobs
 WHERE state = 'failed'
-ORDER BY failed_at DESC, id DESC
+ORDER BY carabiner_jobs.failed_at DESC, id DESC
 LIMIT $1::bigint";
     pub fn query_str(&self) -> &str {
         Self::QUERY
@@ -505,13 +941,30 @@ pub struct RetryFailedJob {
     id: i64,
 }
 impl RetryFailedJob {
-    pub const QUERY: &'static str = r"UPDATE carabiner_job_queue_jobs
-SET state = 'waiting',
-    attempts = 0,
-    claimable_at = clock_timestamp(),
-    failed_at = NULL,
-    cause = NULL
-WHERE id = $1 AND state = 'failed'";
+    pub const QUERY: &'static str = r"WITH job AS (
+    DELETE FROM carabiner_jobs AS failed
+    WHERE failed.id = $1 AND failed.state = 'failed'
+    RETURNING
+        failed.queue_name, failed.payload, failed.unique_key, failed.max_attempts, failed.timeout_ms
+)
+
+INSERT INTO carabiner_jobs
+    (queue_name, payload, unique_key, max_attempts, timeout_ms, state, attempts, claimable_at)
+SELECT
+    job.queue_name,
+    job.payload,
+    CASE
+        WHEN NOT EXISTS (
+            SELECT 1 FROM carabiner_jobs AS other
+            WHERE other.unique_key = job.unique_key AND other.state = 'waiting'
+        ) THEN job.unique_key
+    END,
+    job.max_attempts,
+    job.timeout_ms,
+    'waiting',
+    0,
+    now()
+FROM job";
     pub fn query_str(&self) -> &str {
         Self::QUERY
     }
@@ -569,18 +1022,17 @@ impl<'a> RetryFailedJobBuilder<'a, (i64,)> {
         RetryFailedJob { id }
     }
 }
-pub struct DeleteFailedJobs {
+pub struct DeleteOldFailedJobs {
     age_ms: i64,
 }
-impl DeleteFailedJobs {
-    pub const QUERY: &'static str = r"DELETE FROM carabiner_job_queue_jobs
-WHERE state = 'failed'
-    AND failed_at <= now() - $1::bigint * interval '1 millisecond'";
+impl DeleteOldFailedJobs {
+    pub const QUERY: &'static str = r"DELETE FROM carabiner_jobs
+WHERE state = 'failed' AND failed_at <= now() - $1::bigint * interval '1 millisecond'";
     pub fn query_str(&self) -> &str {
         Self::QUERY
     }
 }
-impl DeleteFailedJobs {
+impl DeleteOldFailedJobs {
     pub async fn execute(
         &self,
         client: &impl tokio_postgres::GenericClient,
@@ -605,651 +1057,31 @@ impl DeleteFailedJobs {
         [&self.age_ms]
     }
 }
-impl DeleteFailedJobs {
-    pub const fn builder() -> DeleteFailedJobsBuilder<'static, ((),)> {
-        DeleteFailedJobsBuilder {
+impl DeleteOldFailedJobs {
+    pub const fn builder() -> DeleteOldFailedJobsBuilder<'static, ((),)> {
+        DeleteOldFailedJobsBuilder {
             fields: ((),),
             _phantom: std::marker::PhantomData,
         }
     }
 }
-pub struct DeleteFailedJobsBuilder<'a, Fields = ((),)> {
+pub struct DeleteOldFailedJobsBuilder<'a, Fields = ((),)> {
     fields: Fields,
     _phantom: std::marker::PhantomData<&'a ()>,
 }
-impl<'a> DeleteFailedJobsBuilder<'a, ((),)> {
-    pub fn age_ms(self, age_ms: i64) -> DeleteFailedJobsBuilder<'a, (i64,)> {
+impl<'a> DeleteOldFailedJobsBuilder<'a, ((),)> {
+    pub fn age_ms(self, age_ms: i64) -> DeleteOldFailedJobsBuilder<'a, (i64,)> {
         let ((),) = self.fields;
         let _phantom = self._phantom;
-        DeleteFailedJobsBuilder {
+        DeleteOldFailedJobsBuilder {
             fields: (age_ms,),
             _phantom,
         }
     }
 }
-impl<'a> DeleteFailedJobsBuilder<'a, (i64,)> {
-    pub fn build(self) -> DeleteFailedJobs {
+impl<'a> DeleteOldFailedJobsBuilder<'a, (i64,)> {
+    pub fn build(self) -> DeleteOldFailedJobs {
         let (age_ms,) = self.fields;
-        DeleteFailedJobs { age_ms }
-    }
-}
-pub struct ClaimJobsRow {
-    pub id: i64,
-    pub claim_count: i64,
-    pub payload: Vec<u8>,
-    pub attempts: i64,
-    pub max_attempts: i64,
-    pub timeout_ms: i64,
-}
-impl ClaimJobsRow {
-    pub fn from_row(row: &tokio_postgres::Row) -> Result<Self, tokio_postgres::Error> {
-        Ok(Self {
-            id: row.try_get(0)?,
-            claim_count: row.try_get(1)?,
-            payload: row.try_get(2)?,
-            attempts: row.try_get(3)?,
-            max_attempts: row.try_get(4)?,
-            timeout_ms: row.try_get(5)?,
-        })
-    }
-}
-pub struct ClaimJobs<'a> {
-    reclaim_delay_ms: i64,
-    queue_name: &'a str,
-    max_jobs: i64,
-}
-impl<'a> ClaimJobs<'a> {
-    pub const QUERY: &'static str = r"WITH next AS (
-    SELECT candidate.id FROM carabiner_job_queue_jobs AS candidate
-    WHERE candidate.queue_name = $2
-        AND candidate.state <> 'failed'
-        AND candidate.claimable_at <= now()
-        AND candidate.attempts < candidate.max_attempts
-    ORDER BY candidate.claimable_at, candidate.id
-    LIMIT $3::bigint
-    FOR UPDATE SKIP LOCKED
-)
-
-UPDATE carabiner_job_queue_jobs AS job
-SET state = 'running',
-    attempts = job.attempts + 1,
-    claim_count = job.claim_count + 1,
-    claimable_at = clock_timestamp()
-        + (job.timeout_ms + $1::bigint) * interval '1 millisecond'
-FROM next
-WHERE job.id = next.id
-RETURNING job.id, job.claim_count, job.payload, job.attempts, job.max_attempts, job.timeout_ms";
-    pub fn query_str(&self) -> &str {
-        Self::QUERY
-    }
-}
-impl<'a> ClaimJobs<'a> {
-    pub async fn query_stream(
-        &self,
-        client: &impl tokio_postgres::GenericClient,
-    ) -> Result<tokio_postgres::RowStream, tokio_postgres::Error> {
-        let stmt = self.prepare(client).await?;
-        self.query_stream_prepared(client, &stmt).await
-    }
-    pub async fn query_stream_prepared(
-        &self,
-        client: &impl tokio_postgres::GenericClient,
-        stmt: &tokio_postgres::Statement,
-    ) -> Result<tokio_postgres::RowStream, tokio_postgres::Error> {
-        let st = client.query_raw(stmt, self.as_params()).await?;
-        Ok(st)
-    }
-    pub async fn query_many(
-        &self,
-        client: &impl tokio_postgres::GenericClient,
-    ) -> Result<Vec<ClaimJobsRow>, tokio_postgres::Error> {
-        let stmt = self.prepare(client).await?;
-        self.query_many_prepared(client, &stmt).await
-    }
-    pub async fn query_many_prepared(
-        &self,
-        client: &impl tokio_postgres::GenericClient,
-        stmt: &tokio_postgres::Statement,
-    ) -> Result<Vec<ClaimJobsRow>, tokio_postgres::Error> {
-        let rows = client.query(stmt, &self.as_params()).await?;
-        rows.into_iter().map(|r| ClaimJobsRow::from_row(&r)).collect()
-    }
-    pub async fn prepare(
-        &self,
-        client: &impl tokio_postgres::GenericClient,
-    ) -> Result<tokio_postgres::Statement, tokio_postgres::Error> {
-        client.prepare(self.query_str()).await
-    }
-    pub fn as_params(&self) -> [&(dyn ToSql + Sync); 3] {
-        [&self.reclaim_delay_ms, &self.queue_name, &self.max_jobs]
-    }
-}
-impl<'a> ClaimJobs<'a> {
-    pub const fn builder() -> ClaimJobsBuilder<'a, ((), (), ())> {
-        ClaimJobsBuilder {
-            fields: ((), (), ()),
-            _phantom: std::marker::PhantomData,
-        }
-    }
-}
-pub struct ClaimJobsBuilder<'a, Fields = ((), (), ())> {
-    fields: Fields,
-    _phantom: std::marker::PhantomData<&'a ()>,
-}
-impl<'a, __QueueName, __MaxJobs> ClaimJobsBuilder<'a, ((), __QueueName, __MaxJobs)> {
-    pub fn reclaim_delay_ms(
-        self,
-        reclaim_delay_ms: i64,
-    ) -> ClaimJobsBuilder<'a, (i64, __QueueName, __MaxJobs)> {
-        let ((), queue_name, max_jobs) = self.fields;
-        let _phantom = self._phantom;
-        ClaimJobsBuilder {
-            fields: (reclaim_delay_ms, queue_name, max_jobs),
-            _phantom,
-        }
-    }
-}
-impl<
-    'a,
-    __ReclaimDelayMs,
-    __MaxJobs,
-> ClaimJobsBuilder<'a, (__ReclaimDelayMs, (), __MaxJobs)> {
-    pub fn queue_name(
-        self,
-        queue_name: &'a str,
-    ) -> ClaimJobsBuilder<'a, (__ReclaimDelayMs, &'a str, __MaxJobs)> {
-        let (reclaim_delay_ms, (), max_jobs) = self.fields;
-        let _phantom = self._phantom;
-        ClaimJobsBuilder {
-            fields: (reclaim_delay_ms, queue_name, max_jobs),
-            _phantom,
-        }
-    }
-}
-impl<
-    'a,
-    __ReclaimDelayMs,
-    __QueueName,
-> ClaimJobsBuilder<'a, (__ReclaimDelayMs, __QueueName, ())> {
-    pub fn max_jobs(
-        self,
-        max_jobs: i64,
-    ) -> ClaimJobsBuilder<'a, (__ReclaimDelayMs, __QueueName, i64)> {
-        let (reclaim_delay_ms, queue_name, ()) = self.fields;
-        let _phantom = self._phantom;
-        ClaimJobsBuilder {
-            fields: (reclaim_delay_ms, queue_name, max_jobs),
-            _phantom,
-        }
-    }
-}
-impl<'a> ClaimJobsBuilder<'a, (i64, &'a str, i64)> {
-    pub fn build(self) -> ClaimJobs<'a> {
-        let (reclaim_delay_ms, queue_name, max_jobs) = self.fields;
-        ClaimJobs {
-            reclaim_delay_ms,
-            queue_name,
-            max_jobs,
-        }
-    }
-}
-pub struct FailLostJobs<'a, __QueueNames = String> {
-    cause: &'a str,
-    queue_names: &'a [__QueueNames],
-}
-impl<'a> FailLostJobs<'a> {
-    pub const QUERY: &'static str = r"UPDATE carabiner_job_queue_jobs
-SET state = 'failed', failed_at = clock_timestamp(), cause = $1::text
-WHERE id IN (
-    SELECT id FROM carabiner_job_queue_jobs
-    WHERE queue_name = ANY($2::text [])
-        AND state = 'running'
-        AND claimable_at <= now()
-        AND attempts >= max_attempts
-    FOR UPDATE SKIP LOCKED
-)";
-}
-impl<'a, __QueueNames: SliceElem<String, str>> FailLostJobs<'a, __QueueNames> {
-    pub fn query_str(&self) -> &str {
-        FailLostJobs::QUERY
-    }
-}
-impl<'a, __QueueNames: SliceElem<String, str>> FailLostJobs<'a, __QueueNames> {
-    pub async fn execute(
-        &self,
-        client: &impl tokio_postgres::GenericClient,
-    ) -> Result<u64, tokio_postgres::Error> {
-        let stmt = self.prepare(client).await?;
-        self.execute_prepared(client, &stmt).await
-    }
-    pub async fn execute_prepared(
-        &self,
-        client: &impl tokio_postgres::GenericClient,
-        stmt: &tokio_postgres::Statement,
-    ) -> Result<u64, tokio_postgres::Error> {
-        client.execute(stmt, &self.as_params()).await
-    }
-    pub async fn prepare(
-        &self,
-        client: &impl tokio_postgres::GenericClient,
-    ) -> Result<tokio_postgres::Statement, tokio_postgres::Error> {
-        client.prepare(self.query_str()).await
-    }
-    pub fn as_params(&self) -> [&(dyn ToSql + Sync); 2] {
-        [&self.cause, &self.queue_names]
-    }
-}
-impl<'a> FailLostJobs<'a> {
-    pub const fn builder() -> FailLostJobsBuilder<'a, ((), ())> {
-        FailLostJobsBuilder {
-            fields: ((), ()),
-            _phantom: std::marker::PhantomData,
-        }
-    }
-}
-pub struct FailLostJobsBuilder<'a, Fields = ((), ())> {
-    fields: Fields,
-    _phantom: std::marker::PhantomData<&'a ()>,
-}
-impl<'a, __QueueNames> FailLostJobsBuilder<'a, ((), __QueueNames)> {
-    pub fn cause(
-        self,
-        cause: &'a str,
-    ) -> FailLostJobsBuilder<'a, (&'a str, __QueueNames)> {
-        let ((), queue_names) = self.fields;
-        let _phantom = self._phantom;
-        FailLostJobsBuilder {
-            fields: (cause, queue_names),
-            _phantom,
-        }
-    }
-}
-impl<'a, __Cause> FailLostJobsBuilder<'a, (__Cause, ())> {
-    pub fn queue_names<__QueueNames: SliceElem<String, str>>(
-        self,
-        queue_names: &'a [__QueueNames],
-    ) -> FailLostJobsBuilder<'a, (__Cause, &'a [__QueueNames])> {
-        let (cause, ()) = self.fields;
-        let _phantom = self._phantom;
-        FailLostJobsBuilder {
-            fields: (cause, queue_names),
-            _phantom,
-        }
-    }
-}
-impl<
-    'a,
-    __QueueNames: SliceElem<String, str>,
-> FailLostJobsBuilder<'a, (&'a str, &'a [__QueueNames])> {
-    pub fn build(self) -> FailLostJobs<'a, __QueueNames> {
-        let (cause, queue_names) = self.fields;
-        FailLostJobs { cause, queue_names }
-    }
-}
-pub struct ExtendRun {
-    reclaim_delay_ms: i64,
-    id: i64,
-    claim_count: i64,
-}
-impl ExtendRun {
-    pub const QUERY: &'static str = r"UPDATE carabiner_job_queue_jobs
-SET claimable_at = clock_timestamp()
-    + (timeout_ms + $1::bigint) * interval '1 millisecond'
-WHERE id = $2 AND claim_count = $3 AND state = 'running'";
-    pub fn query_str(&self) -> &str {
-        Self::QUERY
-    }
-}
-impl ExtendRun {
-    pub async fn execute(
-        &self,
-        client: &impl tokio_postgres::GenericClient,
-    ) -> Result<u64, tokio_postgres::Error> {
-        let stmt = self.prepare(client).await?;
-        self.execute_prepared(client, &stmt).await
-    }
-    pub async fn execute_prepared(
-        &self,
-        client: &impl tokio_postgres::GenericClient,
-        stmt: &tokio_postgres::Statement,
-    ) -> Result<u64, tokio_postgres::Error> {
-        client.execute(stmt, &self.as_params()).await
-    }
-    pub async fn prepare(
-        &self,
-        client: &impl tokio_postgres::GenericClient,
-    ) -> Result<tokio_postgres::Statement, tokio_postgres::Error> {
-        client.prepare(self.query_str()).await
-    }
-    pub fn as_params(&self) -> [&(dyn ToSql + Sync); 3] {
-        [&self.reclaim_delay_ms, &self.id, &self.claim_count]
-    }
-}
-impl ExtendRun {
-    pub const fn builder() -> ExtendRunBuilder<'static, ((), (), ())> {
-        ExtendRunBuilder {
-            fields: ((), (), ()),
-            _phantom: std::marker::PhantomData,
-        }
-    }
-}
-pub struct ExtendRunBuilder<'a, Fields = ((), (), ())> {
-    fields: Fields,
-    _phantom: std::marker::PhantomData<&'a ()>,
-}
-impl<'a, __Id, __ClaimCount> ExtendRunBuilder<'a, ((), __Id, __ClaimCount)> {
-    pub fn reclaim_delay_ms(
-        self,
-        reclaim_delay_ms: i64,
-    ) -> ExtendRunBuilder<'a, (i64, __Id, __ClaimCount)> {
-        let ((), id, claim_count) = self.fields;
-        let _phantom = self._phantom;
-        ExtendRunBuilder {
-            fields: (reclaim_delay_ms, id, claim_count),
-            _phantom,
-        }
-    }
-}
-impl<
-    'a,
-    __ReclaimDelayMs,
-    __ClaimCount,
-> ExtendRunBuilder<'a, (__ReclaimDelayMs, (), __ClaimCount)> {
-    pub fn id(
-        self,
-        id: i64,
-    ) -> ExtendRunBuilder<'a, (__ReclaimDelayMs, i64, __ClaimCount)> {
-        let (reclaim_delay_ms, (), claim_count) = self.fields;
-        let _phantom = self._phantom;
-        ExtendRunBuilder {
-            fields: (reclaim_delay_ms, id, claim_count),
-            _phantom,
-        }
-    }
-}
-impl<'a, __ReclaimDelayMs, __Id> ExtendRunBuilder<'a, (__ReclaimDelayMs, __Id, ())> {
-    pub fn claim_count(
-        self,
-        claim_count: i64,
-    ) -> ExtendRunBuilder<'a, (__ReclaimDelayMs, __Id, i64)> {
-        let (reclaim_delay_ms, id, ()) = self.fields;
-        let _phantom = self._phantom;
-        ExtendRunBuilder {
-            fields: (reclaim_delay_ms, id, claim_count),
-            _phantom,
-        }
-    }
-}
-impl<'a> ExtendRunBuilder<'a, (i64, i64, i64)> {
-    pub fn build(self) -> ExtendRun {
-        let (reclaim_delay_ms, id, claim_count) = self.fields;
-        ExtendRun {
-            reclaim_delay_ms,
-            id,
-            claim_count,
-        }
-    }
-}
-pub struct CompleteRun {
-    id: i64,
-    claim_count: i64,
-}
-impl CompleteRun {
-    pub const QUERY: &'static str = r"DELETE FROM carabiner_job_queue_jobs
-WHERE id = $1 AND claim_count = $2 AND state = 'running'";
-    pub fn query_str(&self) -> &str {
-        Self::QUERY
-    }
-}
-impl CompleteRun {
-    pub async fn execute(
-        &self,
-        client: &impl tokio_postgres::GenericClient,
-    ) -> Result<u64, tokio_postgres::Error> {
-        let stmt = self.prepare(client).await?;
-        self.execute_prepared(client, &stmt).await
-    }
-    pub async fn execute_prepared(
-        &self,
-        client: &impl tokio_postgres::GenericClient,
-        stmt: &tokio_postgres::Statement,
-    ) -> Result<u64, tokio_postgres::Error> {
-        client.execute(stmt, &self.as_params()).await
-    }
-    pub async fn prepare(
-        &self,
-        client: &impl tokio_postgres::GenericClient,
-    ) -> Result<tokio_postgres::Statement, tokio_postgres::Error> {
-        client.prepare(self.query_str()).await
-    }
-    pub fn as_params(&self) -> [&(dyn ToSql + Sync); 2] {
-        [&self.id, &self.claim_count]
-    }
-}
-impl CompleteRun {
-    pub const fn builder() -> CompleteRunBuilder<'static, ((), ())> {
-        CompleteRunBuilder {
-            fields: ((), ()),
-            _phantom: std::marker::PhantomData,
-        }
-    }
-}
-pub struct CompleteRunBuilder<'a, Fields = ((), ())> {
-    fields: Fields,
-    _phantom: std::marker::PhantomData<&'a ()>,
-}
-impl<'a, __ClaimCount> CompleteRunBuilder<'a, ((), __ClaimCount)> {
-    pub fn id(self, id: i64) -> CompleteRunBuilder<'a, (i64, __ClaimCount)> {
-        let ((), claim_count) = self.fields;
-        let _phantom = self._phantom;
-        CompleteRunBuilder {
-            fields: (id, claim_count),
-            _phantom,
-        }
-    }
-}
-impl<'a, __Id> CompleteRunBuilder<'a, (__Id, ())> {
-    pub fn claim_count(self, claim_count: i64) -> CompleteRunBuilder<'a, (__Id, i64)> {
-        let (id, ()) = self.fields;
-        let _phantom = self._phantom;
-        CompleteRunBuilder {
-            fields: (id, claim_count),
-            _phantom,
-        }
-    }
-}
-impl<'a> CompleteRunBuilder<'a, (i64, i64)> {
-    pub fn build(self) -> CompleteRun {
-        let (id, claim_count) = self.fields;
-        CompleteRun { id, claim_count }
-    }
-}
-pub struct RetryRun {
-    delay_ms: i64,
-    id: i64,
-    claim_count: i64,
-}
-impl RetryRun {
-    pub const QUERY: &'static str = r"UPDATE carabiner_job_queue_jobs
-SET state = 'waiting',
-    claimable_at = clock_timestamp() + $1::bigint * interval '1 millisecond'
-WHERE id = $2 AND claim_count = $3 AND state = 'running'";
-    pub fn query_str(&self) -> &str {
-        Self::QUERY
-    }
-}
-impl RetryRun {
-    pub async fn execute(
-        &self,
-        client: &impl tokio_postgres::GenericClient,
-    ) -> Result<u64, tokio_postgres::Error> {
-        let stmt = self.prepare(client).await?;
-        self.execute_prepared(client, &stmt).await
-    }
-    pub async fn execute_prepared(
-        &self,
-        client: &impl tokio_postgres::GenericClient,
-        stmt: &tokio_postgres::Statement,
-    ) -> Result<u64, tokio_postgres::Error> {
-        client.execute(stmt, &self.as_params()).await
-    }
-    pub async fn prepare(
-        &self,
-        client: &impl tokio_postgres::GenericClient,
-    ) -> Result<tokio_postgres::Statement, tokio_postgres::Error> {
-        client.prepare(self.query_str()).await
-    }
-    pub fn as_params(&self) -> [&(dyn ToSql + Sync); 3] {
-        [&self.delay_ms, &self.id, &self.claim_count]
-    }
-}
-impl RetryRun {
-    pub const fn builder() -> RetryRunBuilder<'static, ((), (), ())> {
-        RetryRunBuilder {
-            fields: ((), (), ()),
-            _phantom: std::marker::PhantomData,
-        }
-    }
-}
-pub struct RetryRunBuilder<'a, Fields = ((), (), ())> {
-    fields: Fields,
-    _phantom: std::marker::PhantomData<&'a ()>,
-}
-impl<'a, __Id, __ClaimCount> RetryRunBuilder<'a, ((), __Id, __ClaimCount)> {
-    pub fn delay_ms(
-        self,
-        delay_ms: i64,
-    ) -> RetryRunBuilder<'a, (i64, __Id, __ClaimCount)> {
-        let ((), id, claim_count) = self.fields;
-        let _phantom = self._phantom;
-        RetryRunBuilder {
-            fields: (delay_ms, id, claim_count),
-            _phantom,
-        }
-    }
-}
-impl<'a, __DelayMs, __ClaimCount> RetryRunBuilder<'a, (__DelayMs, (), __ClaimCount)> {
-    pub fn id(self, id: i64) -> RetryRunBuilder<'a, (__DelayMs, i64, __ClaimCount)> {
-        let (delay_ms, (), claim_count) = self.fields;
-        let _phantom = self._phantom;
-        RetryRunBuilder {
-            fields: (delay_ms, id, claim_count),
-            _phantom,
-        }
-    }
-}
-impl<'a, __DelayMs, __Id> RetryRunBuilder<'a, (__DelayMs, __Id, ())> {
-    pub fn claim_count(
-        self,
-        claim_count: i64,
-    ) -> RetryRunBuilder<'a, (__DelayMs, __Id, i64)> {
-        let (delay_ms, id, ()) = self.fields;
-        let _phantom = self._phantom;
-        RetryRunBuilder {
-            fields: (delay_ms, id, claim_count),
-            _phantom,
-        }
-    }
-}
-impl<'a> RetryRunBuilder<'a, (i64, i64, i64)> {
-    pub fn build(self) -> RetryRun {
-        let (delay_ms, id, claim_count) = self.fields;
-        RetryRun {
-            delay_ms,
-            id,
-            claim_count,
-        }
-    }
-}
-pub struct FailRun<'a> {
-    cause: &'a str,
-    id: i64,
-    claim_count: i64,
-}
-impl<'a> FailRun<'a> {
-    pub const QUERY: &'static str = r"UPDATE carabiner_job_queue_jobs
-SET state = 'failed', failed_at = clock_timestamp(), cause = $1::text
-WHERE id = $2 AND claim_count = $3 AND state = 'running'";
-    pub fn query_str(&self) -> &str {
-        Self::QUERY
-    }
-}
-impl<'a> FailRun<'a> {
-    pub async fn execute(
-        &self,
-        client: &impl tokio_postgres::GenericClient,
-    ) -> Result<u64, tokio_postgres::Error> {
-        let stmt = self.prepare(client).await?;
-        self.execute_prepared(client, &stmt).await
-    }
-    pub async fn execute_prepared(
-        &self,
-        client: &impl tokio_postgres::GenericClient,
-        stmt: &tokio_postgres::Statement,
-    ) -> Result<u64, tokio_postgres::Error> {
-        client.execute(stmt, &self.as_params()).await
-    }
-    pub async fn prepare(
-        &self,
-        client: &impl tokio_postgres::GenericClient,
-    ) -> Result<tokio_postgres::Statement, tokio_postgres::Error> {
-        client.prepare(self.query_str()).await
-    }
-    pub fn as_params(&self) -> [&(dyn ToSql + Sync); 3] {
-        [&self.cause, &self.id, &self.claim_count]
-    }
-}
-impl<'a> FailRun<'a> {
-    pub const fn builder() -> FailRunBuilder<'a, ((), (), ())> {
-        FailRunBuilder {
-            fields: ((), (), ()),
-            _phantom: std::marker::PhantomData,
-        }
-    }
-}
-pub struct FailRunBuilder<'a, Fields = ((), (), ())> {
-    fields: Fields,
-    _phantom: std::marker::PhantomData<&'a ()>,
-}
-impl<'a, __Id, __ClaimCount> FailRunBuilder<'a, ((), __Id, __ClaimCount)> {
-    pub fn cause(
-        self,
-        cause: &'a str,
-    ) -> FailRunBuilder<'a, (&'a str, __Id, __ClaimCount)> {
-        let ((), id, claim_count) = self.fields;
-        let _phantom = self._phantom;
-        FailRunBuilder {
-            fields: (cause, id, claim_count),
-            _phantom,
-        }
-    }
-}
-impl<'a, __Cause, __ClaimCount> FailRunBuilder<'a, (__Cause, (), __ClaimCount)> {
-    pub fn id(self, id: i64) -> FailRunBuilder<'a, (__Cause, i64, __ClaimCount)> {
-        let (cause, (), claim_count) = self.fields;
-        let _phantom = self._phantom;
-        FailRunBuilder {
-            fields: (cause, id, claim_count),
-            _phantom,
-        }
-    }
-}
-impl<'a, __Cause, __Id> FailRunBuilder<'a, (__Cause, __Id, ())> {
-    pub fn claim_count(
-        self,
-        claim_count: i64,
-    ) -> FailRunBuilder<'a, (__Cause, __Id, i64)> {
-        let (cause, id, ()) = self.fields;
-        let _phantom = self._phantom;
-        FailRunBuilder {
-            fields: (cause, id, claim_count),
-            _phantom,
-        }
-    }
-}
-impl<'a> FailRunBuilder<'a, (&'a str, i64, i64)> {
-    pub fn build(self) -> FailRun<'a> {
-        let (cause, id, claim_count) = self.fields;
-        FailRun { cause, id, claim_count }
+        DeleteOldFailedJobs { age_ms }
     }
 }
