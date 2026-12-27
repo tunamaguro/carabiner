@@ -152,24 +152,23 @@ impl crate::WorkerBackend for PgQueue {
                 .prepare_cached(query.query_str())
                 .await
                 .map_err(Error::database)?;
-            query
+            let rows = query
                 .query_many_prepared(&**client, &statement)
                 .await
-                .map_err(Error::database)?
+                .map_err(Error::database)?;
+            Ok(rows
                 .into_iter()
-                .map(|row| {
-                    Ok(ClaimedJob {
-                        run: Run {
-                            job_id: row.id,
-                            claim_count: row.claim_count,
-                        },
-                        payload: row.payload,
-                        attempt: row.attempts.try_into().map_err(Error::database)?,
-                        max_attempts: row.max_attempts.try_into().map_err(Error::database)?,
-                        timeout: std::time::Duration::from_millis(row.timeout_ms.unsigned_abs()),
-                    })
+                .map(|row| ClaimedJob {
+                    run: Run {
+                        job_id: row.id,
+                        claim_count: row.claim_count,
+                    },
+                    payload: row.payload,
+                    attempt: row.attempts.try_into().unwrap_or(u32::MAX),
+                    max_attempts: row.max_attempts.try_into().unwrap_or(u32::MAX),
+                    timeout: std::time::Duration::from_millis(row.timeout_ms.unsigned_abs()),
                 })
-                .collect()
+                .collect())
         })
     }
 

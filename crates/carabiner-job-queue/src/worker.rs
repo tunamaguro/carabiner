@@ -162,6 +162,7 @@ async fn fetch(store: Arc<dyn JobStore>, job_type: JobType, tasks: Tasks) {
         }
 
         let max_jobs = free_slots.num_permits();
+        let claimed_at = Instant::now();
         let jobs = store.claim(queue_name, max_jobs).await.unwrap_or_else(|e| {
             tracing::error!(queue = queue_name, error = %error_chain(&e), "cannot claim jobs");
             Vec::new()
@@ -177,7 +178,13 @@ async fn fetch(store: Arc<dyn JobStore>, job_type: JobType, tasks: Tasks) {
                 queue = queue_name,
                 attempt = job.attempt
             );
-            let execution = execute(Arc::clone(&store), Arc::clone(&handler), job, slot);
+            let execution = execute(
+                Arc::clone(&store),
+                Arc::clone(&handler),
+                job,
+                claimed_at,
+                slot,
+            );
             tasks.spawn(execution.instrument(span));
         }
         drop(free_slots);
@@ -208,6 +215,7 @@ async fn execute(
     store: Arc<dyn JobStore>,
     handler: Handler,
     job: ClaimedJob,
+    claimed_at: Instant,
     slot: OwnedSemaphorePermit,
 ) {
     let attempt = StoredAttempt {
@@ -215,7 +223,7 @@ async fn execute(
         run: job.run,
         number: job.attempt,
         timeout: job.timeout,
-        deadline: std::sync::Mutex::new(Instant::now() + job.timeout),
+        deadline: std::sync::Mutex::new(claimed_at + job.timeout),
     };
     let call = std::panic::AssertUnwindSafe(handler(job.payload, &attempt)).catch_unwind();
     let timed_out = async {
@@ -223,9 +231,10 @@ async fn execute(
             tokio::time::sleep_until(attempt.deadline()).await;
         }
     };
+    let starts_in_time = Instant::now() < attempt.deadline();
     let result = tokio::select! {
         biased;
-        result = call => result.unwrap_or_else(|panic| {
+        result = call, if starts_in_time => result.unwrap_or_else(|panic| {
             let message = panic
                 .downcast_ref::<&'static str>()
                 .copied()

@@ -141,41 +141,43 @@ impl crate::WorkerBackend for RusqliteQueue {
         max_jobs: usize,
     ) -> BoxFuture<'_, Result<Vec<ClaimedJob>, Error>> {
         Box::pin(async move {
-            self.call(move |conn| {
-                let now = unix_millis_now();
-                // 該当する行がなくても UPDATE は書き込みロックを取るので、先に調べる
-                let has_claimable_job = queries::HasClaimableJob::builder()
-                    .queue_name(queue_name)
-                    .now(now)
-                    .build()
-                    .query_one(conn)?
-                    .has_claimable_job;
-                if !has_claimable_job {
-                    return Ok(Vec::new());
-                }
-                queries::ClaimJobs::builder()
-                    .now(now)
-                    .reclaim_delay_ms(saturating_ceil_millis(crate::RECLAIM_DELAY_AFTER_TIMEOUT))
-                    .queue_name(queue_name)
-                    .max_jobs(max_jobs.try_into().unwrap_or(i64::MAX))
-                    .build()
-                    .query_many(conn)
-            })
-            .await?
-            .into_iter()
-            .map(|row| {
-                Ok(ClaimedJob {
+            let rows = self
+                .call(move |conn| {
+                    let now = unix_millis_now();
+                    // 該当する行がなくても UPDATE は書き込みロックを取るので、先に調べる
+                    let has_claimable_job = queries::HasClaimableJob::builder()
+                        .queue_name(queue_name)
+                        .now(now)
+                        .build()
+                        .query_one(conn)?
+                        .has_claimable_job;
+                    if !has_claimable_job {
+                        return Ok(Vec::new());
+                    }
+                    queries::ClaimJobs::builder()
+                        .now(now)
+                        .reclaim_delay_ms(saturating_ceil_millis(
+                            crate::RECLAIM_DELAY_AFTER_TIMEOUT,
+                        ))
+                        .queue_name(queue_name)
+                        .max_jobs(max_jobs.try_into().unwrap_or(i64::MAX))
+                        .build()
+                        .query_many(conn)
+                })
+                .await?;
+            Ok(rows
+                .into_iter()
+                .map(|row| ClaimedJob {
                     run: Run {
                         job_id: row.id,
                         claim_count: row.claim_count,
                     },
                     payload: row.payload,
-                    attempt: row.attempts.try_into().map_err(Error::database)?,
-                    max_attempts: row.max_attempts.try_into().map_err(Error::database)?,
+                    attempt: row.attempts.try_into().unwrap_or(u32::MAX),
+                    max_attempts: row.max_attempts.try_into().unwrap_or(u32::MAX),
                     timeout: std::time::Duration::from_millis(row.timeout_ms.unsigned_abs()),
                 })
-            })
-            .collect()
+                .collect())
         })
     }
 

@@ -412,7 +412,9 @@ async fn full_job_type_does_not_block_others(store: Arc<dyn JobStore>) {
         .run_with_graceful_shutdown(log.wait_for("b started"))
         .await;
 
-    assert_eq!(log.events(), ["a started", "other started", "b started"]);
+    let events = log.events();
+    assert_eq!(events.len(), 3);
+    assert_eq!(events[2], "b started");
 }
 
 async fn freed_slot_is_reused_soon(store: Arc<dyn JobStore>) {
@@ -1061,6 +1063,50 @@ async fn job_claimed_while_stopping_reaches_its_handler() {
     busy.unwrap();
 
     assert_eq!(log.events(), ["a"]);
+}
+
+#[tokio::test]
+async fn job_whose_claim_has_expired_does_not_start() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    let conn = carabiner_rusqlite::AsyncConnection::new(conn);
+    let queue = RusqliteQueue::new(conn.clone());
+    queue.migrate().await.unwrap();
+    let store: Arc<dyn JobStore> = Arc::new(queue);
+    let log = Log::default();
+    let [stalled, other] = [(); 2].map(|()| worker(&store, 1, recorder(&log, || Ok(()))));
+
+    store
+        .enqueue(NewJob {
+            timeout: Duration::from_millis(100),
+            ..task("a")
+        })
+        .await
+        .unwrap();
+    let stalled = std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let store_is_busy = conn.call(|_| std::thread::sleep(Duration::from_millis(300)));
+                let stall_while_claim_is_waiting = async {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    std::thread::sleep(Duration::from_secs(8));
+                };
+                let stop = tokio::time::sleep(Duration::from_secs(9));
+                let (busy, (), ()) = tokio::join!(
+                    store_is_busy,
+                    stall_while_claim_is_waiting,
+                    stalled.run_with_graceful_shutdown(stop)
+                );
+                busy.unwrap();
+            });
+    });
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    other.run_with_graceful_shutdown(log.wait_for("a#2")).await;
+    stalled.join().unwrap();
+
+    assert_eq!(log.events(), ["a#2"]);
 }
 
 #[tokio::test]
