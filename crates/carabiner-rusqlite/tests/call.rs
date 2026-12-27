@@ -14,6 +14,7 @@ fn open() -> AsyncConnection {
 async fn insert(db: &AsyncConnection, id: i64) {
     db.call(move |conn| conn.execute("INSERT INTO runs VALUES (?1)", [id]))
         .await
+        .expect("the closure must not panic")
         .expect("cannot insert the row");
 }
 
@@ -24,6 +25,7 @@ async fn ids(db: &AsyncConnection) -> Vec<i64> {
             .collect::<rusqlite::Result<_>>()
     })
     .await
+    .expect("the closure must not panic")
     .expect("cannot read ids")
 }
 
@@ -39,7 +41,8 @@ async fn start_paused_insert(db: &AsyncConnection) -> (JoinHandle<()>, mpsc::Sen
             conn.execute("INSERT INTO runs VALUES (1)", [])
                 .expect("cannot insert the row");
         })
-        .await;
+        .await
+        .expect("the closure must not panic");
     });
     on_started.await.expect("the call must start");
     (call, resume)
@@ -82,22 +85,18 @@ async fn waiting_call_is_skipped_after_its_future_is_dropped() {
 }
 
 #[tokio::test]
-async fn panic_reaches_the_caller_and_leaves_the_connection_usable() {
+async fn panic_becomes_an_error_and_leaves_the_connection_usable() {
     let db = open();
 
-    let call = tokio::spawn({
-        let db = db.clone();
-        async move {
-            db.call(|conn| {
-                let tx = conn.transaction().expect("cannot begin a transaction");
-                tx.execute("INSERT INTO runs VALUES (1)", [])
-                    .expect("cannot insert the row");
-                panic!("panic in the closure");
-            })
-            .await
-        }
-    });
-    assert!(call.await.unwrap_err().is_panic());
+    let result = db
+        .call(|conn| {
+            let tx = conn.transaction().expect("cannot begin a transaction");
+            tx.execute("INSERT INTO runs VALUES (1)", [])
+                .expect("cannot insert the row");
+            panic!("panic in the closure");
+        })
+        .await;
+    assert!(result.is_err());
 
     insert(&db, 2).await;
     assert_eq!(ids(&db).await, [2]);

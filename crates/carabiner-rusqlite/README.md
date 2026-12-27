@@ -7,19 +7,23 @@
 ```rust
 use carabiner_rusqlite::AsyncConnection;
 
-async fn create_author(db: &AsyncConnection, name: String) -> rusqlite::Result<()> {
+async fn create_author(
+    db: &AsyncConnection,
+    name: String,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     db.call(move |conn| {
         let tx = conn.transaction()?;
         tx.execute("INSERT INTO authors (name) VALUES (?1)", [&name])?;
         tx.commit()
     })
-    .await
+    .await??;
+    Ok(())
 }
 ```
 
-- `call`はクロージャの戻り値をそのまま返す。
+- `call`はクロージャの戻り値を`Ok`で返す。クロージャが`Result`を返すなら、上の例のように`?`を2回書く。
 - `AsyncConnection`を`clone`しても、同じ接続を使う。
 - クロージャは1つずつ、受け付けた順に実行する。
 - `call`のFutureを途中でdropすると、まだ始まっていないクロージャは実行しない。始まっていれば最後まで実行する。
-- クロージャがpanicすると、`call`の呼び出し元でpanicする。接続はその後も使える。
+- クロージャがpanicすると、`call`は`carabiner_rusqlite::Error`を返す。接続はその後も使える。
 - 最後の`AsyncConnection`をdropすると接続を閉じる。dropは閉じ終わるのを待たない。

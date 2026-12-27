@@ -1,4 +1,6 @@
-use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::any::Any;
+use std::fmt;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 
@@ -38,15 +40,15 @@ impl AsyncConnection {
         }
     }
 
-    /// 接続を保持するスレッドで`f`を実行し、その戻り値を返す
+    /// 接続を保持するスレッドで`f`を実行し、その戻り値を`Ok`で返す
     ///
     /// Futureを途中でdropすると、まだ始まっていない`f`は実行しない。
     /// 始まっていれば最後まで実行し、戻り値を捨てる。
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// `f`がpanicすると、同じ内容でpanicする。接続はその後も使える。
-    pub async fn call<F, R>(&self, f: F) -> R
+    /// `f`がpanicするとエラーを返す。接続はその後も使える。
+    pub async fn call<F, R>(&self, f: F) -> Result<R, Error>
     where
         F: FnOnce(&mut rusqlite::Connection) -> R + Send + 'static,
         R: Send + 'static,
@@ -57,15 +59,48 @@ impl AsyncConnection {
                 return;
             }
             // panicでスレッドが終わると、以後の呼び出しがすべて失敗する
-            let outcome = catch_unwind(AssertUnwindSafe(|| f(conn)));
+            let outcome = catch_unwind(AssertUnwindSafe(|| f(conn))).map_err(Error::panicked);
             let _ = reply.send(outcome);
         });
-        self.tasks
-            .send(task)
-            .expect("the SQLite thread runs while a handle exists");
-        match result.await.expect("the SQLite thread always replies") {
-            Ok(value) => value,
-            Err(payload) => resume_unwind(payload),
+        self.tasks.send(task).map_err(|_| Error(Kind::Stopped))?;
+        result.await.unwrap_or(Err(Error(Kind::Stopped)))
+    }
+}
+
+/// [`AsyncConnection::call`]がクロージャの戻り値を返せなかったときのエラー
+#[derive(Debug)]
+pub struct Error(Kind);
+
+#[derive(Debug)]
+enum Kind {
+    /// panicのメッセージ。文字列でなければ`None`
+    Panicked(Option<String>),
+    Stopped,
+}
+
+impl Error {
+    fn panicked(payload: Box<dyn Any + Send>) -> Self {
+        let message = payload
+            .downcast::<String>()
+            .map(|message| *message)
+            .or_else(|payload| {
+                payload
+                    .downcast::<&str>()
+                    .map(|message| message.to_string())
+            })
+            .ok();
+        Self(Kind::Panicked(message))
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.0 {
+            Kind::Panicked(Some(message)) => write!(f, "the closure panicked: {message}"),
+            Kind::Panicked(None) => write!(f, "the closure panicked"),
+            Kind::Stopped => write!(f, "the SQLite thread has stopped"),
         }
     }
 }
+
+impl std::error::Error for Error {}
