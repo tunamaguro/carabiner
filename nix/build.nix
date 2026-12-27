@@ -16,6 +16,7 @@ let
     fileset = lib.fileset.unions [
       (craneLib.fileset.commonCargoSources root)
       ../crates/carabiner-migrator/tests
+      ../crates/carabiner-job-queue/migrations
     ];
   };
 

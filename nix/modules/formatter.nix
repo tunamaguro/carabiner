@@ -2,6 +2,7 @@
   perSystem =
     { config, ... }:
     {
+      treefmt.settings.global.excludes = [ "crates/*/src/*/queries.rs" ];
       treefmt.programs = {
         rustfmt = {
           enable = true;
