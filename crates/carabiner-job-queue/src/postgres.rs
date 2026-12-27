@@ -224,19 +224,4 @@ impl crate::WorkerBackend for PgQueue {
             .map_err(Error::database)
         })
     }
-
-    fn next_run_at<'a>(
-        &'a self,
-        queue_names: &'a [&'static str],
-    ) -> BoxFuture<'a, Result<Option<std::time::SystemTime>, Error>> {
-        Box::pin(async move {
-            queries::NextClaimableAt::builder()
-                .queue_names(queue_names)
-                .build()
-                .query_opt(&**self.client().await?)
-                .await
-                .map(|row| row.map(|row| row.claimable_at))
-                .map_err(Error::database)
-        })
-    }
 }

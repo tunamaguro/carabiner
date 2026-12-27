@@ -228,18 +228,4 @@ impl crate::WorkerBackend for RusqliteQueue {
             .map(|updated| Ownership::held_if(updated > 0))
         }))
     }
-
-    fn next_run_at<'a>(
-        &'a self,
-        queue_names: &'a [&'static str],
-    ) -> BoxFuture<'a, Result<Option<std::time::SystemTime>, Error>> {
-        let queue_names = queue_names.to_vec();
-        Box::pin(self.call(move |conn| {
-            queries::NextClaimableAt::builder()
-                .queue_names(&queue_names)
-                .build()
-                .query_opt(conn)
-                .map(|row| row.map(|row| to_system_time(row.claimable_at)))
-        }))
-    }
 }

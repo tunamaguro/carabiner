@@ -83,9 +83,3 @@ WHERE id = sqlc.arg(id) AND claim_count = sqlc.arg(claim_count) AND state = 'run
 UPDATE carabiner_job_queue_jobs
 SET state = 'failed', failed_at = CAST(sqlc.arg(failed_at) AS INTEGER), cause = CAST(sqlc.arg(cause) AS TEXT)
 WHERE id = sqlc.arg(id) AND claim_count = sqlc.arg(claim_count) AND state = 'running';
-
--- name: NextClaimableAt :one
-SELECT claimable_at FROM carabiner_job_queue_jobs
-WHERE state <> 'failed' AND queue_name IN (sqlc.slice(queue_names))
-ORDER BY claimable_at
-LIMIT 1;

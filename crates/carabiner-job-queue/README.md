@@ -89,24 +89,19 @@ tx.commit().await?;
 use carabiner_job_queue::Worker;
 
 let max_concurrency = NonZeroUsize::new(4).expect("4 is not zero");
-let worker = Worker::new(Arc::new(queue.clone()), app, max_concurrency).add::<DeliverPost>();
-let grace = Duration::from_secs(8);
-
-// 止める合図が来るまで実行し続ける
-worker.run(stop_signal, grace).await;
-
-// 実行できるジョブがなくなるか、50秒が過ぎたら戻る
-worker.run_pending(tokio::time::sleep(Duration::from_secs(50)), grace).await?;
-let next_run_at = worker.next_run_at().await?;
+let worker = Worker::new(Arc::new(queue.clone()), app).register::<DeliverPost>(max_concurrency);
+worker.run_with_graceful_shutdown(stop_signal).await;
 ```
 
-- `add`で加えた型のジョブだけを実行する。ほかのジョブは、保存先に残したまま触らない。
+- `register`で加えた型のジョブだけを実行する。ほかのジョブは、保存先に残したまま触らない。
 - 実行予定の時刻が早いジョブから始める。終わる順序は保証しない。
-- 同時に実行するジョブは、`max_concurrency`件までである。
+- 同時に実行する数の上限は、`register`でジョブの型ごとに決める。ある型が上限に達していても、ほかの型のジョブは始まる。
+- 上限は`Worker`ごとに数える。複数のプロセスで動かすと、合計はその分だけ増える。
 - PostgreSQLでは、複数のプロセスで`Worker`を動かせる。
-- `next_run_at`は、次に`run_pending`を呼ぶ時刻を返す。残っているジョブがなければ`None`を返す。
 
-第1引数のFutureが完了すると、`Worker`は新しいジョブを始めるのをやめ、実行中のジョブが終わるのを`grace`まで待つ。待っても終わらないジョブは中断し、次に`Worker`を動かしたときに実行し直す。戻るまでには、`grace`のあと最長で1秒かかる。
+`run_with_graceful_shutdown`は、渡したFutureが完了すると、新しいジョブを始めるのをやめ、実行中のジョブが終わるのを待って戻る。待つ時間に上限はない。止める合図がいらないときは`run`を使う。
+
+どちらのFutureも、途中でdropすると実行中のジョブを中断する。中断したジョブは、プロセスが落ちたときと同じように実行し直す。
 
 ## ジョブが失敗したとき
 
@@ -147,7 +142,7 @@ queue.delete_failed(Duration::from_secs(30 * 24 * 60 * 60)).await?;
 `call`の中で`attempt.heartbeat().await?`を呼ぶと、その時点から`timeout`を数え直す。延長できる回数に上限はない。`timeout`は、合計の実行時間ではなく、ハートビートを呼べない時間のうち最も長いものに合わせて決める。
 
 - `heartbeat`がエラーを返したら、処理をやめる。ほかの`Worker`が、同じジョブをすでに実行し直していることがある。
-- `.await`のない処理は、`timeout`が過ぎても途中で止まらない。その処理が終わるまで、`max_concurrency`の1件と数える。
+- `.await`のない処理は、`timeout`が過ぎても途中で止まらない。その処理が終わるまで、同時に実行している1件と数える。
 
 ## 配送の保証
 

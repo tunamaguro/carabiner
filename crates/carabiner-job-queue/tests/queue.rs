@@ -1,14 +1,12 @@
 use std::future::pending;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use carabiner_job_queue::{
     Attempt, Error, Job, JobFailure, JobStore, NewJob, PgQueue, RusqliteQueue, Worker,
 };
 use carabiner_test_db::PostgresDatabase;
 use test_context::test_context;
-
-const MAX_RECLAIM_DELAY_AFTER_TIMEOUT: Duration = Duration::from_secs(10);
 
 type BoxFuture<'a, T> = std::pin::Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -42,7 +40,7 @@ impl Job for Task {
 
 impl Job for OtherTask {
     const QUEUE_NAME: &'static str = "other";
-    type Context = ();
+    type Context = Script;
 
     fn serialize(&self, _: &mut Vec<u8>) -> Result<(), Error> {
         Ok(())
@@ -52,8 +50,8 @@ impl Job for OtherTask {
         Ok(Self)
     }
 
-    async fn call(self, (): (), _: &dyn Attempt) -> Result<(), JobFailure> {
-        Ok(())
+    async fn call(self, script: Script, attempt: &dyn Attempt) -> Result<(), JobFailure> {
+        script("other".to_owned(), attempt).await
     }
 }
 
@@ -68,12 +66,8 @@ where
         + Sync
         + 'static,
 {
-    Worker::new(
-        Arc::clone(store),
-        Arc::new(script) as Script,
-        max_concurrency.try_into().expect("must not be zero"),
-    )
-    .add::<Task>()
+    Worker::new(Arc::clone(store), Arc::new(script) as Script)
+        .register::<Task>(max_concurrency.try_into().expect("must not be zero"))
 }
 
 #[derive(Clone, Default)]
@@ -89,13 +83,18 @@ impl Log {
     }
 
     async fn wait_for(&self, event: &str) {
+        self.wait_until(|events| events.iter().any(|e| e == event))
+            .await;
+    }
+
+    async fn wait_until(&self, reached: impl Fn(&[String]) -> bool) {
         tokio::time::timeout(Duration::from_secs(20), async {
-            while !self.events().iter().any(|e| e == event) {
+            while !reached(&self.events()) {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
         .await
-        .expect("the event did not happen");
+        .expect("the events did not happen");
     }
 }
 
@@ -113,11 +112,18 @@ fn recorder(
     }
 }
 
-async fn drain(worker: &Worker<Script>) {
-    worker
-        .run_pending(pending(), Duration::ZERO)
-        .await
-        .expect("cannot run pending jobs");
+async fn run_until_failed(worker: &Worker<Script>, store: &Arc<dyn JobStore>, count: usize) {
+    let failed = async {
+        while store.failed_jobs(10).await.unwrap().len() != count {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let signal = async {
+        tokio::time::timeout(Duration::from_secs(20), failed)
+            .await
+            .expect("the number of failed jobs did not become the expected one");
+    };
+    worker.run_with_graceful_shutdown(signal).await;
 }
 
 async fn sqlite() -> RusqliteQueue {
@@ -164,8 +170,9 @@ test_both_stores! {
     key_waiting_for_retry_blocks_enqueue,
     failing_job_and_its_successor_with_same_key_both_run,
     unregistered_queue_is_left_alone,
-    run_pending_runs_jobs_enqueued_meanwhile,
     max_concurrency_is_shared_between_calls,
+    full_job_type_does_not_block_others,
+    freed_slot_is_reused_soon,
     retry_waits_for_given_time,
     default_retry_interval_grows,
     exhausted_job_is_kept_with_cause,
@@ -179,11 +186,7 @@ test_both_stores! {
     dropped_run_is_retried_after_timeout,
     job_lost_in_last_attempt_fails,
     late_result_of_taken_over_run_is_discarded,
-    stop_waits_for_running_jobs,
-    stop_interrupts_jobs_after_grace,
-    stop_does_not_wait_for_blocking_job,
-    blocking_job_is_not_overlapped_after_stop,
-    next_run_at_is_earliest_schedule,
+    graceful_shutdown_waits_for_running_jobs,
     failed_jobs_are_listed_from_newest,
     retry_failed_restarts_from_first_attempt,
     delete_failed_removes_only_old_ones,
@@ -201,7 +204,7 @@ async fn run_starts_new_jobs_soon(store: Arc<dyn JobStore>) {
             .await
             .expect("the job did not start in time");
     };
-    worker.run(enqueue, Duration::from_secs(5)).await;
+    worker.run_with_graceful_shutdown(enqueue).await;
 
     assert_eq!(log.events(), ["a#1"]);
 }
@@ -213,7 +216,7 @@ async fn delayed_job_starts_on_time(store: Arc<dyn JobStore>) {
 
     let enqueued_at = Instant::now();
     store.enqueue(NewJob { delay, ..task("a") }).await.unwrap();
-    worker.run(log.wait_for("a#1"), Duration::ZERO).await;
+    worker.run_with_graceful_shutdown(log.wait_for("a#1")).await;
 
     let elapsed = enqueued_at.elapsed();
     assert!(elapsed >= delay, "started too early: {elapsed:?}");
@@ -251,27 +254,33 @@ async fn waiting_key_blocks_enqueue(store: Arc<dyn JobStore>) {
             .await
             .unwrap();
     }
-    drain(&worker).await;
+    store.enqueue(task("last")).await.unwrap();
+    worker
+        .run_with_graceful_shutdown(log.wait_for("last#1"))
+        .await;
 
-    assert_eq!(log.events(), ["first#1"]);
+    assert_eq!(log.events(), ["first#1", "last#1"]);
 }
 
 async fn key_waiting_for_retry_blocks_enqueue(store: Arc<dyn JobStore>) {
     let log = Log::default();
     let worker = worker(&store, 1, recorder(&log, || Err("failed".into())));
+    let keyed = |name| NewJob {
+        unique_key: Some("key".to_owned()),
+        ..task(name)
+    };
 
-    for name in ["first", "second"] {
-        store
-            .enqueue(NewJob {
-                unique_key: Some("key".to_owned()),
-                ..task(name)
-            })
-            .await
-            .unwrap();
-        drain(&worker).await;
-    }
+    store.enqueue(keyed("first")).await.unwrap();
+    worker
+        .run_with_graceful_shutdown(log.wait_for("first#1"))
+        .await;
+    store.enqueue(keyed("second")).await.unwrap();
+    store.enqueue(task("last")).await.unwrap();
+    worker
+        .run_with_graceful_shutdown(log.wait_for("last#1"))
+        .await;
 
-    assert_eq!(log.events(), ["first#1"]);
+    assert_eq!(log.events(), ["first#1", "last#1"]);
 }
 
 async fn failing_job_and_its_successor_with_same_key_both_run(store: Arc<dyn JobStore>) {
@@ -306,7 +315,9 @@ async fn failing_job_and_its_successor_with_same_key_both_run(store: Arc<dyn Job
         })
         .await
         .unwrap();
-    drain(&worker).await;
+    worker
+        .run_with_graceful_shutdown(log.wait_until(|events| events.len() >= 3))
+        .await;
 
     let mut events = log.events();
     events.sort();
@@ -314,61 +325,36 @@ async fn failing_job_and_its_successor_with_same_key_both_run(store: Arc<dyn Job
 }
 
 async fn unregistered_queue_is_left_alone(store: Arc<dyn JobStore>) {
-    let worker = worker(&store, 1, |_, _| Box::pin(async { Ok(()) }));
+    let log = Log::default();
+    let script: Script = Arc::new(recorder(&log, || Ok(())));
+    let one = 1.try_into().unwrap();
+    let worker = Worker::new(Arc::clone(&store), Arc::clone(&script)).register::<Task>(one);
+    let other = Worker::new(Arc::clone(&store), script).register::<OtherTask>(one);
 
     store
         .enqueue(NewJob::new(&OtherTask).unwrap())
         .await
         .unwrap();
-    drain(&worker).await;
+    store.enqueue(task("a")).await.unwrap();
+    worker.run_with_graceful_shutdown(log.wait_for("a#1")).await;
+    assert_eq!(log.events(), ["a#1"]);
+    other
+        .run_with_graceful_shutdown(log.wait_for("other#1"))
+        .await;
 
-    assert_eq!(worker.next_run_at().await.unwrap(), None);
-    assert!(store.failed_jobs(10).await.unwrap().is_empty());
-    let other = Worker::new(Arc::clone(&store), (), 1.try_into().unwrap()).add::<OtherTask>();
-    assert!(other.next_run_at().await.unwrap().is_some());
-}
-
-async fn run_pending_runs_jobs_enqueued_meanwhile(store: Arc<dyn JobStore>) {
-    let log = Log::default();
-    let worker = worker(&store, 4, {
-        let (store, log) = (Arc::clone(&store), log.clone());
-        move |name, _| {
-            let (store, log) = (Arc::clone(&store), log.clone());
-            Box::pin(async move {
-                if name == "parent" {
-                    store.enqueue(task("child")).await?;
-                }
-                log.push(name);
-                Ok(())
-            })
-        }
-    });
-
-    store.enqueue(task("parent")).await.unwrap();
-    drain(&worker).await;
-
-    assert!(log.events().contains(&"child".to_owned()));
+    assert_eq!(log.events(), ["a#1", "other#1"]);
 }
 
 async fn max_concurrency_is_shared_between_calls(store: Arc<dyn JobStore>) {
-    #[derive(Default)]
-    struct Load {
-        running: usize,
-        peak: usize,
-    }
-    let load = Arc::new(Mutex::new(Load::default()));
+    let log = Log::default();
     let worker = worker(&store, 2, {
-        let load = Arc::clone(&load);
+        let log = log.clone();
         move |_, _| {
-            let load = Arc::clone(&load);
+            let log = log.clone();
             Box::pin(async move {
-                {
-                    let mut load = load.lock().unwrap();
-                    load.running += 1;
-                    load.peak = load.peak.max(load.running);
-                }
+                log.push("started");
                 tokio::time::sleep(Duration::from_millis(100)).await;
-                load.lock().unwrap().running -= 1;
+                log.push("finished");
                 Ok(())
             })
         }
@@ -377,33 +363,91 @@ async fn max_concurrency_is_shared_between_calls(store: Arc<dyn JobStore>) {
     for _ in 0..8 {
         store.enqueue(task("a")).await.unwrap();
     }
-    tokio::join!(drain(&worker), drain(&worker));
+    let all_finished = || log.wait_until(|events| events.len() == 16);
+    tokio::join!(
+        worker.run_with_graceful_shutdown(all_finished()),
+        worker.run_with_graceful_shutdown(all_finished()),
+    );
 
-    assert_eq!(load.lock().unwrap().peak, 2);
-    assert_eq!(worker.next_run_at().await.unwrap(), None);
+    let mut running = 0;
+    let mut peak = 0;
+    for event in log.events() {
+        if event == "started" {
+            running += 1;
+            peak = peak.max(running);
+        } else {
+            running -= 1;
+        }
+    }
+    assert_eq!(peak, 2);
+}
+
+async fn full_job_type_does_not_block_others(store: Arc<dyn JobStore>) {
+    let log = Log::default();
+    let worker = worker(&store, 1, {
+        let log = log.clone();
+        move |name, _| {
+            let log = log.clone();
+            Box::pin(async move {
+                log.push(format!("{name} started"));
+                if name != "other" {
+                    log.wait_for("other started").await;
+                }
+                Ok(())
+            })
+        }
+    })
+    .register::<OtherTask>(1.try_into().unwrap());
+
+    for job in [task("a"), task("b"), NewJob::new(&OtherTask).unwrap()] {
+        store.enqueue(job).await.unwrap();
+    }
+    worker
+        .run_with_graceful_shutdown(log.wait_for("b started"))
+        .await;
+
+    assert_eq!(log.events(), ["a started", "other started", "b started"]);
+}
+
+async fn freed_slot_is_reused_soon(store: Arc<dyn JobStore>) {
+    let log = Log::default();
+    let worker =
+        worker(&store, 1, recorder(&log, || Ok(()))).register::<OtherTask>(1.try_into().unwrap());
+
+    for name in ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"] {
+        store.enqueue(task(name)).await.unwrap();
+    }
+    let started = Instant::now();
+    worker.run_with_graceful_shutdown(log.wait_for("j#1")).await;
+
+    assert_eq!(log.events().len(), 10);
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
 }
 
 async fn retry_waits_for_given_time(store: Arc<dyn JobStore>) {
-    let worker = worker(&store, 1, |_, _| {
-        Box::pin(async {
+    let log = Log::default();
+    let worker = worker(
+        &store,
+        1,
+        recorder(&log, || {
             Err(JobFailure::Retry {
-                after: Some(Duration::from_secs(3600)),
+                after: Some(Duration::from_secs(1)),
                 cause: "429".into(),
             })
-        })
-    });
+        }),
+    );
 
     store.enqueue(task("a")).await.unwrap();
-    drain(&worker).await;
+    let started = Instant::now();
+    worker.run_with_graceful_shutdown(log.wait_for("a#2")).await;
 
-    let wait = worker
-        .next_run_at()
-        .await
-        .unwrap()
-        .expect("the job must wait for a retry")
-        .duration_since(SystemTime::now())
-        .expect("the retry must be in the future");
-    assert!(wait > Duration::from_secs(3590) && wait <= Duration::from_secs(3600));
+    let elapsed = started.elapsed();
+    assert!(elapsed >= Duration::from_secs(1), "{elapsed:?}");
+    assert!(elapsed < Duration::from_secs(3), "{elapsed:?}");
 }
 
 async fn default_retry_interval_grows(store: Arc<dyn JobStore>) {
@@ -411,19 +455,16 @@ async fn default_retry_interval_grows(store: Arc<dyn JobStore>) {
     let worker = worker(&store, 1, recorder(&log, || Err("failed".into())));
 
     store.enqueue(task("a")).await.unwrap();
-    let mut intervals = Vec::new();
-    for attempt in 1..=2 {
-        worker
-            .run(
-                log.wait_for(&format!("a#{attempt}")),
-                MAX_RECLAIM_DELAY_AFTER_TIMEOUT,
-            )
-            .await;
-        let next = worker.next_run_at().await.unwrap().unwrap();
-        intervals.push(next.duration_since(SystemTime::now()).unwrap());
-    }
+    let started = Instant::now();
+    let longer_than_first_interval = async {
+        log.wait_for("a#2").await;
+        tokio::time::sleep(started.elapsed() + Duration::from_secs(1)).await;
+    };
+    worker
+        .run_with_graceful_shutdown(longer_than_first_interval)
+        .await;
 
-    assert!(intervals[1] > intervals[0], "{intervals:?}");
+    assert_eq!(log.events(), ["a#1", "a#2"]);
 }
 
 async fn exhausted_job_is_kept_with_cause(store: Arc<dyn JobStore>) {
@@ -444,7 +485,7 @@ async fn exhausted_job_is_kept_with_cause(store: Arc<dyn JobStore>) {
         })
         .await
         .unwrap();
-    drain(&worker).await;
+    run_until_failed(&worker, &store, 1).await;
 
     let failed = store.failed_jobs(10).await.unwrap();
     assert_eq!(failed.len(), 1);
@@ -452,7 +493,6 @@ async fn exhausted_job_is_kept_with_cause(store: Arc<dyn JobStore>) {
     assert_eq!(failed[0].payload, b"a");
     assert_eq!(failed[0].attempts, 3);
     assert!(failed[0].cause.contains("the root"), "{}", failed[0].cause);
-    assert_eq!(worker.next_run_at().await.unwrap(), None);
 }
 
 async fn abort_is_not_retried(store: Arc<dyn JobStore>) {
@@ -465,7 +505,7 @@ async fn abort_is_not_retried(store: Arc<dyn JobStore>) {
     });
 
     store.enqueue(task("a")).await.unwrap();
-    drain(&worker).await;
+    run_until_failed(&worker, &store, 1).await;
 
     let failed = store.failed_jobs(10).await.unwrap();
     assert_eq!(failed.len(), 1);
@@ -482,7 +522,7 @@ async fn undecodable_job_is_not_retried(store: Arc<dyn JobStore>) {
         })
         .await
         .unwrap();
-    drain(&worker).await;
+    run_until_failed(&worker, &store, 1).await;
 
     let failed = store.failed_jobs(10).await.unwrap();
     assert_eq!(failed.len(), 1);
@@ -500,11 +540,11 @@ async fn panic_is_a_failure(store: Arc<dyn JobStore>) {
         })
         .await
         .unwrap();
-    drain(&worker).await;
+    run_until_failed(&worker, &store, 1).await;
 
-    assert!(worker.next_run_at().await.unwrap() > Some(SystemTime::now()));
     let failed = store.failed_jobs(10).await.unwrap();
     assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0].payload, b"exhausted");
     assert!(failed[0].cause.contains("boom"), "{}", failed[0].cause);
 }
 
@@ -535,7 +575,7 @@ async fn timed_out_run_is_dropped_and_fails(store: Arc<dyn JobStore>) {
         })
         .await
         .unwrap();
-    drain(&worker).await;
+    run_until_failed(&worker, &store, 1).await;
 
     assert_eq!(log.events(), ["dropped"]);
     let failed = store.failed_jobs(10).await.unwrap();
@@ -565,7 +605,7 @@ async fn timed_out_blocking_job_fails_after_it_ends(store: Arc<dyn JobStore>) {
         })
         .await
         .unwrap();
-    drain(&worker).await;
+    run_until_failed(&worker, &store, 1).await;
 
     assert_eq!(log.events(), ["ended"]);
     assert_eq!(store.failed_jobs(10).await.unwrap().len(), 1);
@@ -596,7 +636,9 @@ async fn heartbeat_extends_timeout(store: Arc<dyn JobStore>) {
         })
         .await
         .unwrap();
-    drain(&worker).await;
+    worker
+        .run_with_graceful_shutdown(log.wait_for("done"))
+        .await;
 
     assert_eq!(log.events(), ["done"]);
     assert!(store.failed_jobs(10).await.unwrap().is_empty());
@@ -631,7 +673,9 @@ async fn blocking_job_does_not_disturb_others(store: Arc<dyn JobStore>) {
         })
         .await
         .unwrap();
-    drain(&worker).await;
+    worker
+        .run_with_graceful_shutdown(log.wait_for("blocking"))
+        .await;
 
     assert_eq!(log.events(), ["beating", "blocking"]);
 }
@@ -660,18 +704,12 @@ async fn dropped_run_is_retried_after_timeout(store: Arc<dyn JobStore>) {
         .unwrap();
     let started = Instant::now();
     tokio::select! {
-        () = worker.run(pending(), Duration::ZERO) => unreachable!(),
+        () = worker.run() => unreachable!(),
         () = log.wait_for("a#1") => {}
     }
-    drain(&worker).await;
-    assert_eq!(log.events(), ["a#1"]);
-
-    worker
-        .run(log.wait_for("a#2"), MAX_RECLAIM_DELAY_AFTER_TIMEOUT)
-        .await;
+    worker.run_with_graceful_shutdown(log.wait_for("a#2")).await;
 
     assert!(started.elapsed() >= Duration::from_secs(1));
-    assert_eq!(worker.next_run_at().await.unwrap(), None);
 }
 
 async fn job_lost_in_last_attempt_fails(store: Arc<dyn JobStore>) {
@@ -693,20 +731,15 @@ async fn job_lost_in_last_attempt_fails(store: Arc<dyn JobStore>) {
         .await
         .unwrap();
     tokio::select! {
-        () = worker.run(pending(), Duration::ZERO) => unreachable!(),
+        () = worker.run() => unreachable!(),
         () = log.wait_for("a#1") => {}
     }
-    let reclaimed_at = worker.next_run_at().await.unwrap().unwrap();
-    let wait = reclaimed_at.duration_since(SystemTime::now()).unwrap();
-    assert!(wait <= Duration::from_millis(100) + MAX_RECLAIM_DELAY_AFTER_TIMEOUT);
-    tokio::time::sleep(wait + Duration::from_millis(10)).await;
-    drain(&worker).await;
+    run_until_failed(&worker, &store, 1).await;
 
     assert_eq!(log.events(), ["a#1"]);
     let failed = store.failed_jobs(10).await.unwrap();
     assert_eq!(failed.len(), 1);
     assert_eq!(failed[0].attempts, 1);
-    assert_eq!(worker.next_run_at().await.unwrap(), None);
 }
 
 async fn late_result_of_taken_over_run_is_discarded(store: Arc<dyn JobStore>) {
@@ -754,17 +787,11 @@ async fn late_result_of_taken_over_run_is_discarded(store: Arc<dyn JobStore>) {
         })
         .await
         .unwrap();
-    let old_run = old.run(
-        log.wait_for("late heartbeat"),
-        MAX_RECLAIM_DELAY_AFTER_TIMEOUT,
-    );
+    let old_run = old.run_with_graceful_shutdown(log.wait_for("late heartbeat"));
     let new_run = async {
         log.wait_for("started#1").await;
-        new.run(
-            log.wait_for("late heartbeat"),
-            MAX_RECLAIM_DELAY_AFTER_TIMEOUT,
-        )
-        .await;
+        new.run_with_graceful_shutdown(log.wait_for("late heartbeat"))
+            .await;
     };
     tokio::join!(old_run, new_run);
 
@@ -774,7 +801,7 @@ async fn late_result_of_taken_over_run_is_discarded(store: Arc<dyn JobStore>) {
     assert!(failed[0].cause.contains("from the new run"));
 }
 
-async fn stop_waits_for_running_jobs(store: Arc<dyn JobStore>) {
+async fn graceful_shutdown_waits_for_running_jobs(store: Arc<dyn JobStore>) {
     let log = Log::default();
     let worker = worker(&store, 1, {
         let log = log.clone();
@@ -792,115 +819,10 @@ async fn stop_waits_for_running_jobs(store: Arc<dyn JobStore>) {
     store.enqueue(task("a")).await.unwrap();
     store.enqueue(task("b")).await.unwrap();
     worker
-        .run(log.wait_for("a started"), MAX_RECLAIM_DELAY_AFTER_TIMEOUT)
+        .run_with_graceful_shutdown(log.wait_for("a started"))
         .await;
 
     assert_eq!(log.events(), ["a started", "a finished"]);
-}
-
-async fn stop_interrupts_jobs_after_grace(store: Arc<dyn JobStore>) {
-    let log = Log::default();
-    let worker = worker(&store, 1, {
-        let log = log.clone();
-        move |name, attempt| {
-            log.push(format!("{name}#{}", attempt.number()));
-            Box::pin(pending())
-        }
-    });
-
-    store
-        .enqueue(NewJob {
-            max_attempts: 2,
-            ..task("a")
-        })
-        .await
-        .unwrap();
-    for event in ["a#1", "a#2"] {
-        let stopped = Mutex::new(None);
-        let stop = async {
-            log.wait_for(event).await;
-            *stopped.lock().unwrap() = Some(Instant::now());
-        };
-        worker
-            .run_pending(stop, Duration::from_millis(300))
-            .await
-            .unwrap();
-        let waited = stopped.lock().unwrap().unwrap().elapsed();
-        assert!(waited >= Duration::from_millis(300), "{waited:?}");
-        assert!(waited < Duration::from_secs(2), "{waited:?}");
-    }
-
-    let failed = store.failed_jobs(10).await.unwrap();
-    assert_eq!(failed.len(), 1);
-    assert_eq!(failed[0].attempts, 2);
-}
-
-async fn stop_does_not_wait_for_blocking_job(store: Arc<dyn JobStore>) {
-    let log = Log::default();
-    let worker = worker(&store, 1, {
-        let log = log.clone();
-        move |_, _| {
-            let log = log.clone();
-            Box::pin(async move {
-                log.push("started");
-                std::thread::sleep(Duration::from_secs(5));
-                Ok(())
-            })
-        }
-    });
-
-    store.enqueue(task("a")).await.unwrap();
-    let started = Instant::now();
-    worker.run(log.wait_for("started"), Duration::ZERO).await;
-
-    assert!(started.elapsed() < Duration::from_secs(4));
-}
-
-async fn blocking_job_is_not_overlapped_after_stop(store: Arc<dyn JobStore>) {
-    let log = Log::default();
-    let [stopped, next] = [(); 2].map(|()| {
-        let log = log.clone();
-        worker(&store, 1, move |name, attempt| {
-            log.push(format!("{name}#{}", attempt.number()));
-            Box::pin(async {
-                std::thread::sleep(Duration::from_secs(4));
-                Ok(())
-            })
-        })
-    });
-
-    store.enqueue(task("a")).await.unwrap();
-    stopped.run(log.wait_for("a#1"), Duration::ZERO).await;
-    drain(&next).await;
-
-    assert_eq!(log.events(), ["a#1"]);
-    assert!(next.next_run_at().await.unwrap().is_some());
-}
-
-async fn next_run_at_is_earliest_schedule(store: Arc<dyn JobStore>) {
-    let worker = worker(&store, 1, |_, _| Box::pin(async { Ok(()) }));
-    assert_eq!(worker.next_run_at().await.unwrap(), None);
-
-    for secs in [7200, 3600] {
-        store
-            .enqueue(NewJob {
-                delay: Duration::from_secs(secs),
-                ..task("later")
-            })
-            .await
-            .unwrap();
-    }
-    let wait = worker
-        .next_run_at()
-        .await
-        .unwrap()
-        .unwrap()
-        .duration_since(SystemTime::now())
-        .unwrap();
-    assert!(wait > Duration::from_secs(3590) && wait <= Duration::from_secs(3600));
-
-    store.enqueue(task("now")).await.unwrap();
-    assert!(worker.next_run_at().await.unwrap().unwrap() <= SystemTime::now());
 }
 
 async fn failed_jobs_are_listed_from_newest(store: Arc<dyn JobStore>) {
@@ -912,9 +834,9 @@ async fn failed_jobs_are_listed_from_newest(store: Arc<dyn JobStore>) {
         })
     });
 
-    for name in ["a", "b", "c"] {
+    for (name, count) in [("a", 1), ("b", 2), ("c", 3)] {
         store.enqueue(task(name)).await.unwrap();
-        drain(&worker).await;
+        run_until_failed(&worker, &store, count).await;
     }
 
     let payloads: Vec<_> = store
@@ -939,7 +861,7 @@ async fn retry_failed_restarts_from_first_attempt(store: Arc<dyn JobStore>) {
         })
         .await
         .unwrap();
-    drain(&worker).await;
+    run_until_failed(&worker, &store, 1).await;
     let id = store.failed_jobs(1).await.unwrap()[0].id;
     store
         .enqueue(NewJob {
@@ -952,7 +874,7 @@ async fn retry_failed_restarts_from_first_attempt(store: Arc<dyn JobStore>) {
 
     assert!(store.retry_failed(id).await.unwrap());
     assert!(!store.retry_failed(id).await.unwrap());
-    drain(&worker).await;
+    run_until_failed(&worker, &store, 1).await;
 
     assert_eq!(log.events(), ["a#1", "a#1"]);
 }
@@ -960,7 +882,7 @@ async fn retry_failed_restarts_from_first_attempt(store: Arc<dyn JobStore>) {
 async fn delete_failed_removes_only_old_ones(store: Arc<dyn JobStore>) {
     let log = Log::default();
     let worker = worker(&store, 1, recorder(&log, || Err("failed".into())));
-    for name in ["old", "new"] {
+    for (name, count) in [("old", 1), ("new", 2)] {
         store
             .enqueue(NewJob {
                 max_attempts: 1,
@@ -968,7 +890,7 @@ async fn delete_failed_removes_only_old_ones(store: Arc<dyn JobStore>) {
             })
             .await
             .unwrap();
-        drain(&worker).await;
+        run_until_failed(&worker, &store, count).await;
         if name == "old" {
             tokio::time::sleep(Duration::from_secs(2)).await;
         }
@@ -994,7 +916,7 @@ async fn id_of_deleted_job_is_not_reused(store: Arc<dyn JobStore>) {
             })
             .await
             .unwrap();
-        drain(&worker).await;
+        run_until_failed(&worker, &store, 1).await;
         ids.push(store.failed_jobs(1).await.unwrap()[0].id);
         store.delete_failed(Duration::ZERO).await.unwrap();
     }
@@ -1022,7 +944,10 @@ async fn sqlite_transaction_decides_whether_job_is_enqueued() {
 
     let log = Log::default();
     let store: Arc<dyn JobStore> = Arc::new(queue);
-    drain(&worker(&store, 1, recorder(&log, || Ok(())))).await;
+    let worker = worker(&store, 1, recorder(&log, || Ok(())));
+    worker
+        .run_with_graceful_shutdown(log.wait_for("committed#1"))
+        .await;
     assert_eq!(log.events(), ["committed#1"]);
 }
 
@@ -1040,7 +965,10 @@ async fn postgres_transaction_decides_whether_job_is_enqueued(db: &PostgresDatab
     tx.commit().await.unwrap();
 
     let log = Log::default();
-    drain(&worker(&store, 1, recorder(&log, || Ok(())))).await;
+    let worker = worker(&store, 1, recorder(&log, || Ok(())));
+    worker
+        .run_with_graceful_shutdown(log.wait_for("committed#1"))
+        .await;
     assert_eq!(log.events(), ["committed#1"]);
 }
 
@@ -1062,10 +990,14 @@ async fn concurrent_enqueues_with_same_key_register_one(db: &PostgresDatabase) {
     };
     let (second, ()) = tokio::join!(store.enqueue(keyed("second")), commit);
     second.unwrap();
+    store.enqueue(task("last")).await.unwrap();
 
     let log = Log::default();
-    drain(&worker(&store, 1, recorder(&log, || Ok(())))).await;
-    assert_eq!(log.events(), ["first#1"]);
+    let worker = worker(&store, 1, recorder(&log, || Ok(())));
+    worker
+        .run_with_graceful_shutdown(log.wait_for("last#1"))
+        .await;
+    assert_eq!(log.events(), ["first#1", "last#1"]);
 }
 
 #[test_context(PostgresDatabase)]
@@ -1083,12 +1015,17 @@ async fn job_that_absorbed_registration_starts_after_commit(db: &PostgresDatabas
     store.enqueue(keyed("waiting")).await.unwrap();
     let tx = client.transaction().await.unwrap();
     PgQueue::enqueue_tx(&tx, keyed("absorbed")).await.unwrap();
-    drain(&worker).await;
-    assert!(log.events().is_empty());
+    store.enqueue(task("last")).await.unwrap();
+    worker
+        .run_with_graceful_shutdown(log.wait_for("last#1"))
+        .await;
+    assert_eq!(log.events(), ["last#1"]);
     tx.commit().await.unwrap();
-    drain(&worker).await;
+    worker
+        .run_with_graceful_shutdown(log.wait_for("waiting#1"))
+        .await;
 
-    assert_eq!(log.events(), ["waiting#1"]);
+    assert_eq!(log.events(), ["last#1", "waiting#1"]);
 }
 
 #[test_context(PostgresDatabase)]
@@ -1102,7 +1039,11 @@ async fn concurrent_workers_run_each_job_once(db: &PostgresDatabase) {
     let log = Log::default();
     let a = worker(&store, 8, recorder(&log, || Ok(())));
     let b = worker(&store, 8, recorder(&log, || Ok(())));
-    tokio::join!(drain(&a), drain(&b));
+    let all_started = || log.wait_until(|events| events.len() >= 50);
+    tokio::join!(
+        a.run_with_graceful_shutdown(all_started()),
+        b.run_with_graceful_shutdown(all_started()),
+    );
 
     assert_eq!(log.events(), vec!["a#1"; 50]);
 }
@@ -1146,7 +1087,7 @@ async fn job_claimed_while_stopping_reaches_its_handler() {
         let log = log.clone();
         move |name, _| {
             log.push(name);
-            Box::pin(pending())
+            Box::pin(async { Ok(()) })
         }
     });
 
@@ -1155,43 +1096,11 @@ async fn job_claimed_while_stopping_reaches_its_handler() {
     let stop_while_claim_is_waiting = tokio::time::sleep(Duration::from_millis(200));
     let (busy, ()) = tokio::join!(
         store_is_busy,
-        worker.run(stop_while_claim_is_waiting, Duration::ZERO)
+        worker.run_with_graceful_shutdown(stop_while_claim_is_waiting)
     );
     busy.unwrap();
 
     assert_eq!(log.events(), ["a"]);
-}
-
-#[tokio::test]
-async fn run_returns_after_stop_while_store_does_not_respond() {
-    let conn = rusqlite::Connection::open_in_memory().unwrap();
-    let conn = carabiner_rusqlite::AsyncConnection::new(conn);
-    let queue = RusqliteQueue::new(conn.clone());
-    queue.migrate().await.unwrap();
-    let store: Arc<dyn JobStore> = Arc::new(queue);
-    let log = Log::default();
-    let worker = worker(&store, 2, {
-        let log = log.clone();
-        move |name, _| {
-            log.push(name);
-            Box::pin(pending())
-        }
-    });
-
-    store.enqueue(task("a")).await.unwrap();
-    let started = Instant::now();
-    let stop = async {
-        log.wait_for("a").await;
-        let store_is_busy = conn.call(|_| std::thread::sleep(Duration::from_secs(5)));
-        let next_claim_is_waiting = tokio::time::sleep(Duration::from_secs(1));
-        tokio::select! {
-            result = store_is_busy => result.unwrap(),
-            () = next_claim_is_waiting => {}
-        }
-    };
-    worker.run(stop, Duration::ZERO).await;
-
-    assert!(started.elapsed() < Duration::from_secs(4));
 }
 
 #[tokio::test]
@@ -1215,14 +1124,17 @@ async fn result_is_recorded_after_store_recovers() {
                 std::thread::sleep(Duration::from_secs(1));
                 conn.execute_batch("COMMIT").unwrap();
             });
-            Box::pin(async { Ok(()) })
+            Box::pin(async {
+                Err(JobFailure::Abort {
+                    cause: "failed".into(),
+                })
+            })
         }
     });
     store.enqueue(task("a")).await.unwrap();
-    drain(&worker).await;
+    worker.run_with_graceful_shutdown(log.wait_for("a#1")).await;
 
-    let next = worker.next_run_at().await.unwrap();
+    let failed = store.failed_jobs(10).await.unwrap();
     std::fs::remove_file(&path).unwrap();
-    assert_eq!(log.events(), ["a#1"]);
-    assert_eq!(next, None);
+    assert_eq!(failed.len(), 1);
 }

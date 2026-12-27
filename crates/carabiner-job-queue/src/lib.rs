@@ -252,11 +252,6 @@ trait WorkerBackend {
     fn heartbeat(&self, run: Run) -> BoxFuture<'_, Result<Ownership, Error>>;
 
     fn finish(&self, run: Run, outcome: Outcome) -> BoxFuture<'_, Result<Ownership, Error>>;
-
-    fn next_run_at<'a>(
-        &'a self,
-        queue_names: &'a [&'static str],
-    ) -> BoxFuture<'a, Result<Option<std::time::SystemTime>, Error>>;
 }
 
 #[derive(Debug, Clone, Copy)]
