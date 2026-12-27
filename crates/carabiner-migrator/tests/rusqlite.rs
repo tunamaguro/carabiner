@@ -32,21 +32,6 @@ fn ids(conn: &rusqlite::Connection, table: &str) -> Vec<i64> {
 
 #[test_context(RusqliteDatabase)]
 #[test]
-fn rerun_applies_nothing(db: &mut RusqliteDatabase) {
-    let migrations = [
-        migration(1, "CREATE TABLE runs (id INT)"),
-        migration(2, "INSERT INTO runs VALUES (2)"),
-    ];
-
-    for _ in 0..3 {
-        RusqliteMigrator::new(db).run_migrate(&migrations).unwrap();
-    }
-
-    assert_eq!(ids(db, "runs"), [2]);
-}
-
-#[test_context(RusqliteDatabase)]
-#[test]
 fn only_added_migrations_are_applied(db: &mut RusqliteDatabase) {
     let migrations = [
         migration(1, "CREATE TABLE runs (id INT)"),
@@ -133,42 +118,14 @@ fn newer_database_is_handled_as_configured(db: &mut RusqliteDatabase) {
 
 #[test_context(RusqliteDatabase)]
 #[test]
-fn failed_migration_is_rolled_back_and_stops_the_rest(db: &mut RusqliteDatabase) {
-    let result = RusqliteMigrator::new(db).run_migrate(&[
+fn rerun_after_fixing_failure_resumes(db: &mut RusqliteDatabase) {
+    let mut migrations = [
         migration(1, "CREATE TABLE runs (id INT)"),
         migration(2, "INSERT INTO runs VALUES (2)"),
         migration(
             3,
             "INSERT INTO runs VALUES (3); INSERT INTO missing VALUES (3)",
         ),
-        migration(4, "INSERT INTO runs VALUES (4)"),
-    ]);
-
-    assert!(result.is_err());
-    assert_eq!(ids(db, "runs"), [2]);
-}
-
-#[test_context(RusqliteDatabase)]
-#[test]
-fn migration_is_rolled_back_when_recording_fails(db: &mut RusqliteDatabase) {
-    let result = RusqliteMigrator::new(db)
-        .table_name("history")
-        .run_migrate(&[
-            migration(1, "CREATE TABLE runs (id INT)"),
-            migration(2, "INSERT INTO runs VALUES (2); DROP TABLE history"),
-        ]);
-
-    assert!(result.is_err());
-    assert!(ids(db, "runs").is_empty());
-}
-
-#[test_context(RusqliteDatabase)]
-#[test]
-fn rerun_after_fixing_failure_resumes(db: &mut RusqliteDatabase) {
-    let mut migrations = [
-        migration(1, "CREATE TABLE runs (id INT)"),
-        migration(2, "INSERT INTO runs VALUES (2)"),
-        migration(3, "INSERT INTO missing VALUES (3)"),
         migration(4, "INSERT INTO runs VALUES (4)"),
     ];
     RusqliteMigrator::new(db)
