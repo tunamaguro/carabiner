@@ -18,7 +18,6 @@ const MAX_RETRY_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 /// 保存先からジョブを取り出して実行し、結果を記録する
 ///
 /// 取り出すのは、[`register`](Self::register) で加えた型のジョブだけである。
-/// 型ごとに、上限から実行中の数を引いた数のジョブを、一度に取り出す。
 pub struct Worker<C> {
     store: Arc<dyn JobStore>,
     context: C,

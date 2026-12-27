@@ -15,14 +15,11 @@ type BoxFuture<'a, T> = std::pin::Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// ジョブの型。種類を表す名前と、実行する処理を決める。
 ///
-/// 保存するバイト列との変換は [`Payload`] が決める。
-///
 /// 同じジョブを二度以上実行することがあるので、何度実行しても同じ結果になるように作る。
 pub trait Job: Sized + Send + 'static {
     /// 種類を表す名前。登録済みのジョブにも保存されているので、一度使った名前は変えない。
     const QUEUE_NAME: &'static str;
 
-    /// アプリ全体で共有する値
     type Context: Clone + Send + Sync + 'static;
 
     /// ジョブを 1 回実行する。`Ok` を返すとジョブは完了する。
@@ -41,8 +38,7 @@ pub trait Job: Sized + Send + 'static {
 
 /// [`Job`] と、保存するバイト列との変換
 ///
-/// JSON で保存するなら [`Json`] を使う。ほかの形式で保存するなら、`Json` と同じように
-/// ジョブを包む型を作って実装する。登録するときと実行するときには、同じ型を使う。
+/// 登録するときと実行するときには、同じ型を使う。
 pub trait Payload: Sized {
     type Job: crate::Job;
 
@@ -68,7 +64,7 @@ impl<J: Job + serde::Serialize + serde::de::DeserializeOwned> Payload for Json<J
     }
 }
 
-/// 今の実行。保存先ごとに実装する。テストでは、テスト用の型に実装して [`Job::call`] に渡す。
+/// 今の実行。テストでは、テスト用の型に実装して [`Job::call`] に渡す。
 pub trait Attempt: Send + Sync {
     /// 何回目の実行か。1 から始まる。
     fn number(&self) -> u32;
@@ -77,7 +73,7 @@ pub trait Attempt: Send + Sync {
     ///
     /// # Errors
     ///
-    /// - ほかの [`Worker`] が、このジョブをすでに実行し直しているとき。
+    /// - 記録が遅れて期限が切れ、このジョブがすでに実行し直されたか、失敗として残ったとき。
     /// - 保存先に記録できないとき。
     fn heartbeat(&self) -> crate::BoxFuture<'_, Result<(), crate::Error>>;
 }
@@ -160,8 +156,7 @@ pub trait Enqueue: Send + Sync {
 
 /// ジョブを DB に持つ保存先
 ///
-/// [`RusqliteQueue`] と [`PgQueue`] が実装する。この crate の外では実装できない。
-/// `Arc<dyn JobStore>` は、そのまま `Arc<dyn Enqueue>` としても渡せる。
+/// この crate の外では実装できない。
 #[expect(
     private_bounds,
     reason = "only this crate implements and calls the operations of `RunStore`"
