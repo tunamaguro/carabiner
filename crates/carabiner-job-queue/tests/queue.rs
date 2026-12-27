@@ -98,6 +98,14 @@ impl Log {
     }
 }
 
+struct LogOnDrop(Log);
+
+impl Drop for LogOnDrop {
+    fn drop(&mut self) {
+        self.0.push("dropped");
+    }
+}
+
 fn recorder(
     log: &Log,
     result: fn() -> Result<(), JobFailure>,
@@ -180,12 +188,10 @@ test_both_stores! {
     undecodable_job_is_not_retried,
     panic_is_a_failure,
     timed_out_run_is_dropped_and_fails,
-    timed_out_blocking_job_fails_after_it_ends,
     heartbeat_extends_timeout,
-    blocking_job_does_not_disturb_others,
+    dropping_run_interrupts_jobs_and_starts_no_more,
     dropped_run_is_retried_after_timeout,
     job_lost_in_last_attempt_fails,
-    late_result_of_taken_over_run_is_discarded,
     graceful_shutdown_waits_for_running_jobs,
     failed_jobs_are_listed_from_newest,
     retry_failed_restarts_from_first_attempt,
@@ -549,12 +555,6 @@ async fn panic_is_a_failure(store: Arc<dyn JobStore>) {
 }
 
 async fn timed_out_run_is_dropped_and_fails(store: Arc<dyn JobStore>) {
-    struct LogOnDrop(Log);
-    impl Drop for LogOnDrop {
-        fn drop(&mut self) {
-            self.0.push("dropped");
-        }
-    }
     let log = Log::default();
     let worker = worker(&store, 1, {
         let log = log.clone();
@@ -581,34 +581,6 @@ async fn timed_out_run_is_dropped_and_fails(store: Arc<dyn JobStore>) {
     let failed = store.failed_jobs(10).await.unwrap();
     assert_eq!(failed.len(), 1);
     assert!(failed[0].cause.contains("timed out"), "{}", failed[0].cause);
-}
-
-async fn timed_out_blocking_job_fails_after_it_ends(store: Arc<dyn JobStore>) {
-    let log = Log::default();
-    let worker = worker(&store, 2, {
-        let log = log.clone();
-        move |_, _| {
-            let log = log.clone();
-            Box::pin(async move {
-                std::thread::sleep(Duration::from_secs(1));
-                log.push("ended");
-                Ok(())
-            })
-        }
-    });
-
-    store
-        .enqueue(NewJob {
-            max_attempts: 1,
-            timeout: Duration::from_millis(200),
-            ..task("a")
-        })
-        .await
-        .unwrap();
-    run_until_failed(&worker, &store, 1).await;
-
-    assert_eq!(log.events(), ["ended"]);
-    assert_eq!(store.failed_jobs(10).await.unwrap().len(), 1);
 }
 
 async fn heartbeat_extends_timeout(store: Arc<dyn JobStore>) {
@@ -644,40 +616,30 @@ async fn heartbeat_extends_timeout(store: Arc<dyn JobStore>) {
     assert!(store.failed_jobs(10).await.unwrap().is_empty());
 }
 
-async fn blocking_job_does_not_disturb_others(store: Arc<dyn JobStore>) {
+async fn dropping_run_interrupts_jobs_and_starts_no_more(store: Arc<dyn JobStore>) {
     let log = Log::default();
     let worker = worker(&store, 2, {
         let log = log.clone();
-        move |name, attempt| {
-            let log = log.clone();
+        move |name, _| {
+            log.push(name);
+            let guard = LogOnDrop(log.clone());
             Box::pin(async move {
-                if name == "blocking" {
-                    std::thread::sleep(Duration::from_secs(4));
-                } else {
-                    for _ in 0..5 {
-                        tokio::time::sleep(Duration::from_millis(200)).await;
-                        attempt.heartbeat().await?;
-                    }
-                }
-                log.push(name);
-                Ok(())
+                let _guard = guard;
+                pending().await
             })
         }
     });
 
-    store.enqueue(task("blocking")).await.unwrap();
-    store
-        .enqueue(NewJob {
-            timeout: Duration::from_millis(700),
-            ..task("beating")
-        })
-        .await
-        .unwrap();
-    worker
-        .run_with_graceful_shutdown(log.wait_for("blocking"))
-        .await;
+    store.enqueue(task("a")).await.unwrap();
+    tokio::select! {
+        () = worker.run() => unreachable!(),
+        () = log.wait_for("a") => {}
+    }
+    log.wait_for("dropped").await;
+    store.enqueue(task("b")).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
 
-    assert_eq!(log.events(), ["beating", "blocking"]);
+    assert_eq!(log.events(), ["a", "dropped"]);
 }
 
 async fn dropped_run_is_retried_after_timeout(store: Arc<dyn JobStore>) {
@@ -742,6 +704,17 @@ async fn job_lost_in_last_attempt_fails(store: Arc<dyn JobStore>) {
     assert_eq!(failed[0].attempts, 1);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_discards_late_result_of_taken_over_run() {
+    late_result_of_taken_over_run_is_discarded(Arc::new(sqlite().await)).await;
+}
+
+#[test_context(PostgresDatabase)]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_discards_late_result_of_taken_over_run(db: &PostgresDatabase) {
+    late_result_of_taken_over_run_is_discarded(Arc::new(postgres(db).await)).await;
+}
+
 async fn late_result_of_taken_over_run_is_discarded(store: Arc<dyn JobStore>) {
     let log = Log::default();
     let [old, new] = [(); 2].map(|()| {
@@ -750,32 +723,19 @@ async fn late_result_of_taken_over_run_is_discarded(store: Arc<dyn JobStore>) {
             let log = log.clone();
             let number = attempt.number();
             log.push(format!("started#{number}"));
-            if number > 1 {
-                return Box::pin(async move {
-                    while !log.events().contains(&"late heartbeat".to_owned()) {
-                        tokio::time::sleep(Duration::from_millis(100)).await;
-                        attempt.heartbeat().await?;
-                    }
-                    tokio::time::sleep(Duration::from_millis(500)).await;
-                    Err(JobFailure::Abort {
-                        cause: "from the new run".into(),
-                    })
-                });
-            }
             Box::pin(async move {
-                while !log.events().contains(&"started#2".to_owned()) {
-                    std::thread::sleep(Duration::from_millis(100));
+                if number == 1 {
+                    tokio::task::block_in_place(|| {
+                        while !log.events().contains(&"started#2".to_owned()) {
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                    });
+                    return Ok(());
                 }
-                let runtime = tokio::runtime::Handle::current();
-                let heartbeat = std::thread::scope(|scope| {
-                    scope
-                        .spawn(|| runtime.block_on(attempt.heartbeat()))
-                        .join()
-                        .unwrap()
-                });
-                assert!(heartbeat.is_err());
-                log.push("late heartbeat");
-                Ok(())
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                Err(JobFailure::Abort {
+                    cause: "from the new run".into(),
+                })
             })
         })
     });
@@ -787,10 +747,10 @@ async fn late_result_of_taken_over_run_is_discarded(store: Arc<dyn JobStore>) {
         })
         .await
         .unwrap();
-    let old_run = old.run_with_graceful_shutdown(log.wait_for("late heartbeat"));
+    let old_run = old.run_with_graceful_shutdown(log.wait_for("started#1"));
     let new_run = async {
         log.wait_for("started#1").await;
-        new.run_with_graceful_shutdown(log.wait_for("late heartbeat"))
+        new.run_with_graceful_shutdown(log.wait_for("started#2"))
             .await;
     };
     tokio::join!(old_run, new_run);

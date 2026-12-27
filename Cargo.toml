@@ -18,6 +18,7 @@ carabiner-test-db = { path = "crates/carabiner-test-db" }
 
 tokio = "1.55.0"
 tokio-util = "0.7.20"
+futures-util = { version = "0.3.34", default-features = false }
 tracing = "0.1.45"
 
 tokio-postgres = { version = "0.7.19", default-features = false }

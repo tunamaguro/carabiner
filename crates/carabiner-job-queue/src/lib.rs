@@ -30,6 +30,9 @@ pub trait Job: Sized + Send + 'static {
 
     /// ジョブを 1 回実行する。`Ok` を返すとジョブは完了する。
     ///
+    /// 時間のかかる同期処理は、`tokio::task::spawn_blocking` の中で実行する。
+    /// そのまま呼ぶと、終わるまでタイムアウトが働かず、Runtime のほかのタスクも止まることがある。
+    ///
     /// - タイムアウトを過ぎると、Future は途中で drop され、その実行は失敗になる。
     /// - panic した実行は、時間を指定しない [`JobFailure::Retry`] と同じ扱いになる。
     fn call(
@@ -48,7 +51,6 @@ pub trait Attempt: Send + Sync {
     ///
     /// # Errors
     ///
-    /// - この実行が、タイムアウトか中断ですでに終わっているとき。
     /// - ほかの [`Worker`] が、このジョブをすでに実行し直しているとき。
     /// - 保存先に記録できないとき。
     fn heartbeat(&self) -> crate::BoxFuture<'_, Result<(), crate::Error>>;
@@ -187,7 +189,6 @@ enum Kind {
     },
     NoAttempts,
     DurationTooLong,
-    RunEnded,
     RunTakenOver,
     Custom(BoxError),
 }
@@ -220,7 +221,6 @@ impl std::fmt::Display for Error {
                 "delay and timeout must be at most {} days",
                 MAX_DURATION.as_secs() / 86_400
             ),
-            Kind::RunEnded => write!(f, "this run has already timed out or been stopped"),
             Kind::RunTakenOver => write!(f, "another run has taken over the job"),
             Kind::Custom(cause) => cause.fmt(f),
         }
@@ -235,16 +235,20 @@ impl std::error::Error for Error {
             | Kind::Serialize { cause, .. }
             | Kind::Deserialize { cause, .. } => Some(&**cause),
             Kind::Custom(cause) => cause.source(),
-            Kind::NoAttempts | Kind::DurationTooLong | Kind::RunEnded | Kind::RunTakenOver => None,
+            Kind::NoAttempts | Kind::DurationTooLong | Kind::RunTakenOver => None,
         }
     }
 }
 
 trait WorkerBackend {
-    fn fail_lost_and_claim_next<'a>(
-        &'a self,
-        queue_names: &'a [&'static str],
-    ) -> BoxFuture<'a, Result<Option<ClaimedJob>, Error>>;
+    fn claim(
+        &self,
+        queue_name: &'static str,
+        max_jobs: usize,
+    ) -> BoxFuture<'_, Result<Vec<ClaimedJob>, Error>>;
+
+    fn fail_lost<'a>(&'a self, queue_names: &'a [&'static str])
+    -> BoxFuture<'a, Result<(), Error>>;
 
     fn heartbeat(&self, run: Run) -> BoxFuture<'_, Result<Ownership, Error>>;
 
@@ -271,7 +275,6 @@ impl Ownership {
 #[derive(Debug)]
 struct ClaimedJob {
     run: Run,
-    queue_name: String,
     payload: Vec<u8>,
     attempt: u32,
     max_attempts: u32,
@@ -292,7 +295,7 @@ const RECLAIM_DELAY_AFTER_TIMEOUT: std::time::Duration = std::time::Duration::fr
 const MAX_DURATION: std::time::Duration = std::time::Duration::from_secs(36_500 * 86_400);
 
 const LOST_RUN_CAUSE: &str = "the last run ended without a result because \
-     the process stopped or the job kept blocking after its timeout";
+     the process stopped or the job blocked its thread past its timeout";
 
 fn saturating_ceil_millis(duration: std::time::Duration) -> i64 {
     i64::try_from(duration.min(MAX_DURATION).as_nanos().div_ceil(1_000_000))

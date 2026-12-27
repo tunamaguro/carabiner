@@ -15,13 +15,7 @@ CREATE TABLE carabiner_job_queue_jobs (
 );
 
 CREATE INDEX carabiner_job_queue_jobs_claimable_at
-    ON carabiner_job_queue_jobs (claimable_at, id) WHERE state <> 'failed';
-
-CREATE INDEX carabiner_job_queue_jobs_unique_key
-    ON carabiner_job_queue_jobs (unique_key) WHERE state = 'waiting';
+    ON carabiner_job_queue_jobs (queue_name, claimable_at, id) WHERE state <> 'failed';
 
 CREATE UNIQUE INDEX carabiner_job_queue_jobs_never_claimed_unique_key
     ON carabiner_job_queue_jobs (unique_key) WHERE claim_count = 0;
-
-CREATE INDEX carabiner_job_queue_jobs_failed_at
-    ON carabiner_job_queue_jobs (failed_at, id) WHERE state = 'failed';

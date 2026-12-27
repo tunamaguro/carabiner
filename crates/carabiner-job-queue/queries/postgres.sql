@@ -38,28 +38,15 @@ DELETE FROM carabiner_job_queue_jobs
 WHERE state = 'failed'
     AND failed_at <= now() - sqlc.arg(age_ms)::bigint * interval '1 millisecond';
 
--- name: FailLostAndClaimNextJob :one
-WITH lost AS (
-    UPDATE carabiner_job_queue_jobs
-    SET state = 'failed', failed_at = clock_timestamp(), cause = sqlc.arg(lost_cause)::text
-    WHERE id IN (
-        SELECT id FROM carabiner_job_queue_jobs
-        WHERE state = 'running'
-            AND claimable_at <= now()
-            AND attempts >= max_attempts
-            AND queue_name = ANY(sqlc.arg(queue_names)::text [])
-        FOR UPDATE SKIP LOCKED
-    )
-),
-
-next AS (
-    SELECT id FROM carabiner_job_queue_jobs
-    WHERE state <> 'failed'
-        AND claimable_at <= now()
-        AND attempts < max_attempts
-        AND queue_name = ANY(sqlc.arg(queue_names)::text [])
-    ORDER BY claimable_at, id
-    LIMIT 1
+-- name: ClaimJobs :many
+WITH next AS (
+    SELECT candidate.id FROM carabiner_job_queue_jobs AS candidate
+    WHERE candidate.queue_name = sqlc.arg(queue_name)
+        AND candidate.state <> 'failed'
+        AND candidate.claimable_at <= now()
+        AND candidate.attempts < candidate.max_attempts
+    ORDER BY candidate.claimable_at, candidate.id
+    LIMIT sqlc.arg(max_jobs)::bigint
     FOR UPDATE SKIP LOCKED
 )
 
@@ -71,7 +58,19 @@ SET state = 'running',
         + (job.timeout_ms + sqlc.arg(reclaim_delay_ms)::bigint) * interval '1 millisecond'
 FROM next
 WHERE job.id = next.id
-RETURNING job.id, job.claim_count, job.queue_name, job.payload, job.attempts, job.max_attempts, job.timeout_ms;
+RETURNING job.id, job.claim_count, job.payload, job.attempts, job.max_attempts, job.timeout_ms;
+
+-- name: FailLostJobs :exec
+UPDATE carabiner_job_queue_jobs
+SET state = 'failed', failed_at = clock_timestamp(), cause = sqlc.arg(cause)::text
+WHERE id IN (
+    SELECT id FROM carabiner_job_queue_jobs
+    WHERE queue_name = ANY(sqlc.arg(queue_names)::text [])
+        AND state = 'running'
+        AND claimable_at <= now()
+        AND attempts >= max_attempts
+    FOR UPDATE SKIP LOCKED
+);
 
 -- name: ExtendRun :exec
 UPDATE carabiner_job_queue_jobs

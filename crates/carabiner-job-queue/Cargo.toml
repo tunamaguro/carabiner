@@ -9,10 +9,11 @@ publish.workspace = true
 carabiner-migrator = { workspace = true }
 carabiner-rusqlite = { workspace = true }
 deadpool-postgres = { workspace = true }
+futures-util = { workspace = true, features = ["std"] }
 rusqlite = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 tokio-postgres = { workspace = true }
-tokio-util = { workspace = true }
+tokio-util = { workspace = true, features = ["rt"] }
 tracing = { workspace = true }
 
 [dev-dependencies]

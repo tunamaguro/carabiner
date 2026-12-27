@@ -633,55 +633,40 @@ impl<'a> DeleteFailedJobsBuilder<'a, (i64,)> {
         DeleteFailedJobs { age_ms }
     }
 }
-pub struct FailLostAndClaimNextJobRow {
+pub struct ClaimJobsRow {
     pub id: i64,
     pub claim_count: i64,
-    pub queue_name: String,
     pub payload: Vec<u8>,
     pub attempts: i64,
     pub max_attempts: i64,
     pub timeout_ms: i64,
 }
-impl FailLostAndClaimNextJobRow {
+impl ClaimJobsRow {
     pub fn from_row(row: &tokio_postgres::Row) -> Result<Self, tokio_postgres::Error> {
         Ok(Self {
             id: row.try_get(0)?,
             claim_count: row.try_get(1)?,
-            queue_name: row.try_get(2)?,
-            payload: row.try_get(3)?,
-            attempts: row.try_get(4)?,
-            max_attempts: row.try_get(5)?,
-            timeout_ms: row.try_get(6)?,
+            payload: row.try_get(2)?,
+            attempts: row.try_get(3)?,
+            max_attempts: row.try_get(4)?,
+            timeout_ms: row.try_get(5)?,
         })
     }
 }
-pub struct FailLostAndClaimNextJob<'a, __QueueNames = String> {
+pub struct ClaimJobs<'a> {
     reclaim_delay_ms: i64,
-    lost_cause: &'a str,
-    queue_names: &'a [__QueueNames],
+    queue_name: &'a str,
+    max_jobs: i64,
 }
-impl<'a> FailLostAndClaimNextJob<'a> {
-    pub const QUERY: &'static str = r"WITH lost AS (
-    UPDATE carabiner_job_queue_jobs
-    SET state = 'failed', failed_at = clock_timestamp(), cause = $2::text
-    WHERE id IN (
-        SELECT id FROM carabiner_job_queue_jobs
-        WHERE state = 'running'
-            AND claimable_at <= now()
-            AND attempts >= max_attempts
-            AND queue_name = ANY($3::text [])
-        FOR UPDATE SKIP LOCKED
-    )
-),
-
-next AS (
-    SELECT id FROM carabiner_job_queue_jobs
-    WHERE state <> 'failed'
-        AND claimable_at <= now()
-        AND attempts < max_attempts
-        AND queue_name = ANY($3::text [])
-    ORDER BY claimable_at, id
-    LIMIT 1
+impl<'a> ClaimJobs<'a> {
+    pub const QUERY: &'static str = r"WITH next AS (
+    SELECT candidate.id FROM carabiner_job_queue_jobs AS candidate
+    WHERE candidate.queue_name = $2
+        AND candidate.state <> 'failed'
+        AND candidate.claimable_at <= now()
+        AND candidate.attempts < candidate.max_attempts
+    ORDER BY candidate.claimable_at, candidate.id
+    LIMIT $3::bigint
     FOR UPDATE SKIP LOCKED
 )
 
@@ -693,52 +678,41 @@ SET state = 'running',
         + (job.timeout_ms + $1::bigint) * interval '1 millisecond'
 FROM next
 WHERE job.id = next.id
-RETURNING job.id, job.claim_count, job.queue_name, job.payload, job.attempts, job.max_attempts, job.timeout_ms";
-}
-impl<
-    'a,
-    __QueueNames: SliceElem<String, str>,
-> FailLostAndClaimNextJob<'a, __QueueNames> {
+RETURNING job.id, job.claim_count, job.payload, job.attempts, job.max_attempts, job.timeout_ms";
     pub fn query_str(&self) -> &str {
-        FailLostAndClaimNextJob::QUERY
+        Self::QUERY
     }
 }
-impl<
-    'a,
-    __QueueNames: SliceElem<String, str>,
-> FailLostAndClaimNextJob<'a, __QueueNames> {
-    pub async fn query_one(
+impl<'a> ClaimJobs<'a> {
+    pub async fn query_stream(
         &self,
         client: &impl tokio_postgres::GenericClient,
-    ) -> Result<FailLostAndClaimNextJobRow, tokio_postgres::Error> {
+    ) -> Result<tokio_postgres::RowStream, tokio_postgres::Error> {
         let stmt = self.prepare(client).await?;
-        self.query_one_prepared(client, &stmt).await
+        self.query_stream_prepared(client, &stmt).await
     }
-    pub async fn query_one_prepared(
+    pub async fn query_stream_prepared(
         &self,
         client: &impl tokio_postgres::GenericClient,
         stmt: &tokio_postgres::Statement,
-    ) -> Result<FailLostAndClaimNextJobRow, tokio_postgres::Error> {
-        let row = client.query_one(stmt, &self.as_params()).await?;
-        FailLostAndClaimNextJobRow::from_row(&row)
+    ) -> Result<tokio_postgres::RowStream, tokio_postgres::Error> {
+        let st = client.query_raw(stmt, self.as_params()).await?;
+        Ok(st)
     }
-    pub async fn query_opt(
+    pub async fn query_many(
         &self,
         client: &impl tokio_postgres::GenericClient,
-    ) -> Result<Option<FailLostAndClaimNextJobRow>, tokio_postgres::Error> {
+    ) -> Result<Vec<ClaimJobsRow>, tokio_postgres::Error> {
         let stmt = self.prepare(client).await?;
-        self.query_opt_prepared(client, &stmt).await
+        self.query_many_prepared(client, &stmt).await
     }
-    pub async fn query_opt_prepared(
+    pub async fn query_many_prepared(
         &self,
         client: &impl tokio_postgres::GenericClient,
         stmt: &tokio_postgres::Statement,
-    ) -> Result<Option<FailLostAndClaimNextJobRow>, tokio_postgres::Error> {
-        let row = client.query_opt(stmt, &self.as_params()).await?;
-        match row {
-            Some(row) => Ok(Some(FailLostAndClaimNextJobRow::from_row(&row)?)),
-            None => Ok(None),
-        }
+    ) -> Result<Vec<ClaimJobsRow>, tokio_postgres::Error> {
+        let rows = client.query(stmt, &self.as_params()).await?;
+        rows.into_iter().map(|r| ClaimJobsRow::from_row(&r)).collect()
     }
     pub async fn prepare(
         &self,
@@ -747,34 +721,30 @@ impl<
         client.prepare(self.query_str()).await
     }
     pub fn as_params(&self) -> [&(dyn ToSql + Sync); 3] {
-        [&self.reclaim_delay_ms, &self.lost_cause, &self.queue_names]
+        [&self.reclaim_delay_ms, &self.queue_name, &self.max_jobs]
     }
 }
-impl<'a> FailLostAndClaimNextJob<'a> {
-    pub const fn builder() -> FailLostAndClaimNextJobBuilder<'a, ((), (), ())> {
-        FailLostAndClaimNextJobBuilder {
+impl<'a> ClaimJobs<'a> {
+    pub const fn builder() -> ClaimJobsBuilder<'a, ((), (), ())> {
+        ClaimJobsBuilder {
             fields: ((), (), ()),
             _phantom: std::marker::PhantomData,
         }
     }
 }
-pub struct FailLostAndClaimNextJobBuilder<'a, Fields = ((), (), ())> {
+pub struct ClaimJobsBuilder<'a, Fields = ((), (), ())> {
     fields: Fields,
     _phantom: std::marker::PhantomData<&'a ()>,
 }
-impl<
-    'a,
-    __LostCause,
-    __QueueNames,
-> FailLostAndClaimNextJobBuilder<'a, ((), __LostCause, __QueueNames)> {
+impl<'a, __QueueName, __MaxJobs> ClaimJobsBuilder<'a, ((), __QueueName, __MaxJobs)> {
     pub fn reclaim_delay_ms(
         self,
         reclaim_delay_ms: i64,
-    ) -> FailLostAndClaimNextJobBuilder<'a, (i64, __LostCause, __QueueNames)> {
-        let ((), lost_cause, queue_names) = self.fields;
+    ) -> ClaimJobsBuilder<'a, (i64, __QueueName, __MaxJobs)> {
+        let ((), queue_name, max_jobs) = self.fields;
         let _phantom = self._phantom;
-        FailLostAndClaimNextJobBuilder {
-            fields: (reclaim_delay_ms, lost_cause, queue_names),
+        ClaimJobsBuilder {
+            fields: (reclaim_delay_ms, queue_name, max_jobs),
             _phantom,
         }
     }
@@ -782,16 +752,16 @@ impl<
 impl<
     'a,
     __ReclaimDelayMs,
-    __QueueNames,
-> FailLostAndClaimNextJobBuilder<'a, (__ReclaimDelayMs, (), __QueueNames)> {
-    pub fn lost_cause(
+    __MaxJobs,
+> ClaimJobsBuilder<'a, (__ReclaimDelayMs, (), __MaxJobs)> {
+    pub fn queue_name(
         self,
-        lost_cause: &'a str,
-    ) -> FailLostAndClaimNextJobBuilder<'a, (__ReclaimDelayMs, &'a str, __QueueNames)> {
-        let (reclaim_delay_ms, (), queue_names) = self.fields;
+        queue_name: &'a str,
+    ) -> ClaimJobsBuilder<'a, (__ReclaimDelayMs, &'a str, __MaxJobs)> {
+        let (reclaim_delay_ms, (), max_jobs) = self.fields;
         let _phantom = self._phantom;
-        FailLostAndClaimNextJobBuilder {
-            fields: (reclaim_delay_ms, lost_cause, queue_names),
+        ClaimJobsBuilder {
+            fields: (reclaim_delay_ms, queue_name, max_jobs),
             _phantom,
         }
     }
@@ -799,19 +769,110 @@ impl<
 impl<
     'a,
     __ReclaimDelayMs,
-    __LostCause,
-> FailLostAndClaimNextJobBuilder<'a, (__ReclaimDelayMs, __LostCause, ())> {
+    __QueueName,
+> ClaimJobsBuilder<'a, (__ReclaimDelayMs, __QueueName, ())> {
+    pub fn max_jobs(
+        self,
+        max_jobs: i64,
+    ) -> ClaimJobsBuilder<'a, (__ReclaimDelayMs, __QueueName, i64)> {
+        let (reclaim_delay_ms, queue_name, ()) = self.fields;
+        let _phantom = self._phantom;
+        ClaimJobsBuilder {
+            fields: (reclaim_delay_ms, queue_name, max_jobs),
+            _phantom,
+        }
+    }
+}
+impl<'a> ClaimJobsBuilder<'a, (i64, &'a str, i64)> {
+    pub fn build(self) -> ClaimJobs<'a> {
+        let (reclaim_delay_ms, queue_name, max_jobs) = self.fields;
+        ClaimJobs {
+            reclaim_delay_ms,
+            queue_name,
+            max_jobs,
+        }
+    }
+}
+pub struct FailLostJobs<'a, __QueueNames = String> {
+    cause: &'a str,
+    queue_names: &'a [__QueueNames],
+}
+impl<'a> FailLostJobs<'a> {
+    pub const QUERY: &'static str = r"UPDATE carabiner_job_queue_jobs
+SET state = 'failed', failed_at = clock_timestamp(), cause = $1::text
+WHERE id IN (
+    SELECT id FROM carabiner_job_queue_jobs
+    WHERE queue_name = ANY($2::text [])
+        AND state = 'running'
+        AND claimable_at <= now()
+        AND attempts >= max_attempts
+    FOR UPDATE SKIP LOCKED
+)";
+}
+impl<'a, __QueueNames: SliceElem<String, str>> FailLostJobs<'a, __QueueNames> {
+    pub fn query_str(&self) -> &str {
+        FailLostJobs::QUERY
+    }
+}
+impl<'a, __QueueNames: SliceElem<String, str>> FailLostJobs<'a, __QueueNames> {
+    pub async fn execute(
+        &self,
+        client: &impl tokio_postgres::GenericClient,
+    ) -> Result<u64, tokio_postgres::Error> {
+        let stmt = self.prepare(client).await?;
+        self.execute_prepared(client, &stmt).await
+    }
+    pub async fn execute_prepared(
+        &self,
+        client: &impl tokio_postgres::GenericClient,
+        stmt: &tokio_postgres::Statement,
+    ) -> Result<u64, tokio_postgres::Error> {
+        client.execute(stmt, &self.as_params()).await
+    }
+    pub async fn prepare(
+        &self,
+        client: &impl tokio_postgres::GenericClient,
+    ) -> Result<tokio_postgres::Statement, tokio_postgres::Error> {
+        client.prepare(self.query_str()).await
+    }
+    pub fn as_params(&self) -> [&(dyn ToSql + Sync); 2] {
+        [&self.cause, &self.queue_names]
+    }
+}
+impl<'a> FailLostJobs<'a> {
+    pub const fn builder() -> FailLostJobsBuilder<'a, ((), ())> {
+        FailLostJobsBuilder {
+            fields: ((), ()),
+            _phantom: std::marker::PhantomData,
+        }
+    }
+}
+pub struct FailLostJobsBuilder<'a, Fields = ((), ())> {
+    fields: Fields,
+    _phantom: std::marker::PhantomData<&'a ()>,
+}
+impl<'a, __QueueNames> FailLostJobsBuilder<'a, ((), __QueueNames)> {
+    pub fn cause(
+        self,
+        cause: &'a str,
+    ) -> FailLostJobsBuilder<'a, (&'a str, __QueueNames)> {
+        let ((), queue_names) = self.fields;
+        let _phantom = self._phantom;
+        FailLostJobsBuilder {
+            fields: (cause, queue_names),
+            _phantom,
+        }
+    }
+}
+impl<'a, __Cause> FailLostJobsBuilder<'a, (__Cause, ())> {
     pub fn queue_names<__QueueNames: SliceElem<String, str>>(
         self,
         queue_names: &'a [__QueueNames],
-    ) -> FailLostAndClaimNextJobBuilder<
-        'a,
-        (__ReclaimDelayMs, __LostCause, &'a [__QueueNames]),
-    > {
-        let (reclaim_delay_ms, lost_cause, ()) = self.fields;
+    ) -> FailLostJobsBuilder<'a, (__Cause, &'a [__QueueNames])> {
+        let (cause, ()) = self.fields;
         let _phantom = self._phantom;
-        FailLostAndClaimNextJobBuilder {
-            fields: (reclaim_delay_ms, lost_cause, queue_names),
+        FailLostJobsBuilder {
+            fields: (cause, queue_names),
             _phantom,
         }
     }
@@ -819,14 +880,10 @@ impl<
 impl<
     'a,
     __QueueNames: SliceElem<String, str>,
-> FailLostAndClaimNextJobBuilder<'a, (i64, &'a str, &'a [__QueueNames])> {
-    pub fn build(self) -> FailLostAndClaimNextJob<'a, __QueueNames> {
-        let (reclaim_delay_ms, lost_cause, queue_names) = self.fields;
-        FailLostAndClaimNextJob {
-            reclaim_delay_ms,
-            lost_cause,
-            queue_names,
-        }
+> FailLostJobsBuilder<'a, (&'a str, &'a [__QueueNames])> {
+    pub fn build(self) -> FailLostJobs<'a, __QueueNames> {
+        let (cause, queue_names) = self.fields;
+        FailLostJobs { cause, queue_names }
     }
 }
 pub struct ExtendRun {

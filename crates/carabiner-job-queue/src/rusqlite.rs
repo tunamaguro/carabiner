@@ -135,58 +135,73 @@ impl crate::JobStore for RusqliteQueue {
 }
 
 impl crate::WorkerBackend for RusqliteQueue {
-    fn fail_lost_and_claim_next<'a>(
-        &'a self,
-        queue_names: &'a [&'static str],
-    ) -> BoxFuture<'a, Result<Option<ClaimedJob>, Error>> {
-        let queue_names = queue_names.to_vec();
+    fn claim(
+        &self,
+        queue_name: &'static str,
+        max_jobs: usize,
+    ) -> BoxFuture<'_, Result<Vec<ClaimedJob>, Error>> {
         Box::pin(async move {
             self.call(move |conn| {
                 let now = unix_millis_now();
+                // 該当する行がなくても UPDATE は書き込みロックを取るので、先に調べる
                 let has_claimable_job = queries::HasClaimableJob::builder()
+                    .queue_name(queue_name)
                     .now(now)
-                    .queue_names(&queue_names)
                     .build()
                     .query_one(conn)?
                     .has_claimable_job;
                 if !has_claimable_job {
-                    return Ok(None);
+                    return Ok(Vec::new());
                 }
-
-                // 上の検索を同じトランザクションに入れると、間にほかの接続がコミットしたときに
-                // `SQLITE_BUSY_SNAPSHOT` になる
-                let tx = conn.transaction()?;
-                queries::FailLostJobs::builder()
-                    .now(now)
-                    .cause(crate::LOST_RUN_CAUSE)
-                    .queue_names(&queue_names)
-                    .build()
-                    .execute(&tx)?;
-                let claimed = queries::ClaimNextJob::builder()
+                queries::ClaimJobs::builder()
                     .now(now)
                     .reclaim_delay_ms(saturating_ceil_millis(crate::RECLAIM_DELAY_AFTER_TIMEOUT))
-                    .queue_names(&queue_names)
+                    .queue_name(queue_name)
+                    .max_jobs(max_jobs.try_into().unwrap_or(i64::MAX))
                     .build()
-                    .query_opt(&tx)?;
-                tx.commit()?;
-                Ok(claimed)
+                    .query_many(conn)
             })
             .await?
+            .into_iter()
             .map(|row| {
                 Ok(ClaimedJob {
                     run: Run {
                         job_id: row.id,
                         claim_count: row.claim_count,
                     },
-                    queue_name: row.queue_name,
                     payload: row.payload,
                     attempt: row.attempts.try_into().map_err(Error::database)?,
                     max_attempts: row.max_attempts.try_into().map_err(Error::database)?,
                     timeout: std::time::Duration::from_millis(row.timeout_ms.unsigned_abs()),
                 })
             })
-            .transpose()
+            .collect()
         })
+    }
+
+    fn fail_lost<'a>(
+        &'a self,
+        queue_names: &'a [&'static str],
+    ) -> BoxFuture<'a, Result<(), Error>> {
+        let queue_names = queue_names.to_vec();
+        Box::pin(self.call(move |conn| {
+            let now = unix_millis_now();
+            let has_lost_job = queries::HasLostJob::builder()
+                .now(now)
+                .queue_names(&queue_names)
+                .build()
+                .query_one(conn)?
+                .has_lost_job;
+            if has_lost_job {
+                queries::FailLostJobs::builder()
+                    .now(now)
+                    .cause(crate::LOST_RUN_CAUSE)
+                    .queue_names(&queue_names)
+                    .build()
+                    .execute(conn)?;
+            }
+            Ok(())
+        }))
     }
 
     fn heartbeat(&self, run: Run) -> BoxFuture<'_, Result<Ownership, Error>> {
