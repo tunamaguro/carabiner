@@ -519,6 +519,8 @@ async fn post_id_belongs_to_one_uri(store: &impl TestStore) {
     assert_eq!(reserve("https://remote.example/a", 2).await, Some(2));
     assert_eq!(reserve("https://remote.example/a", 3).await, Some(2));
     assert_eq!(reserve("https://remote.example/b", 2).await, None);
+    let id = store.find_post_id("https://remote.example/a").await;
+    assert_eq!(id.unwrap(), Some(PostId::from_i64(2)));
     let uri = store.find_post_uri(PostId::from_i64(2)).await.unwrap();
     assert_eq!(uri.as_deref(), Some("https://remote.example/a"));
 }

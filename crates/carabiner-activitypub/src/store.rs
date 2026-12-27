@@ -37,6 +37,11 @@ pub trait FederationStore: Send + Sync {
         key_id: &'a str,
     ) -> BoxFuture<'a, Result<Option<AccountId>, Failure>>;
 
+    /// 他のサーバーの投稿の URI に対応する ID を返す。なければ `None` を返す。
+    ///
+    /// ID が返っても、投稿が保存されているとは限らない。
+    fn find_post_id<'a>(&'a self, uri: &'a str) -> BoxFuture<'a, Result<Option<PostId>, Failure>>;
+
     /// 他のサーバーの投稿の URI に対応する ID を返す。まだなければ `candidate` を対応する ID にする。
     ///
     /// ID が返っても、投稿が保存されているとは限らない。`candidate` をほかの投稿が使っていれば `None` を返す。

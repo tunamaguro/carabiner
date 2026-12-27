@@ -559,6 +559,17 @@ impl carabiner_activitypub::FederationStore for SqliteStore {
         })
     }
 
+    fn find_post_id<'a>(&'a self, uri: &'a str) -> BoxFuture<'a, Result<Option<PostId>, Failure>> {
+        let uri = uri.to_owned();
+        self.call(move |conn| {
+            let row = queries::FindPostIdByUri::builder()
+                .uri(&uri)
+                .build()
+                .query_opt(conn)?;
+            Ok(row.map(|row| PostId::from_i64(row.post_id)))
+        })
+    }
+
     fn reserve_post_id<'a>(
         &'a self,
         uri: &'a str,

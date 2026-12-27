@@ -576,6 +576,17 @@ impl carabiner_activitypub::FederationStore for PgStore {
         })
     }
 
+    fn find_post_id<'a>(&'a self, uri: &'a str) -> BoxFuture<'a, Result<Option<PostId>, Failure>> {
+        run(async move {
+            let row = queries::FindPostIdByUri::builder()
+                .uri(uri)
+                .build()
+                .query_opt(&self.pool.get().await?)
+                .await?;
+            Ok(row.map(|row| PostId::from_i64(row.post_id)))
+        })
+    }
+
     fn reserve_post_id<'a>(
         &'a self,
         uri: &'a str,
