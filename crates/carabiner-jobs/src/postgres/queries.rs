@@ -123,7 +123,7 @@ pub struct ClaimJobs<'a> {
     max_jobs: i64,
 }
 impl<'a> ClaimJobs<'a> {
-    pub const QUERY: &'static str = r"WITH next AS MATERIALIZED (
+    pub const QUERY: &'static str = r"WITH next AS (
     SELECT candidate.id FROM carabiner_jobs AS candidate
     WHERE candidate.kind = $2
         AND candidate.failed_at IS NULL

@@ -23,7 +23,6 @@ impl JobArgs for Echo {
     const KIND: &'static str = "echo";
 }
 
-/// 受け取った引数を送る
 struct EchoWorker(UnboundedSender<String>);
 
 impl Worker for EchoWorker {
@@ -367,7 +366,7 @@ async fn sqlite_insert_tx_follows_the_transaction() {
 async fn postgres_runners_never_share_a_job(db: &PostgresDatabase) {
     let client = postgres_client(db).await;
     let (sender, mut ran) = unbounded_channel();
-    let mut expected: Vec<String> = (0..500).map(|i| format!("{i:03}")).collect();
+    let expected: Vec<String> = (0..500).map(|i| format!("{i:03}")).collect();
     for name in &expected {
         client
             .insert(&Echo(name.clone()), InsertOpts::default())
@@ -388,7 +387,6 @@ async fn postgres_runners_never_share_a_job(db: &PostgresDatabase) {
         actual.push(recv(&mut ran).await);
     }
     actual.sort();
-    expected.sort();
     assert_eq!(actual, expected);
     assert_quiet(&mut ran).await;
 }

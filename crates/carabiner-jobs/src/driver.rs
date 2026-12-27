@@ -2,7 +2,6 @@ use std::time::Duration;
 
 use crate::Error;
 
-/// ジョブを保存する先
 #[derive(Clone)]
 pub struct Driver(Backend);
 
@@ -12,7 +11,6 @@ enum Backend {
     Sqlite(carabiner_rusqlite::AsyncConnection),
 }
 
-/// 登録するジョブ
 pub(crate) struct NewJob {
     pub(crate) kind: &'static str,
     pub(crate) payload: String,
@@ -29,8 +27,6 @@ impl NewJob {
     }
 }
 
-/// 取り出したジョブ
-///
 /// 取り出すたびに`attempts`が増えるので、`id`と`attempts`の組は一度の取り出しを表す。
 pub(crate) struct ClaimedJob {
     pub(crate) id: i64,
@@ -38,7 +34,6 @@ pub(crate) struct ClaimedJob {
     pub(crate) payload: String,
 }
 
-/// 取り出したジョブを実行した結果
 pub(crate) enum Outcome {
     Completed,
     Retry { delay: Duration, error: String },
@@ -81,30 +76,29 @@ impl Driver {
         limit: usize,
         lease: Duration,
     ) -> Result<Vec<ClaimedJob>, Error> {
-        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         let lease_ms = millis(lease);
         match &self.0 {
             Backend::Postgres(pool) => {
                 let client = pool.get().await.map_err(Error::database)?;
-                crate::postgres::claim(&client, kind, limit, lease_ms)
+                crate::postgres::claim(&client, kind, limit as i64, lease_ms)
                     .await
                     .map_err(Error::database)
             }
             Backend::Sqlite(conn) => conn
-                .call(move |conn| crate::sqlite::claim(conn, kind, limit, lease_ms))
+                .call(move |conn| crate::sqlite::claim(conn, kind, limit as i64, lease_ms))
                 .await
                 .map_err(Error::database)?
                 .map_err(Error::database),
         }
     }
 
-    /// 結果を記録する。ジョブがすでに取り出し直されていれば何もせず、`false`を返す
+    /// ジョブがすでに取り出し直されていれば何もしない
     pub(crate) async fn finish(
         &self,
         id: i64,
         attempts: i64,
         outcome: Outcome,
-    ) -> Result<bool, Error> {
+    ) -> Result<(), Error> {
         match &self.0 {
             Backend::Postgres(pool) => {
                 let client = pool.get().await.map_err(Error::database)?;

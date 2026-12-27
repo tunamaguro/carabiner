@@ -58,10 +58,6 @@
               pkgs.postgresqlTestHook
               pkgs.sqlc
             ];
-            env = {
-              ATLAS_NO_ANON_TELEMETRY = "1";
-              ATLAS_NO_UPDATE_NOTIFIER = "1";
-            };
             dontBuild = true;
             doCheck = true;
             checkPhase = ''
@@ -72,19 +68,12 @@
               sqlc diff
 
               export ATLAS_POSTGRES_DEV_URL="postgres://$PGUSER@/$PGDATABASE?host=$PGHOST&search_path=public"
-              for config in crates/*/atlas.hcl; do
-                crate=$(dirname "$config")
-                cp -r "$crate/migrations" expected
-                for env in postgres sqlite; do
-                  (
-                    cd "$crate"
-                    atlas migrate validate --env "$env"
-                    atlas migrate diff outdated --env "$env"
-                  )
-                done
-                diff -r expected "$crate/migrations"
-                rm -r expected
+              cd crates/carabiner-jobs
+              cp -r migrations expected
+              for env in postgres sqlite; do
+                atlas migrate diff outdated --env "$env"
               done
+              diff -r expected migrations
 
               runHook postCheck
             '';

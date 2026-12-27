@@ -74,8 +74,8 @@ pub(crate) async fn finish(
     id: i64,
     attempts: i64,
     outcome: &Outcome,
-) -> Result<bool, deadpool_postgres::tokio_postgres::Error> {
-    let updated = match outcome {
+) -> Result<(), deadpool_postgres::tokio_postgres::Error> {
+    match outcome {
         Outcome::Completed => {
             queries::CompleteJob::builder()
                 .id(id)
@@ -104,5 +104,5 @@ pub(crate) async fn finish(
                 .await?
         }
     };
-    Ok(updated > 0)
+    Ok(())
 }

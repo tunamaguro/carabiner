@@ -7,7 +7,7 @@ VALUES (
 );
 
 -- name: ClaimJobs :many
-WITH next AS MATERIALIZED (
+WITH next AS (
     SELECT candidate.id FROM carabiner_jobs AS candidate
     WHERE candidate.kind = sqlc.arg(kind)
         AND candidate.failed_at IS NULL

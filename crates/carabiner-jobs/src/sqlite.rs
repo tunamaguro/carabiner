@@ -66,8 +66,8 @@ pub(crate) fn finish(
     id: i64,
     attempts: i64,
     outcome: &Outcome,
-) -> rusqlite::Result<bool> {
-    let updated = match outcome {
+) -> rusqlite::Result<()> {
+    match outcome {
         Outcome::Completed => queries::CompleteJob::builder()
             .id(id)
             .attempts(attempts)
@@ -87,5 +87,5 @@ pub(crate) fn finish(
             .build()
             .execute(conn)?,
     };
-    Ok(updated > 0)
+    Ok(())
 }
