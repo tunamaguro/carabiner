@@ -37,8 +37,8 @@ impl AsyncConnection {
                 for message in queue {
                     match message {
                         Message::Run(task) => {
-                            // `call`が受け止めないpanic（戻り値のdropなど）でスレッドが終わると、
-                            // 以後の呼び出しがすべて失敗する
+                            // 戻り値のdropなどがpanicしてスレッドが終わると、
+                            // 以後の`call`がすべて失敗する
                             let _ = catch_unwind(AssertUnwindSafe(|| task(&mut conn)));
                         }
                         Message::Close(reply) => {
@@ -58,8 +58,9 @@ impl AsyncConnection {
     /// 接続を保持するスレッドで`f`を実行し、その戻り値を`Ok`で返す
     ///
     /// Futureを途中でdropすると、まだ始まっていない`f`は実行しない。
-    /// 始まっていれば最後まで実行し、戻り値を捨てる。ただし、プロセスが終わると途中で止まる。
-    /// 終わる前に待つには[`close`](Self::close)を使う。
+    /// すでに始まった`f`は最後まで実行し、戻り値を捨てる。
+    ///
+    /// プロセスが終わると、実行中の`f`は打ち切られる。終了前に[`close`](Self::close)を呼ぶ。
     ///
     /// # Errors
     ///
@@ -90,7 +91,7 @@ impl AsyncConnection {
         result.await.unwrap_or(Err(Error(Kind::Closed)))
     }
 
-    /// 先に受け付けた処理が終わるのを待ち、接続を閉じる
+    /// 先に受け付けたクロージャが終わるのを待ってから、接続を閉じる
     ///
     /// ほかの`clone`が残っていても閉じる。すでに閉じていれば、何もせず`Ok`を返す。
     ///
