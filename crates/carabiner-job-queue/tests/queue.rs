@@ -168,7 +168,7 @@ test_both_stores! {
     max_concurrency_is_shared_between_calls,
     retry_waits_for_given_time,
     default_retry_interval_grows,
-    exhausted_job_is_kept_with_cause_chain,
+    exhausted_job_is_kept_with_cause,
     abort_is_not_retried,
     undecodable_job_is_not_retried,
     panic_is_a_failure,
@@ -425,13 +425,13 @@ async fn default_retry_interval_grows(store: Arc<dyn JobStore>) {
     assert!(intervals[1] > intervals[0], "{intervals:?}");
 }
 
-async fn exhausted_job_is_kept_with_cause_chain(store: Arc<dyn JobStore>) {
+async fn exhausted_job_is_kept_with_cause(store: Arc<dyn JobStore>) {
     let worker = worker(&store, 1, |_, _| {
         Box::pin(async {
             Err(JobFailure::Retry {
                 after: Some(Duration::ZERO),
                 // PostgreSQL の TEXT は NUL を受け付けない
-                cause: Box::new(Error::new("the root\0 cause")),
+                cause: "the root\0 cause".into(),
             })
         })
     });
@@ -483,7 +483,9 @@ async fn undecodable_job_is_not_retried(store: Arc<dyn JobStore>) {
         .unwrap();
     drain(&worker).await;
 
-    assert_eq!(store.failed_jobs(10).await.unwrap().len(), 1);
+    let failed = store.failed_jobs(10).await.unwrap();
+    assert_eq!(failed.len(), 1);
+    assert!(failed[0].cause.contains("utf-8"), "{}", failed[0].cause);
 }
 
 async fn panic_is_a_failure(store: Arc<dyn JobStore>) {

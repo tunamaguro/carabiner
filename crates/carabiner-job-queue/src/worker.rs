@@ -5,7 +5,9 @@ use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use crate::{BoxFuture, ClaimedJob, Error, Job, JobFailure, JobStore, Outcome, Ownership, Run};
+use crate::{
+    BoxFuture, ClaimedJob, Error, Job, JobFailure, JobStore, Kind, Outcome, Ownership, Run,
+};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
 
@@ -64,8 +66,12 @@ impl<C: Clone + Send + Sync + 'static> Worker<C> {
         let handler: Handler = Arc::new(move |payload, attempt| {
             let context = context.clone();
             Box::pin(async move {
-                let job = J::deserialize(&payload)
-                    .map_err(|e| JobFailure::Abort { cause: Box::new(e) })?;
+                let job = J::deserialize(&payload).map_err(|e| JobFailure::Abort {
+                    cause: Box::new(Error(Kind::Deserialize {
+                        queue_name: J::QUEUE_NAME,
+                        cause: Box::new(e),
+                    })),
+                })?;
                 job.call(context, attempt).await
             })
         });
@@ -368,14 +374,14 @@ impl crate::Attempt for StoredAttempt {
         Box::pin(async move {
             let deadline = Instant::now() + self.timeout;
             if self.cancelled.is_cancelled() {
-                return Err(Error::new("this run has already timed out or been stopped"));
+                return Err(Error(Kind::RunEnded));
             }
             match self.store.heartbeat(self.run).await? {
                 Ownership::Held => {
                     self.extended_deadline.send_replace(deadline);
                     Ok(())
                 }
-                Ownership::Lost => Err(Error::new("another run has taken over the job")),
+                Ownership::Lost => Err(Error(Kind::RunTakenOver)),
             }
         })
     }

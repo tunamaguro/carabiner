@@ -97,7 +97,12 @@ impl NewJob {
     /// `job` を [`Job::serialize`] で変換し、ほかは既定値のジョブを作る
     pub fn new<J: Job>(job: &J) -> Result<Self, Error> {
         let mut payload = Vec::new();
-        job.serialize(&mut payload)?;
+        job.serialize(&mut payload).map_err(|e| {
+            Error(Kind::Serialize {
+                queue_name: J::QUEUE_NAME,
+                cause: Box::new(e),
+            })
+        })?;
         Ok(Self {
             queue_name: J::QUEUE_NAME,
             payload,
@@ -110,13 +115,10 @@ impl NewJob {
 
     fn check_supported(&self) -> Result<(), Error> {
         if self.max_attempts == 0 {
-            return Err(Error::new("max_attempts must be at least 1"));
+            return Err(Error(Kind::NoAttempts));
         }
         if self.delay > MAX_DURATION || self.timeout > MAX_DURATION {
-            return Err(Error::new(format!(
-                "delay and timeout must be at most {} days",
-                MAX_DURATION.as_secs() / 86_400
-            )));
+            return Err(Error(Kind::DurationTooLong));
         }
         Ok(())
     }
@@ -172,24 +174,72 @@ pub struct FailedJob {
 
 /// キューの操作が失敗したときのエラー
 #[derive(Debug)]
-pub struct Error(BoxError);
+pub struct Error(Kind);
+
+#[derive(Debug)]
+enum Kind {
+    Database(BoxError),
+    Migration(BoxError),
+    Serialize {
+        queue_name: &'static str,
+        cause: BoxError,
+    },
+    Deserialize {
+        queue_name: &'static str,
+        cause: BoxError,
+    },
+    NoAttempts,
+    DurationTooLong,
+    RunEnded,
+    RunTakenOver,
+    Custom(BoxError),
+}
 
 impl Error {
-    /// この crate の外で [`Job`]、[`Attempt`]、[`Enqueue`] を実装するときに使う
+    /// この crate の外で [`Job`]、[`Attempt`]、[`Enqueue`] を実装するときに使う。`cause` と同じ文を表示する。
     pub fn new(cause: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> Self {
-        Self(cause.into())
+        Self(Kind::Custom(cause.into()))
+    }
+
+    fn database(cause: impl Into<BoxError>) -> Self {
+        Self(Kind::Database(cause.into()))
     }
 }
 
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "job queue operation failed")
+        match &self.0 {
+            Kind::Database(_) => write!(f, "database operation failed"),
+            Kind::Migration(_) => write!(f, "cannot migrate the job queue tables"),
+            Kind::Serialize { queue_name, .. } => {
+                write!(f, "cannot serialize a job for the queue `{queue_name}`")
+            }
+            Kind::Deserialize { queue_name, .. } => {
+                write!(f, "cannot deserialize a job from the queue `{queue_name}`")
+            }
+            Kind::NoAttempts => write!(f, "max_attempts must be at least 1"),
+            Kind::DurationTooLong => write!(
+                f,
+                "delay and timeout must be at most {} days",
+                MAX_DURATION.as_secs() / 86_400
+            ),
+            Kind::RunEnded => write!(f, "this run has already timed out or been stopped"),
+            Kind::RunTakenOver => write!(f, "another run has taken over the job"),
+            Kind::Custom(cause) => cause.fmt(f),
+        }
     }
 }
 
 impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        Some(&*self.0)
+        match &self.0 {
+            Kind::Database(cause)
+            | Kind::Migration(cause)
+            | Kind::Serialize { cause, .. }
+            | Kind::Deserialize { cause, .. } => Some(&**cause),
+            Kind::Custom(cause) => cause.source(),
+            Kind::NoAttempts | Kind::DurationTooLong | Kind::RunEnded | Kind::RunTakenOver => None,
+        }
     }
 }
 

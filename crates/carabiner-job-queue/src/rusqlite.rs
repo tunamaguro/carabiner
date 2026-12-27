@@ -2,7 +2,7 @@ use carabiner_migrator::Migrator;
 use rusqlite::OptionalExtension;
 
 use crate::{
-    BoxFuture, ClaimedJob, Error, NewJob, Outcome, Ownership, Run, saturating_ceil_millis,
+    BoxFuture, ClaimedJob, Error, Kind, NewJob, Outcome, Ownership, Run, saturating_ceil_millis,
 };
 
 const MIGRATIONS: &[carabiner_migrator::Migration] =
@@ -21,33 +21,32 @@ impl RusqliteQueue {
 
     /// ジョブを保存するテーブルを作り、最新の形にする。適用済みなら何もしない。
     pub async fn migrate(&self) -> Result<(), Error> {
-        self.call(|conn| {
-            carabiner_migrator::RusqliteMigrator::new(conn)
-                .table_name(crate::MIGRATION_TABLE)
-                .run_migrate(MIGRATIONS)
-        })
-        .await
+        self.conn
+            .call(|conn| {
+                carabiner_migrator::RusqliteMigrator::new(conn)
+                    .table_name(crate::MIGRATION_TABLE)
+                    .run_migrate(MIGRATIONS)
+            })
+            .await
+            .map_err(Error::database)?
+            .map_err(|e| Error(Kind::Migration(Box::new(e))))
     }
 
     /// アプリのトランザクションの中でジョブを登録する。`tx` をコミットしたときだけ登録される。
     pub fn enqueue_tx(tx: &rusqlite::Transaction<'_>, job: NewJob) -> Result<(), Error> {
         job.check_supported()?;
-        insert(tx, &job).map_err(Error::new)
+        insert(tx, &job).map_err(Error::database)
     }
 
-    async fn call<T, E>(
+    async fn call<T: Send + 'static>(
         &self,
-        f: impl FnOnce(&mut rusqlite::Connection) -> Result<T, E> + Send + 'static,
-    ) -> Result<T, Error>
-    where
-        T: Send + 'static,
-        E: std::error::Error + Send + Sync + 'static,
-    {
+        f: impl FnOnce(&mut rusqlite::Connection) -> rusqlite::Result<T> + Send + 'static,
+    ) -> Result<T, Error> {
         self.conn
             .call(f)
             .await
-            .map_err(Error::new)?
-            .map_err(Error::new)
+            .map_err(Error::database)?
+            .map_err(Error::database)
     }
 }
 
@@ -209,7 +208,7 @@ impl crate::WorkerBackend for RusqliteQueue {
                 })
                 .optional()?;
             tx.commit()?;
-            Ok::<_, rusqlite::Error>(claimed)
+            Ok(claimed)
         }))
     }
 

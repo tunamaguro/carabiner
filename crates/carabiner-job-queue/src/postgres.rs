@@ -1,7 +1,7 @@
 use carabiner_migrator::AsyncMigrator;
 
 use crate::{
-    BoxFuture, ClaimedJob, Error, NewJob, Outcome, Ownership, Run, saturating_ceil_millis,
+    BoxFuture, ClaimedJob, Error, Kind, NewJob, Outcome, Ownership, Run, saturating_ceil_millis,
 };
 
 const MIGRATIONS: &[carabiner_migrator::Migration] =
@@ -26,7 +26,7 @@ impl PgQueue {
             .table_name(crate::MIGRATION_TABLE)
             .run_migrate(MIGRATIONS)
             .await
-            .map_err(Error::new)
+            .map_err(|e| Error(Kind::Migration(Box::new(e))))
     }
 
     /// アプリのトランザクションの中でジョブを登録する。`tx` をコミットしたときだけ登録される。
@@ -41,7 +41,7 @@ impl PgQueue {
     }
 
     async fn client(&self) -> Result<deadpool_postgres::Object, Error> {
-        self.pool.get().await.map_err(Error::new)
+        self.pool.get().await.map_err(Error::database)
     }
 }
 
@@ -58,7 +58,7 @@ async fn insert(client: &impl tokio_postgres::GenericClient, job: NewJob) -> Res
                     &[&job.unique_key],
                 )
                 .await
-                .map_err(Error::new)?;
+                .map_err(Error::database)?;
             if locked_until_commit.is_some() {
                 return Ok(());
             }
@@ -82,7 +82,7 @@ async fn insert(client: &impl tokio_postgres::GenericClient, job: NewJob) -> Res
                 ],
             )
             .await
-            .map_err(Error::new)?;
+            .map_err(Error::database)?;
         if inserted > 0 {
             return Ok(());
         }
@@ -109,16 +109,16 @@ impl crate::JobStore for PgQueue {
                     &[&i64::from(limit)],
                 )
                 .await
-                .map_err(Error::new)?
+                .map_err(Error::database)?
                 .iter()
                 .map(|row| {
                     Ok(crate::FailedJob {
-                        id: row.try_get("id").map_err(Error::new)?,
-                        queue_name: row.try_get("queue_name").map_err(Error::new)?,
-                        payload: row.try_get("payload").map_err(Error::new)?,
+                        id: row.try_get("id").map_err(Error::database)?,
+                        queue_name: row.try_get("queue_name").map_err(Error::database)?,
+                        payload: row.try_get("payload").map_err(Error::database)?,
                         attempts: get_u32(row, "attempts")?,
-                        cause: row.try_get("cause").map_err(Error::new)?,
-                        failed_at: row.try_get("failed_at").map_err(Error::new)?,
+                        cause: row.try_get("cause").map_err(Error::database)?,
+                        failed_at: row.try_get("failed_at").map_err(Error::database)?,
                     })
                 })
                 .collect()
@@ -138,7 +138,7 @@ impl crate::JobStore for PgQueue {
                 )
                 .await
                 .map(|updated| updated > 0)
-                .map_err(Error::new)
+                .map_err(Error::database)
         })
     }
 
@@ -153,7 +153,7 @@ impl crate::JobStore for PgQueue {
                     &[&saturating_ceil_millis(age)],
                 )
                 .await
-                .map_err(Error::new)?;
+                .map_err(Error::database)?;
             Ok(())
         })
     }
@@ -194,7 +194,7 @@ impl crate::WorkerBackend for PgQueue {
                      RETURNING job.id, claim_count, queue_name, payload, attempts, max_attempts, timeout_ms",
                 )
                 .await
-                .map_err(Error::new)?;
+                .map_err(Error::database)?;
             client
                 .query_opt(
                     &statement,
@@ -205,20 +205,20 @@ impl crate::WorkerBackend for PgQueue {
                     ],
                 )
                 .await
-                .map_err(Error::new)?
+                .map_err(Error::database)?
                 .map(|row| {
                     Ok(ClaimedJob {
                         run: Run {
-                            job_id: row.try_get("id").map_err(Error::new)?,
-                            claim_count: row.try_get("claim_count").map_err(Error::new)?,
+                            job_id: row.try_get("id").map_err(Error::database)?,
+                            claim_count: row.try_get("claim_count").map_err(Error::database)?,
                         },
-                        queue_name: row.try_get("queue_name").map_err(Error::new)?,
-                        payload: row.try_get("payload").map_err(Error::new)?,
+                        queue_name: row.try_get("queue_name").map_err(Error::database)?,
+                        payload: row.try_get("payload").map_err(Error::database)?,
                         attempt: get_u32(&row, "attempts")?,
                         max_attempts: get_u32(&row, "max_attempts")?,
                         timeout: std::time::Duration::from_millis(
                             row.try_get::<_, i64>("timeout_ms")
-                                .map_err(Error::new)?
+                                .map_err(Error::database)?
                                 .unsigned_abs(),
                         ),
                     })
@@ -244,7 +244,7 @@ impl crate::WorkerBackend for PgQueue {
                 )
                 .await
                 .map(|updated| Ownership::held_if(updated > 0))
-                .map_err(Error::new)
+                .map_err(Error::database)
         })
     }
 
@@ -294,7 +294,7 @@ impl crate::WorkerBackend for PgQueue {
                 }
             }
             .map(|updated| Ownership::held_if(updated > 0))
-            .map_err(Error::new)
+            .map_err(Error::database)
         })
     }
 
@@ -312,13 +312,13 @@ impl crate::WorkerBackend for PgQueue {
                 )
                 .await
                 .and_then(|row| row.try_get(0))
-                .map_err(Error::new)
+                .map_err(Error::database)
         })
     }
 }
 
 fn get_u32(row: &tokio_postgres::Row, column: &str) -> Result<u32, Error> {
     row.try_get::<_, i64>(column)
-        .map_err(Error::new)
-        .and_then(|value| u32::try_from(value).map_err(Error::new))
+        .map_err(Error::database)
+        .and_then(|value| u32::try_from(value).map_err(Error::database))
 }
