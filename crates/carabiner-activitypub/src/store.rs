@@ -1,0 +1,92 @@
+use carabiner_domain::{AccountId, Failure, PostId};
+
+use crate::BoxFuture;
+
+/// 連合のプロトコルに固有の情報の保存先
+///
+/// 一つの呼び出しの中の変更は、すべて保存するか何も保存しないかのどちらかにする。
+pub trait FederationStore: Send + Sync {
+    fn find_signing_key(&self, signer: Signer) -> BoxFuture<'_, Result<Option<Vec<u8>>, Failure>>;
+
+    /// 鍵がまだなければ `key` を保存する。保存されている鍵を返す。
+    fn save_signing_key(
+        &self,
+        signer: Signer,
+        key: Vec<u8>,
+    ) -> BoxFuture<'_, Result<Vec<u8>, Failure>>;
+
+    /// 他のサーバーのアカウントと、そのアクターの情報を一緒に保存し、アカウントの ID を返す
+    ///
+    /// 同じ URI のアクターを知っていれば、ID を変えずに内容を置き換え、その ID を返す。`account.id` は使わない。
+    fn save_actor<'a>(
+        &'a self,
+        account: &'a carabiner_domain::Account,
+        actor: &'a RemoteActor,
+    ) -> BoxFuture<'a, Result<AccountId, Failure>>;
+
+    fn find_actor(&self, id: AccountId) -> BoxFuture<'_, Result<Option<RemoteActor>, Failure>>;
+
+    fn find_account_id<'a>(
+        &'a self,
+        actor_uri: &'a str,
+    ) -> BoxFuture<'a, Result<Option<AccountId>, Failure>>;
+
+    /// 鍵の ID から、その鍵を公開しているアカウントを探す
+    fn find_account_id_by_key<'a>(
+        &'a self,
+        key_id: &'a str,
+    ) -> BoxFuture<'a, Result<Option<AccountId>, Failure>>;
+
+    /// 他のサーバーの投稿の URI に対応する ID を返す。まだなければ `candidate` を対応する ID にする。
+    ///
+    /// ID が返っても、投稿が保存されているとは限らない。`candidate` をほかの投稿が使っていれば `None` を返す。
+    fn reserve_post_id<'a>(
+        &'a self,
+        uri: &'a str,
+        candidate: PostId,
+    ) -> BoxFuture<'a, Result<Option<PostId>, Failure>>;
+
+    /// 他のサーバーの投稿の URI
+    fn find_post_uri(&self, id: PostId) -> BoxFuture<'_, Result<Option<String>, Failure>>;
+
+    /// `account` のフォロワーがいる他のサーバーの inbox を、重複なく返す
+    ///
+    /// 共有の inbox があるサーバーには、共有の inbox だけを返す。承認待ちは含まない。
+    fn follower_inboxes(&self, account: AccountId) -> BoxFuture<'_, Result<Vec<String>, Failure>>;
+
+    /// 他のサーバーから届いたフォローの申請の URI を覚える。申請し直されたら新しい URI に置き換える。
+    fn save_follow_uri<'a>(
+        &'a self,
+        follower: AccountId,
+        followee: AccountId,
+        uri: &'a str,
+    ) -> BoxFuture<'a, Result<(), Failure>>;
+
+    fn find_follow_uri(
+        &self,
+        follower: AccountId,
+        followee: AccountId,
+    ) -> BoxFuture<'_, Result<Option<String>, Failure>>;
+}
+
+/// 署名に使う鍵の持ち主
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Signer {
+    /// このサーバー自身。特定の利用者の操作によらない取得に使う。
+    Instance,
+    Account(AccountId),
+}
+
+/// 他のサーバーのアクターのうち、連合のプロトコルに使う情報
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteActor {
+    pub uri: String,
+    pub inbox: String,
+    pub shared_inbox: Option<String>,
+    /// フォロワーの一覧の URI。フォロワー限定の投稿の宛先になる。
+    pub followers: Option<String>,
+    pub key_id: String,
+    /// SubjectPublicKeyInfo の DER
+    pub public_key: Vec<u8>,
+    pub fetched_at: std::time::SystemTime,
+}

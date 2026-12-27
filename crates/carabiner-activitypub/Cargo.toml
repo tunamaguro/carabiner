@@ -1,0 +1,9 @@
+[package]
+name = "carabiner-activitypub"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+carabiner-domain = { workspace = true }
