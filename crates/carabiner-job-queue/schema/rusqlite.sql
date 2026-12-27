@@ -1,6 +1,3 @@
--- `AUTOINCREMENT` は、消したジョブの id を使い回さないために付ける。
--- 使い回すと、古い実行が別のジョブの結果を書く。
--- このコメントを `id` の直前に移すと、Atlas が生成するマイグレーションから `AUTOINCREMENT` が消える。
 CREATE TABLE carabiner_job_queue_jobs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     queue_name TEXT NOT NULL,

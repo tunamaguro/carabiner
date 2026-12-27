@@ -5,13 +5,12 @@ use crate::{
 };
 
 #[rustfmt::skip]
-#[allow(dead_code, clippy::all)]
+#[allow(dead_code, clippy::complexity, clippy::style)]
 mod queries;
 
 const MIGRATIONS: &[carabiner_migrator::Migration] =
     carabiner_migrator::embed_migrations!("migrations/rusqlite");
 
-/// SQLite に保存するキュー
 #[derive(Debug, Clone)]
 pub struct RusqliteQueue {
     conn: carabiner_rusqlite::AsyncConnection,

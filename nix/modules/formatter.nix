@@ -2,7 +2,6 @@
   perSystem =
     { config, ... }:
     {
-      # sqlc が生成したコードは、生成したままの形で置く
       treefmt.settings.global.excludes = [ "crates/*/src/*/queries.rs" ];
       treefmt.programs = {
         rustfmt = {

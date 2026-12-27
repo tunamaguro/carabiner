@@ -48,7 +48,8 @@ pub trait Attempt: Send + Sync {
     ///
     /// # Errors
     ///
-    /// - ほかのプロセスが、このジョブをすでに実行し直しているとき。
+    /// - この実行が、タイムアウトか中断ですでに終わっているとき。
+    /// - ほかの [`Worker`] が、このジョブをすでに実行し直しているとき。
     /// - 保存先に記録できないとき。
     fn heartbeat(&self) -> crate::BoxFuture<'_, Result<(), crate::Error>>;
 }
@@ -78,7 +79,6 @@ impl<E: Into<BoxError>> From<E> for JobFailure {
     }
 }
 
-/// 登録するジョブ
 #[derive(Debug, Clone)]
 pub struct NewJob {
     pub queue_name: &'static str,
@@ -124,7 +124,6 @@ impl NewJob {
     }
 }
 
-/// ジョブを登録する
 pub trait Enqueue: Send + Sync {
     /// 同じ [`NewJob::unique_key`] のジョブが実行を待っていれば、何もせずに `Ok` を返す
     fn enqueue(&self, job: crate::NewJob) -> crate::BoxFuture<'_, Result<(), crate::Error>>;
@@ -164,7 +163,6 @@ pub struct FailedJob {
     pub id: i64,
     pub queue_name: String,
     pub payload: Vec<u8>,
-    /// 実行した回数
     pub attempts: u32,
     /// 最後の実行が失敗した原因。エラーの文に、`source()` でたどれる原因をつなげる。
     /// タイムアウトやプロセスの停止で終わったときは、それを原因として書く。
@@ -172,7 +170,6 @@ pub struct FailedJob {
     pub failed_at: std::time::SystemTime,
 }
 
-/// キューの操作が失敗したときのエラー
 #[derive(Debug)]
 pub struct Error(Kind);
 

@@ -5,13 +5,12 @@ use crate::{
 };
 
 #[rustfmt::skip]
-#[allow(dead_code, clippy::all)]
+#[allow(dead_code, clippy::complexity, clippy::style)]
 mod queries;
 
 const MIGRATIONS: &[carabiner_migrator::Migration] =
     carabiner_migrator::embed_migrations!("migrations/postgres");
 
-/// PostgreSQL に保存するキュー
 #[derive(Debug, Clone)]
 pub struct PgQueue {
     pool: deadpool_postgres::Pool,
@@ -24,9 +23,8 @@ impl PgQueue {
 
     /// ジョブを保存するテーブルを作り、最新の形にする。適用済みなら何もしない。
     pub async fn migrate(&self) -> Result<(), Error> {
-        // 途中で drop されるとロックを持ったままになるので、接続をプールに返さずに閉じる
-        let mut client = deadpool_postgres::Object::take(self.client().await?);
-        carabiner_migrator::PgMigrator::new(&mut client)
+        let mut closed_on_drop = deadpool_postgres::Object::take(self.client().await?);
+        carabiner_migrator::PgMigrator::new(&mut closed_on_drop)
             .table_name(crate::MIGRATION_TABLE)
             .run_migrate(MIGRATIONS)
             .await
