@@ -118,3 +118,38 @@ async fn panic_while_dropping_a_value_leaves_the_connection_usable() {
     insert(&db, 1).await;
     assert_eq!(ids(&db).await, [1]);
 }
+
+#[tokio::test]
+async fn close_waits_for_accepted_calls() {
+    let db = open();
+    let (call, resume) = start_paused_insert(&db).await;
+
+    let mut close = std::pin::pin!(db.close());
+    tokio::select! {
+        biased;
+        _ = &mut close => panic!("close must wait for the paused call"),
+        () = std::future::ready(()) => {}
+    }
+    resume.send(()).unwrap();
+
+    close.await.unwrap();
+    call.await.expect("the accepted call must finish");
+}
+
+#[tokio::test]
+async fn call_fails_after_close() {
+    let db = open();
+
+    db.clone().close().await.unwrap();
+
+    assert!(db.call(|_| ()).await.is_err());
+}
+
+#[tokio::test]
+async fn closing_a_closed_connection_succeeds() {
+    let db = open();
+
+    db.clone().close().await.unwrap();
+
+    db.close().await.unwrap();
+}

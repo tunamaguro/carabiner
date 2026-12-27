@@ -8,12 +8,17 @@ use tokio::sync::oneshot;
 
 type Task = Box<dyn FnOnce(&mut rusqlite::Connection) + Send>;
 
+enum Message {
+    Run(Task),
+    Close(oneshot::Sender<rusqlite::Result<()>>),
+}
+
 /// 専用のスレッドが保持する[`rusqlite::Connection`]への非同期のハンドル
 ///
 /// `clone`しても接続は増えず、同じスレッドに処理を送る。
 #[derive(Debug, Clone)]
 pub struct AsyncConnection {
-    tasks: mpsc::Sender<Task>,
+    messages: mpsc::Sender<Message>,
     /// dropで`join`するとtokioのスレッドを止めるため、保持するだけにする
     _thread: Arc<JoinHandle<()>>,
 }
@@ -25,19 +30,27 @@ impl AsyncConnection {
     ///
     /// スレッドを起動できないときにpanicする。
     pub fn new(mut conn: rusqlite::Connection) -> Self {
-        let (tasks, queue) = mpsc::channel::<Task>();
+        let (messages, queue) = mpsc::channel();
         let thread = std::thread::Builder::new()
             .name("rusqlite".to_owned())
             .spawn(move || {
-                for task in queue {
-                    // `call`が受け止めないpanic（戻り値のdropなど）でスレッドが終わると、
-                    // 以後の呼び出しがすべて失敗する
-                    let _ = catch_unwind(AssertUnwindSafe(|| task(&mut conn)));
+                for message in queue {
+                    match message {
+                        Message::Run(task) => {
+                            // `call`が受け止めないpanic（戻り値のdropなど）でスレッドが終わると、
+                            // 以後の呼び出しがすべて失敗する
+                            let _ = catch_unwind(AssertUnwindSafe(|| task(&mut conn)));
+                        }
+                        Message::Close(reply) => {
+                            let _ = reply.send(conn.close().map_err(|(_, e)| e));
+                            return;
+                        }
+                    }
                 }
             })
             .expect("cannot spawn the SQLite thread");
         Self {
-            tasks,
+            messages,
             _thread: Arc::new(thread),
         }
     }
@@ -46,10 +59,12 @@ impl AsyncConnection {
     ///
     /// Futureを途中でdropすると、まだ始まっていない`f`は実行しない。
     /// 始まっていれば最後まで実行し、戻り値を捨てる。ただし、プロセスが終わると途中で止まる。
+    /// 終わる前に待つには[`close`](Self::close)を使う。
     ///
     /// # Errors
     ///
-    /// `f`がpanicするなどして戻り値を得られないと、エラーを返す。接続はその後も使える。
+    /// - `f`がpanicしたとき。接続はその後も使える。
+    /// - 接続を[`close`](Self::close)で閉じた後に呼んだとき。
     pub async fn call<F, R>(&self, f: F) -> Result<R, Error>
     where
         F: FnOnce(&mut rusqlite::Connection) -> R + Send + 'static,
@@ -60,15 +75,42 @@ impl AsyncConnection {
             if reply.is_closed() {
                 return;
             }
-            let outcome = catch_unwind(AssertUnwindSafe(|| f(conn))).map_err(Error::panicked);
-            let _ = reply.send(outcome);
+            match catch_unwind(AssertUnwindSafe(|| f(conn))) {
+                Ok(value) => {
+                    let _ = reply.send(Ok(value));
+                }
+                Err(payload) => {
+                    let _ = reply.send(Err(Error::panicked(&*payload)));
+                }
+            }
         });
-        self.tasks.send(task).map_err(|_| Error(Kind::NoReply))?;
-        result.await.unwrap_or(Err(Error(Kind::NoReply)))
+        self.messages
+            .send(Message::Run(task))
+            .map_err(|_| Error(Kind::Closed))?;
+        result.await.unwrap_or(Err(Error(Kind::Closed)))
+    }
+
+    /// 先に受け付けた処理が終わるのを待ち、接続を閉じる
+    ///
+    /// ほかの`clone`が残っていても閉じる。すでに閉じていれば、何もせず`Ok`を返す。
+    ///
+    /// # Errors
+    ///
+    /// SQLiteが接続を閉じるのに失敗したとき。
+    pub async fn close(self) -> Result<(), Error> {
+        let (reply, result) = oneshot::channel();
+        if self.messages.send(Message::Close(reply)).is_err() {
+            return Ok(());
+        }
+        // 返信がないのは、先に送られた`Close`でスレッドが終わったとき
+        result
+            .await
+            .unwrap_or(Ok(()))
+            .map_err(|e| Error(Kind::Close(e)))
     }
 }
 
-/// [`AsyncConnection::call`]がクロージャの戻り値を返せなかったときのエラー
+/// [`AsyncConnection`]の操作が失敗したときのエラー
 #[derive(Debug)]
 pub struct Error(Kind);
 
@@ -76,20 +118,16 @@ pub struct Error(Kind);
 enum Kind {
     /// panicのメッセージ。文字列でなければ`None`
     Panicked(Option<String>),
-    NoReply,
+    Closed,
+    Close(rusqlite::Error),
 }
 
 impl Error {
-    fn panicked(payload: Box<dyn Any + Send>) -> Self {
+    fn panicked(payload: &(dyn Any + Send)) -> Self {
         let message = payload
-            .downcast::<String>()
-            .map(|message| *message)
-            .or_else(|payload| {
-                payload
-                    .downcast::<&str>()
-                    .map(|message| message.to_string())
-            })
-            .ok();
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()));
         Self(Kind::Panicked(message))
     }
 }
@@ -99,9 +137,17 @@ impl fmt::Display for Error {
         match &self.0 {
             Kind::Panicked(Some(message)) => write!(f, "the closure panicked: {message}"),
             Kind::Panicked(None) => write!(f, "the closure panicked"),
-            Kind::NoReply => write!(f, "the SQLite thread did not return a result"),
+            Kind::Closed => write!(f, "the SQLite connection is closed"),
+            Kind::Close(_) => write!(f, "cannot close the SQLite connection"),
         }
     }
 }
 
-impl std::error::Error for Error {}
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match &self.0 {
+            Kind::Close(e) => Some(e),
+            Kind::Panicked(_) | Kind::Closed => None,
+        }
+    }
+}
