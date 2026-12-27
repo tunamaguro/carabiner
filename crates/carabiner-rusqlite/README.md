@@ -29,4 +29,5 @@ async fn create_author(
 - クロージャがpanicすると、`call`は`carabiner_rusqlite::Error`を返す。接続はその後も使える。
 - トランザクションは`conn.transaction()`で始める。SQLの`BEGIN`で始めたトランザクションは、クロージャがpanicするか途中でエラーを返すと、開いたまま残る。
 - `close`は、先に受け付けたクロージャが終わるのを待ってから接続を閉じる。ほかの`clone`が残っていても閉じる。その後の`call`はエラーを返す。
+- `close`のFutureを途中でdropしても、受け付けた`close`は取り消されない。
 - `close`を呼ばなくても、最後の`AsyncConnection`をdropすると接続を閉じる。dropは閉じ終わるのを待たない。

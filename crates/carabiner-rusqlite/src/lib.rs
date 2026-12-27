@@ -27,21 +27,27 @@ impl AsyncConnection {
     /// # Panics
     ///
     /// スレッドを起動できないときにpanicする。
-    pub fn new(mut conn: rusqlite::Connection) -> Self {
+    pub fn new(conn: rusqlite::Connection) -> Self {
         let (messages, queue) = mpsc::channel();
         let thread = std::thread::Builder::new()
             .name("rusqlite".to_owned())
             .spawn(move || {
+                let mut open_conn = Some(conn);
                 for message in queue {
-                    match message {
+                    let _panic_in_drop = catch_unwind(AssertUnwindSafe(|| match message {
                         Message::Run(task) => {
-                            let _panic_in_drop = catch_unwind(AssertUnwindSafe(|| task(&mut conn)));
+                            if let Some(conn) = &mut open_conn {
+                                task(conn);
+                            }
                         }
                         Message::Close(reply) => {
-                            let _ = reply.send(conn.close().map_err(|(_, e)| e));
-                            return;
+                            let closed = match open_conn.take() {
+                                Some(conn) => conn.close().map_err(|(_, e)| e),
+                                None => Ok(()),
+                            };
+                            let _ = reply.send(closed);
                         }
-                    }
+                    }));
                 }
             })
             .expect("cannot spawn the SQLite thread");
@@ -81,24 +87,21 @@ impl AsyncConnection {
                 }
             }
         });
-        self.messages
-            .send(Message::Run(task))
-            .map_err(|_| Error(Kind::Closed))?;
+        let _ = self.messages.send(Message::Run(task));
         result.await.unwrap_or(Err(Error(Kind::Closed)))
     }
 
     /// 先に受け付けたクロージャが終わるのを待ってから、接続を閉じる
     ///
     /// ほかの`clone`が残っていても閉じる。すでに閉じていれば、何もせず`Ok`を返す。
+    /// Futureを途中でdropしても、受け付けた`close`は取り消されない。
     ///
     /// # Errors
     ///
-    /// SQLiteが接続を閉じるのに失敗したとき。
+    /// SQLiteが接続を閉じるのに失敗したとき。その後も接続は使えない。
     pub async fn close(self) -> Result<(), Error> {
         let (reply, result) = oneshot::channel();
-        if self.messages.send(Message::Close(reply)).is_err() {
-            return Ok(());
-        }
+        let _ = self.messages.send(Message::Close(reply));
         match result.await {
             Ok(closed) => closed.map_err(|e| Error(Kind::Close(e))),
             Err(_already_closed) => Ok(()),

@@ -27,6 +27,14 @@ async fn ids(db: &AsyncConnection) -> Vec<i64> {
     .expect("cannot read ids")
 }
 
+struct PanicOnDrop;
+
+impl Drop for PanicOnDrop {
+    fn drop(&mut self) {
+        panic!("panic in drop");
+    }
+}
+
 struct PausedInsert {
     call: tokio::task::JoinHandle<()>,
     resume: mpsc::Sender<()>,
@@ -106,12 +114,6 @@ async fn panic_becomes_an_error_and_leaves_the_connection_usable() {
 
 #[tokio::test]
 async fn panic_while_dropping_a_value_leaves_the_connection_usable() {
-    struct PanicOnDrop;
-    impl Drop for PanicOnDrop {
-        fn drop(&mut self) {
-            panic!("panic in drop");
-        }
-    }
     let db = open();
 
     let result = db.call(|_| std::panic::panic_any(PanicOnDrop)).await;
@@ -154,4 +156,58 @@ async fn closing_a_closed_connection_succeeds() {
     db.clone().close().await.unwrap();
 
     db.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn calls_waiting_behind_close_fail_even_if_a_drop_panics() {
+    let db = open();
+    let paused = start_paused_insert(&db, 1).await;
+    let value = PanicOnDrop;
+
+    let waiting = async {
+        tokio::join!(
+            db.clone().close(),
+            db.call(move |_| drop(value)),
+            db.call(|_| ()),
+            async { paused.resume.send(()).unwrap() },
+        )
+    };
+    let (closed, first, second, ()) =
+        tokio::time::timeout(std::time::Duration::from_secs(5), waiting)
+            .await
+            .expect("every call must return");
+
+    assert!(closed.is_ok());
+    assert!(first.is_err());
+    assert!(second.is_err());
+}
+
+#[tokio::test]
+async fn close_reports_a_failure() {
+    let db = open();
+    db.call(|conn| std::mem::forget(conn.prepare("SELECT id FROM runs").unwrap()))
+        .await
+        .unwrap();
+
+    assert!(db.close().await.is_err());
+}
+
+#[test]
+fn dropping_the_last_handle_closes_the_connection() {
+    let path = concat!(env!("CARGO_TARGET_TMPDIR"), "/dropping_the_last_handle.db");
+    let _ = std::fs::remove_file(path);
+    let conn = rusqlite::Connection::open(path).expect("cannot open the database");
+    // 接続を閉じるまで、ほかの接続は書き込めない
+    conn.execute_batch("PRAGMA locking_mode = EXCLUSIVE; CREATE TABLE runs (id INT)")
+        .expect("cannot lock the database");
+    let other = rusqlite::Connection::open(path).expect("cannot open the database");
+    other
+        .busy_timeout(std::time::Duration::from_secs(5))
+        .expect("cannot set the timeout");
+
+    drop(AsyncConnection::new(conn));
+
+    other
+        .execute("INSERT INTO runs VALUES (1)", [])
+        .expect("the first connection must be closed");
 }
