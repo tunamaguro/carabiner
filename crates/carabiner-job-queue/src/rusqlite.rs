@@ -142,8 +142,9 @@ impl crate::RunStore for RusqliteQueue {
         max_jobs: usize,
     ) -> BoxFuture<'_, Result<Vec<ClaimedJob>, Error>> {
         Box::pin(async move {
-            let rows = self
+            let (claimed_at, rows) = self
                 .call(move |conn| {
+                    let claimed_at = tokio::time::Instant::now();
                     let now = unix_millis_now();
                     // 該当する行がなくても UPDATE は書き込みロックを取るので、先に調べる
                     let has_claimable_job = queries::HasClaimableJob::builder()
@@ -153,18 +154,16 @@ impl crate::RunStore for RusqliteQueue {
                         .query_one(conn)?
                         .has_claimable_job;
                     if !has_claimable_job {
-                        return Ok(Vec::new());
+                        return Ok((claimed_at, Vec::new()));
                     }
-                    queries::ClaimJobs::builder()
+                    let rows = queries::ClaimJobs::builder()
                         .now(now)
-                        .reclaim_delay_ms(saturating_ceil_millis(
-                            crate::RECLAIM_DELAY_AFTER_TIMEOUT,
-                        ))
                         .lost_run_cause(crate::LOST_RUN_CAUSE)
                         .queue_name(queue_name)
                         .max_jobs(max_jobs.try_into().unwrap_or(i64::MAX))
                         .build()
-                        .query_many(conn)
+                        .query_many(conn)?;
+                    Ok((claimed_at, rows))
                 })
                 .await?;
             Ok(rows
@@ -177,7 +176,8 @@ impl crate::RunStore for RusqliteQueue {
                     },
                     payload: row.payload,
                     max_attempts: row.max_attempts.try_into().unwrap_or(u32::MAX),
-                    timeout: std::time::Duration::from_millis(row.timeout_ms.unsigned_abs()),
+                    expires_at: claimed_at
+                        + std::time::Duration::from_millis(row.timeout_ms.unsigned_abs()),
                 })
                 .collect())
         })
@@ -189,16 +189,13 @@ impl crate::RunStore for RusqliteQueue {
                 .call(move |conn| {
                     queries::ExtendRun::builder()
                         .now(unix_millis_now())
-                        .reclaim_delay_ms(saturating_ceil_millis(
-                            crate::RECLAIM_DELAY_AFTER_TIMEOUT,
-                        ))
                         .id(run.job_id)
                         .attempt(run.attempt.into())
                         .build()
                         .execute(conn)
                 })
                 .await?;
-            Error::taken_over_if(updated == 0)
+            Error::expired_if(updated == 0)
         })
     }
 
@@ -227,7 +224,7 @@ impl crate::RunStore for RusqliteQueue {
                         .execute(conn),
                 })
                 .await?;
-            Error::taken_over_if(ended == 0)
+            Error::expired_if(ended == 0)
         })
     }
 }

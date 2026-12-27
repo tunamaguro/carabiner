@@ -25,8 +25,7 @@ UPDATE carabiner_jobs SET
     attempts = min(attempts + 1, max_attempts),
     claimable_at = CASE
         WHEN attempts < max_attempts
-            THEN CAST(sqlc.arg(now) AS INTEGER)
-                + timeout_ms + CAST(sqlc.arg(reclaim_delay_ms) AS INTEGER)
+            THEN CAST(sqlc.arg(now) AS INTEGER) + timeout_ms
     END,
     failed_at = CASE WHEN attempts = max_attempts THEN CAST(sqlc.arg(now) AS INTEGER) END,
     cause = CASE WHEN attempts = max_attempts THEN CAST(sqlc.arg(lost_run_cause) AS TEXT) END
@@ -41,8 +40,7 @@ RETURNING id, state, attempts, max_attempts, timeout_ms, payload;
 
 -- name: ExtendRun :exec
 UPDATE carabiner_jobs SET
-    claimable_at = CAST(sqlc.arg(now) AS INTEGER)
-        + timeout_ms + CAST(sqlc.arg(reclaim_delay_ms) AS INTEGER)
+    claimable_at = CAST(sqlc.arg(now) AS INTEGER) + timeout_ms
 WHERE id = sqlc.arg(id) AND attempts = sqlc.arg(attempt) AND state = 'running';
 
 -- name: CompleteRun :exec

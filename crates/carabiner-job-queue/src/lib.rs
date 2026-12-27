@@ -24,11 +24,10 @@ pub trait Job: Sized + Send + 'static {
 
     /// ジョブを 1 回実行する。`Ok` を返すとジョブは完了する。
     ///
+    /// [`NewJob::timeout`] を過ぎても中断しない。終わらないことがある処理には、制限時間を付ける。
     /// 時間のかかる同期処理は、`tokio::task::spawn_blocking` の中で実行する。
-    /// そのまま呼ぶと、終わるまでタイムアウトが働かず、Runtime のほかのタスクも止まることがある。
     ///
-    /// - タイムアウトを過ぎると、Future は途中で drop され、その実行は失敗になる。
-    /// - panic した実行は、時間を指定しない [`JobFailure::Retry`] と同じ扱いになる。
+    /// panic した実行は、時間を指定しない [`JobFailure::Retry`] と同じ扱いになる。
     fn call(
         self,
         context: Self::Context,
@@ -69,11 +68,11 @@ pub trait Attempt: Send + Sync {
     /// 何回目の実行か。1 から始まる。
     fn number(&self) -> u32;
 
-    /// 処理が進んでいることを知らせ、今からタイムアウトを数え直す
+    /// 処理が進んでいることを知らせ、今から [`NewJob::timeout`] を数え直す
     ///
     /// # Errors
     ///
-    /// - 記録が遅れて期限が切れ、このジョブがすでに実行し直されたか、失敗として残ったとき。
+    /// - `timeout` が過ぎて、このジョブがすでに実行し直されたか、失敗として残ったとき。
     /// - 保存先に記録できないとき。
     fn heartbeat(&self) -> crate::BoxFuture<'_, Result<(), crate::Error>>;
 }
@@ -111,7 +110,7 @@ pub struct NewJob {
     pub delay: std::time::Duration,
     /// 実行する最大回数。既定は 10。0 なら登録がエラーになる。
     pub max_attempts: u32,
-    /// ハートビートがないまま実行を続けてよい時間。既定は 60 秒。
+    /// ハートビートがないままこの時間が過ぎた実行は、落ちたとみなして実行し直す。既定は 60 秒。
     pub timeout: std::time::Duration,
     /// 同じキーのジョブが実行を待っていれば、登録しない
     pub unique_key: Option<String>,
@@ -189,7 +188,7 @@ pub struct FailedJob {
     pub payload: Vec<u8>,
     pub attempts: u32,
     /// 最後の実行が失敗した原因。エラーの文に、`source()` でたどれる原因をつなげる。
-    /// タイムアウトやプロセスの停止で終わったときは、それを原因として書く。
+    /// 結果を残さずに `timeout` が過ぎたときは、それを原因として書く。
     pub cause: String,
     pub failed_at: std::time::SystemTime,
 }
@@ -211,7 +210,7 @@ enum Kind {
     },
     NoAttempts,
     DurationTooLong,
-    RunTakenOver,
+    RunExpired,
     Custom(BoxError),
 }
 
@@ -225,9 +224,9 @@ impl Error {
         Self(Kind::Database(cause.into()))
     }
 
-    fn taken_over_if(no_row_matched: bool) -> Result<(), Self> {
+    fn expired_if(no_row_matched: bool) -> Result<(), Self> {
         if no_row_matched {
-            return Err(Self(Kind::RunTakenOver));
+            return Err(Self(Kind::RunExpired));
         }
         Ok(())
     }
@@ -250,7 +249,10 @@ impl std::fmt::Display for Error {
                 "delay and timeout must be at most {} days",
                 MAX_DURATION.as_secs() / 86_400
             ),
-            Kind::RunTakenOver => write!(f, "another run has taken over the job"),
+            Kind::RunExpired => write!(
+                f,
+                "the run has expired, so the job was run again or kept as failed"
+            ),
             Kind::Custom(cause) => cause.fmt(f),
         }
     }
@@ -264,7 +266,7 @@ impl std::error::Error for Error {
             | Kind::Serialize { cause, .. }
             | Kind::Deserialize { cause, .. } => Some(&**cause),
             Kind::Custom(cause) => cause.source(),
-            Kind::NoAttempts | Kind::DurationTooLong | Kind::RunTakenOver => None,
+            Kind::NoAttempts | Kind::DurationTooLong | Kind::RunExpired => None,
         }
     }
 }
@@ -292,7 +294,7 @@ struct ClaimedJob {
     run: Run,
     payload: Vec<u8>,
     max_attempts: u32,
-    timeout: std::time::Duration,
+    expires_at: tokio::time::Instant,
 }
 
 #[derive(Debug, Clone)]
@@ -304,12 +306,10 @@ enum Outcome {
 
 const MIGRATION_TABLE: &str = "carabiner_jobs_migrations";
 
-const RECLAIM_DELAY_AFTER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
-
 const MAX_DURATION: std::time::Duration = std::time::Duration::from_secs(36_500 * 86_400);
 
-const LOST_RUN_CAUSE: &str = "the last run ended without a result because \
-     the process stopped or the job blocked its thread past its timeout";
+const LOST_RUN_CAUSE: &str =
+    "the last run neither finished nor sent a heartbeat before its timeout";
 
 fn saturating_ceil_millis(duration: std::time::Duration) -> i64 {
     i64::try_from(duration.min(MAX_DURATION).as_nanos().div_ceil(1_000_000))

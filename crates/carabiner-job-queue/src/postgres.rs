@@ -1,4 +1,5 @@
 use carabiner_migrator::AsyncMigrator;
+use deadpool_postgres::tokio_postgres::error::SqlState;
 
 use crate::{BoxFuture, ClaimedJob, Error, Kind, NewJob, Outcome, Run, saturating_ceil_millis};
 
@@ -92,13 +93,19 @@ impl crate::JobStore for PgQueue {
 
     fn retry_failed(&self, id: i64) -> BoxFuture<'_, Result<bool, Error>> {
         Box::pin(async move {
-            queries::RetryFailedJob::builder()
-                .id(id)
-                .build()
-                .execute(&self.client().await?)
-                .await
-                .map(|inserted| inserted > 0)
-                .map_err(Error::database)
+            let client = self.client().await?;
+            loop {
+                let inserted = queries::RetryFailedJob::builder()
+                    .id(id)
+                    .build()
+                    .execute(&client)
+                    .await;
+                match inserted {
+                    Ok(inserted) => return Ok(inserted > 0),
+                    Err(e) if e.code() == Some(&SqlState::UNIQUE_VIOLATION) => {}
+                    Err(e) => return Err(Error::database(e)),
+                }
+            }
         })
     }
 
@@ -122,13 +129,14 @@ impl crate::RunStore for PgQueue {
         max_jobs: usize,
     ) -> BoxFuture<'_, Result<Vec<ClaimedJob>, Error>> {
         Box::pin(async move {
+            let client = self.client().await?;
+            let claimed_at = tokio::time::Instant::now();
             let rows = queries::ClaimJobs::builder()
                 .queue_name(queue_name)
                 .max_jobs(max_jobs.try_into().unwrap_or(i64::MAX))
-                .reclaim_delay_ms(saturating_ceil_millis(crate::RECLAIM_DELAY_AFTER_TIMEOUT))
                 .lost_run_cause(crate::LOST_RUN_CAUSE)
                 .build()
-                .query_many(&self.client().await?)
+                .query_many(&client)
                 .await
                 .map_err(Error::database)?;
             Ok(rows
@@ -141,7 +149,8 @@ impl crate::RunStore for PgQueue {
                     },
                     payload: row.payload,
                     max_attempts: row.max_attempts.try_into().unwrap_or(u32::MAX),
-                    timeout: std::time::Duration::from_millis(row.timeout_ms.unsigned_abs()),
+                    expires_at: claimed_at
+                        + std::time::Duration::from_millis(row.timeout_ms.unsigned_abs()),
                 })
                 .collect())
         })
@@ -150,14 +159,13 @@ impl crate::RunStore for PgQueue {
     fn heartbeat(&self, run: Run) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async move {
             let updated = queries::ExtendRun::builder()
-                .reclaim_delay_ms(saturating_ceil_millis(crate::RECLAIM_DELAY_AFTER_TIMEOUT))
                 .id(run.job_id)
                 .attempt(run.attempt.into())
                 .build()
                 .execute(&self.client().await?)
                 .await
                 .map_err(Error::database)?;
-            Error::taken_over_if(updated == 0)
+            Error::expired_if(updated == 0)
         })
     }
 
@@ -193,7 +201,7 @@ impl crate::RunStore for PgQueue {
                         .await
                 }
             };
-            Error::taken_over_if(ended.map_err(Error::database)? == 0)
+            Error::expired_if(ended.map_err(Error::database)? == 0)
         })
     }
 }

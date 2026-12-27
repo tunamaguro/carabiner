@@ -313,7 +313,6 @@ impl ClaimJobsRow {
     }
 }
 pub struct ClaimJobs<'a> {
-    reclaim_delay_ms: i64,
     lost_run_cause: &'a str,
     queue_name: &'a str,
     max_jobs: i64,
@@ -324,16 +323,15 @@ impl<'a> ClaimJobs<'a> {
     attempts = least(job.attempts + 1, job.max_attempts),
     claimable_at = CASE
         WHEN job.attempts < job.max_attempts
-            THEN now()
-                + (job.timeout_ms + $1::bigint) * interval '1 millisecond'
+            THEN now() + job.timeout_ms * interval '1 millisecond'
     END,
     failed_at = CASE WHEN job.attempts = job.max_attempts THEN now() END,
-    cause = CASE WHEN job.attempts = job.max_attempts THEN $2::text END
+    cause = CASE WHEN job.attempts = job.max_attempts THEN $1::text END
 WHERE job.id = ANY(ARRAY(
     SELECT candidate.id FROM carabiner_jobs AS candidate
-    WHERE candidate.queue_name = $3 AND candidate.claimable_at <= now()
+    WHERE candidate.queue_name = $2 AND candidate.claimable_at <= now()
     ORDER BY candidate.claimable_at, candidate.id
-    LIMIT $4::bigint
+    LIMIT $3::bigint
     FOR UPDATE SKIP LOCKED
 ))
 RETURNING job.id, job.state, job.attempts, job.max_attempts, job.timeout_ms, job.payload";
@@ -387,99 +385,73 @@ impl<'a> ClaimJobs<'a> {
     > {
         client.prepare_cached(self.query_str()).await
     }
-    pub fn as_params(&self) -> [&(dyn ToSql + Sync); 4] {
-        [&self.reclaim_delay_ms, &self.lost_run_cause, &self.queue_name, &self.max_jobs]
+    pub fn as_params(&self) -> [&(dyn ToSql + Sync); 3] {
+        [&self.lost_run_cause, &self.queue_name, &self.max_jobs]
     }
 }
 impl<'a> ClaimJobs<'a> {
-    pub const fn builder() -> ClaimJobsBuilder<'a, ((), (), (), ())> {
+    pub const fn builder() -> ClaimJobsBuilder<'a, ((), (), ())> {
         ClaimJobsBuilder {
-            fields: ((), (), (), ()),
+            fields: ((), (), ()),
             _phantom: std::marker::PhantomData,
         }
     }
 }
-pub struct ClaimJobsBuilder<'a, Fields = ((), (), (), ())> {
+pub struct ClaimJobsBuilder<'a, Fields = ((), (), ())> {
     fields: Fields,
     _phantom: std::marker::PhantomData<&'a ()>,
 }
-impl<
-    'a,
-    __LostRunCause,
-    __QueueName,
-    __MaxJobs,
-> ClaimJobsBuilder<'a, ((), __LostRunCause, __QueueName, __MaxJobs)> {
-    pub fn reclaim_delay_ms(
-        self,
-        reclaim_delay_ms: i64,
-    ) -> ClaimJobsBuilder<'a, (i64, __LostRunCause, __QueueName, __MaxJobs)> {
-        let ((), lost_run_cause, queue_name, max_jobs) = self.fields;
-        let _phantom = self._phantom;
-        ClaimJobsBuilder {
-            fields: (reclaim_delay_ms, lost_run_cause, queue_name, max_jobs),
-            _phantom,
-        }
-    }
-}
-impl<
-    'a,
-    __ReclaimDelayMs,
-    __QueueName,
-    __MaxJobs,
-> ClaimJobsBuilder<'a, (__ReclaimDelayMs, (), __QueueName, __MaxJobs)> {
+impl<'a, __QueueName, __MaxJobs> ClaimJobsBuilder<'a, ((), __QueueName, __MaxJobs)> {
     pub fn lost_run_cause(
         self,
         lost_run_cause: &'a str,
-    ) -> ClaimJobsBuilder<'a, (__ReclaimDelayMs, &'a str, __QueueName, __MaxJobs)> {
-        let (reclaim_delay_ms, (), queue_name, max_jobs) = self.fields;
+    ) -> ClaimJobsBuilder<'a, (&'a str, __QueueName, __MaxJobs)> {
+        let ((), queue_name, max_jobs) = self.fields;
         let _phantom = self._phantom;
         ClaimJobsBuilder {
-            fields: (reclaim_delay_ms, lost_run_cause, queue_name, max_jobs),
+            fields: (lost_run_cause, queue_name, max_jobs),
             _phantom,
         }
     }
 }
 impl<
     'a,
-    __ReclaimDelayMs,
     __LostRunCause,
     __MaxJobs,
-> ClaimJobsBuilder<'a, (__ReclaimDelayMs, __LostRunCause, (), __MaxJobs)> {
+> ClaimJobsBuilder<'a, (__LostRunCause, (), __MaxJobs)> {
     pub fn queue_name(
         self,
         queue_name: &'a str,
-    ) -> ClaimJobsBuilder<'a, (__ReclaimDelayMs, __LostRunCause, &'a str, __MaxJobs)> {
-        let (reclaim_delay_ms, lost_run_cause, (), max_jobs) = self.fields;
+    ) -> ClaimJobsBuilder<'a, (__LostRunCause, &'a str, __MaxJobs)> {
+        let (lost_run_cause, (), max_jobs) = self.fields;
         let _phantom = self._phantom;
         ClaimJobsBuilder {
-            fields: (reclaim_delay_ms, lost_run_cause, queue_name, max_jobs),
+            fields: (lost_run_cause, queue_name, max_jobs),
             _phantom,
         }
     }
 }
 impl<
     'a,
-    __ReclaimDelayMs,
     __LostRunCause,
     __QueueName,
-> ClaimJobsBuilder<'a, (__ReclaimDelayMs, __LostRunCause, __QueueName, ())> {
+> ClaimJobsBuilder<'a, (__LostRunCause, __QueueName, ())> {
     pub fn max_jobs(
         self,
         max_jobs: i64,
-    ) -> ClaimJobsBuilder<'a, (__ReclaimDelayMs, __LostRunCause, __QueueName, i64)> {
-        let (reclaim_delay_ms, lost_run_cause, queue_name, ()) = self.fields;
+    ) -> ClaimJobsBuilder<'a, (__LostRunCause, __QueueName, i64)> {
+        let (lost_run_cause, queue_name, ()) = self.fields;
         let _phantom = self._phantom;
         ClaimJobsBuilder {
-            fields: (reclaim_delay_ms, lost_run_cause, queue_name, max_jobs),
+            fields: (lost_run_cause, queue_name, max_jobs),
             _phantom,
         }
     }
 }
-impl<'a> ClaimJobsBuilder<'a, (i64, &'a str, &'a str, i64)> {
+impl<'a> ClaimJobsBuilder<'a, (&'a str, &'a str, i64)> {
     pub fn build(self) -> ClaimJobs<'a> {
-        let (reclaim_delay_ms, lost_run_cause, queue_name, max_jobs) = self.fields;
+        let (lost_run_cause, queue_name, max_jobs) = self.fields;
         ClaimJobs {
-            reclaim_delay_ms,
             lost_run_cause,
             queue_name,
             max_jobs,
@@ -487,15 +459,13 @@ impl<'a> ClaimJobsBuilder<'a, (i64, &'a str, &'a str, i64)> {
     }
 }
 pub struct ExtendRun {
-    reclaim_delay_ms: i64,
     id: i64,
     attempt: i64,
 }
 impl ExtendRun {
     pub const QUERY: &'static str = r"UPDATE carabiner_jobs AS job SET
-    claimable_at = now()
-        + (job.timeout_ms + $1::bigint) * interval '1 millisecond'
-WHERE job.id = $2 AND job.attempts = $3 AND job.state = 'running'";
+    claimable_at = now() + job.timeout_ms * interval '1 millisecond'
+WHERE job.id = $1 AND job.attempts = $2 AND job.state = 'running'";
     pub fn query_str(&self) -> &str {
         Self::QUERY
     }
@@ -524,73 +494,46 @@ impl ExtendRun {
     > {
         client.prepare_cached(self.query_str()).await
     }
-    pub fn as_params(&self) -> [&(dyn ToSql + Sync); 3] {
-        [&self.reclaim_delay_ms, &self.id, &self.attempt]
+    pub fn as_params(&self) -> [&(dyn ToSql + Sync); 2] {
+        [&self.id, &self.attempt]
     }
 }
 impl ExtendRun {
-    pub const fn builder() -> ExtendRunBuilder<'static, ((), (), ())> {
+    pub const fn builder() -> ExtendRunBuilder<'static, ((), ())> {
         ExtendRunBuilder {
-            fields: ((), (), ()),
+            fields: ((), ()),
             _phantom: std::marker::PhantomData,
         }
     }
 }
-pub struct ExtendRunBuilder<'a, Fields = ((), (), ())> {
+pub struct ExtendRunBuilder<'a, Fields = ((), ())> {
     fields: Fields,
     _phantom: std::marker::PhantomData<&'a ()>,
 }
-impl<'a, __Id, __Attempt> ExtendRunBuilder<'a, ((), __Id, __Attempt)> {
-    pub fn reclaim_delay_ms(
-        self,
-        reclaim_delay_ms: i64,
-    ) -> ExtendRunBuilder<'a, (i64, __Id, __Attempt)> {
-        let ((), id, attempt) = self.fields;
+impl<'a, __Attempt> ExtendRunBuilder<'a, ((), __Attempt)> {
+    pub fn id(self, id: i64) -> ExtendRunBuilder<'a, (i64, __Attempt)> {
+        let ((), attempt) = self.fields;
         let _phantom = self._phantom;
         ExtendRunBuilder {
-            fields: (reclaim_delay_ms, id, attempt),
+            fields: (id, attempt),
             _phantom,
         }
     }
 }
-impl<
-    'a,
-    __ReclaimDelayMs,
-    __Attempt,
-> ExtendRunBuilder<'a, (__ReclaimDelayMs, (), __Attempt)> {
-    pub fn id(
-        self,
-        id: i64,
-    ) -> ExtendRunBuilder<'a, (__ReclaimDelayMs, i64, __Attempt)> {
-        let (reclaim_delay_ms, (), attempt) = self.fields;
+impl<'a, __Id> ExtendRunBuilder<'a, (__Id, ())> {
+    pub fn attempt(self, attempt: i64) -> ExtendRunBuilder<'a, (__Id, i64)> {
+        let (id, ()) = self.fields;
         let _phantom = self._phantom;
         ExtendRunBuilder {
-            fields: (reclaim_delay_ms, id, attempt),
+            fields: (id, attempt),
             _phantom,
         }
     }
 }
-impl<'a, __ReclaimDelayMs, __Id> ExtendRunBuilder<'a, (__ReclaimDelayMs, __Id, ())> {
-    pub fn attempt(
-        self,
-        attempt: i64,
-    ) -> ExtendRunBuilder<'a, (__ReclaimDelayMs, __Id, i64)> {
-        let (reclaim_delay_ms, id, ()) = self.fields;
-        let _phantom = self._phantom;
-        ExtendRunBuilder {
-            fields: (reclaim_delay_ms, id, attempt),
-            _phantom,
-        }
-    }
-}
-impl<'a> ExtendRunBuilder<'a, (i64, i64, i64)> {
+impl<'a> ExtendRunBuilder<'a, (i64, i64)> {
     pub fn build(self) -> ExtendRun {
-        let (reclaim_delay_ms, id, attempt) = self.fields;
-        ExtendRun {
-            reclaim_delay_ms,
-            id,
-            attempt,
-        }
+        let (id, attempt) = self.fields;
+        ExtendRun { id, attempt }
     }
 }
 pub struct CompleteRun {

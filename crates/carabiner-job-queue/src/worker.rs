@@ -99,8 +99,8 @@ impl<C: Clone + Send + Sync + 'static> Worker<C> {
 
     /// `signal` が完了するまで、[`run`](Self::run) と同じようにジョブを実行し続ける
     ///
-    /// `signal` が完了したら新しいジョブを始めるのをやめ、実行中のジョブが終わるのを待って戻る。
-    /// 待つ時間に上限はない。
+    /// `signal` が完了したら新しいジョブを始めるのをやめ、実行中のジョブが終わり、
+    /// 結果を記録できるのを待って戻る。待つ時間に上限はない。
     pub async fn run_with_graceful_shutdown(&self, signal: impl Future<Output = ()> + Send) {
         let stopping = CancellationToken::new();
         let job_types: Vec<_> = self
@@ -146,7 +146,6 @@ impl JobType {
             }
 
             let max_jobs = free_slots.num_permits();
-            let claimed_at = Instant::now();
             let jobs = store
                 .claim(self.queue_name, max_jobs)
                 .await
@@ -166,13 +165,7 @@ impl JobType {
                     queue = self.queue_name,
                     attempt = job.run.attempt
                 );
-                let execution = execute(
-                    Arc::clone(&store),
-                    Arc::clone(&self.handler),
-                    job,
-                    claimed_at,
-                    slot,
-                );
+                let execution = execute(Arc::clone(&store), Arc::clone(&self.handler), job, slot);
                 executions.spawn(
                     run_dropped
                         .clone()
@@ -189,36 +182,26 @@ async fn execute(
     store: Arc<dyn JobStore>,
     handler: Handler,
     job: ClaimedJob,
-    claimed_at: Instant,
     slot: OwnedSemaphorePermit,
 ) {
+    if Instant::now() >= job.expires_at {
+        tracing::warn!("did not start the job because its claim has expired");
+        return;
+    }
+
     let attempt = StoredAttempt {
         store,
         run: job.run,
-        timeout: job.timeout,
-        deadline: std::sync::Mutex::new(claimed_at + job.timeout),
     };
     let call = std::panic::AssertUnwindSafe(handler(job.payload, &attempt)).catch_unwind();
-    let timed_out = async {
-        while Instant::now() < attempt.deadline() {
-            tokio::time::sleep_until(attempt.deadline()).await;
-        }
-    };
-    let starts_in_time = Instant::now() < attempt.deadline();
-    let result = tokio::select! {
-        biased;
-        result = call, if starts_in_time => result.unwrap_or_else(|panic| {
-            let message = panic
-                .downcast_ref::<&'static str>()
-                .copied()
-                .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
-                .unwrap_or("non-string panic payload");
-            Err(format!("the job panicked: {message}").into())
-        }),
-        () = timed_out => {
-            Err(format!("the job timed out after {:?} without a heartbeat", job.timeout).into())
-        }
-    };
+    let result = call.await.unwrap_or_else(|panic| {
+        let message = panic
+            .downcast_ref::<&'static str>()
+            .copied()
+            .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
+            .unwrap_or("non-string panic payload");
+        Err(format!("the job panicked: {message}").into())
+    });
     drop(slot);
 
     let outcome = match result {
@@ -240,36 +223,22 @@ async fn execute(
         }
     };
 
-    let give_up_at = attempt.deadline().max(Instant::now()) + crate::RECLAIM_DELAY_AFTER_TIMEOUT;
-    let recorded = tokio::time::timeout_at(give_up_at, async {
-        loop {
-            match attempt.store.finish(attempt.run, outcome.clone()).await {
-                Ok(()) => return,
-                Err(e @ Error(Kind::RunTakenOver)) => {
-                    tracing::warn!(error = %e, "discarded the result");
-                    return;
-                }
-                Err(e) => tracing::error!(error = error_chain(&e), "cannot record the result"),
+    loop {
+        match attempt.store.finish(attempt.run, outcome.clone()).await {
+            Ok(()) => return,
+            Err(e @ Error(Kind::RunExpired)) => {
+                tracing::warn!(error = %e, "discarded the result");
+                return;
             }
-            tokio::time::sleep(POLL_INTERVAL).await;
+            Err(e) => tracing::error!(error = error_chain(&e), "cannot record the result"),
         }
-    });
-    if recorded.await.is_err() {
-        tracing::error!("gave up recording the result");
+        tokio::time::sleep(POLL_INTERVAL).await;
     }
 }
 
 struct StoredAttempt {
     store: Arc<dyn JobStore>,
     run: Run,
-    timeout: Duration,
-    deadline: std::sync::Mutex<Instant>,
-}
-
-impl StoredAttempt {
-    fn deadline(&self) -> Instant {
-        *self.deadline.lock().expect("no code panics with the lock")
-    }
 }
 
 impl crate::Attempt for StoredAttempt {
@@ -278,12 +247,7 @@ impl crate::Attempt for StoredAttempt {
     }
 
     fn heartbeat(&self) -> BoxFuture<'_, Result<(), Error>> {
-        Box::pin(async move {
-            let deadline = Instant::now() + self.timeout;
-            self.store.heartbeat(self.run).await?;
-            *self.deadline.lock().expect("no code panics with the lock") = deadline;
-            Ok(())
-        })
+        self.store.heartbeat(self.run)
     }
 }
 
