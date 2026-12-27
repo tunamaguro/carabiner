@@ -21,3 +21,19 @@ sql:
         out: crates/carabiner-job-queue/src/rusqlite
         options:
           db_crate: rusqlite
+  - schema: crates/carabiner-store/schema/postgres.sql
+    queries: crates/carabiner-store/queries/postgres.sql
+    engine: postgresql
+    codegen:
+      - plugin: sqlc-gen-rust
+        out: crates/carabiner-store/src/postgres
+        options:
+          db_crate: deadpool-postgres
+  - schema: crates/carabiner-store/schema/rusqlite.sql
+    queries: crates/carabiner-store/queries/rusqlite.sql
+    engine: sqlite
+    codegen:
+      - plugin: sqlc-gen-rust
+        out: crates/carabiner-store/src/rusqlite
+        options:
+          db_crate: rusqlite

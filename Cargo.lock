@@ -112,6 +112,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "carabiner-store"
+version = "0.1.0"
+dependencies = [
+ "carabiner-activitypub",
+ "carabiner-domain",
+ "carabiner-job-queue",
+ "carabiner-migrator",
+ "carabiner-rusqlite",
+ "carabiner-test-db",
+ "deadpool-postgres",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "test-context",
+ "tokio",
+]
+
+[[package]]
 name = "carabiner-test-db"
 version = "0.1.0"
 dependencies = [

@@ -17,6 +17,7 @@ let
       (craneLib.fileset.commonCargoSources root)
       ../crates/carabiner-migrator/tests
       ../crates/carabiner-job-queue/migrations
+      ../crates/carabiner-store/migrations
     ];
   };
 

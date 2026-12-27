@@ -16,6 +16,7 @@ carabiner-rusqlite = { path = "crates/carabiner-rusqlite" }
 carabiner-job-queue = { path = "crates/carabiner-job-queue" }
 carabiner-domain = { path = "crates/carabiner-domain" }
 carabiner-activitypub = { path = "crates/carabiner-activitypub" }
+carabiner-store = { path = "crates/carabiner-store" }
 carabiner-test-db = { path = "crates/carabiner-test-db" }
 
 tokio = "1.55.0"

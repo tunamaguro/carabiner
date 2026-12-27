@@ -1,0 +1,22 @@
+[package]
+name = "carabiner-store"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+carabiner-activitypub = { workspace = true }
+carabiner-domain = { workspace = true }
+carabiner-job-queue = { workspace = true }
+carabiner-migrator = { workspace = true }
+carabiner-rusqlite = { workspace = true }
+deadpool-postgres = { workspace = true }
+rusqlite = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+carabiner-test-db = { workspace = true }
+test-context = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt", "time"] }

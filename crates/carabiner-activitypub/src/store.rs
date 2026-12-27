@@ -51,7 +51,7 @@ pub trait FederationStore: Send + Sync {
 
     /// `account` のフォロワーがいる他のサーバーの inbox を、重複なく返す
     ///
-    /// 共有の inbox があるサーバーには、共有の inbox だけを返す。承認待ちは含まない。
+    /// 共有の inbox を公開しているアカウントには、共有の inbox を使う。承認待ちは含まない。
     fn follower_inboxes(&self, account: AccountId) -> BoxFuture<'_, Result<Vec<String>, Failure>>;
 
     /// 他のサーバーから届いたフォローの申請の URI を覚える。申請し直されたら新しい URI に置き換える。
