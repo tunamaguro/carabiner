@@ -113,7 +113,7 @@ fn read_migrations(dir: &str) -> Result<Vec<MigrationFile>, String> {
     let mut files = Vec::new();
     for entry in entries {
         let path = entry.path();
-        if !path.is_file() || path.extension().is_none_or(|ext| ext != "sql") {
+        if path.is_dir() || path.extension().is_none_or(|ext| ext != "sql") {
             continue;
         }
 
