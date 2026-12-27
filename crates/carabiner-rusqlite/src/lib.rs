@@ -19,7 +19,6 @@ enum Message {
 #[derive(Debug, Clone)]
 pub struct AsyncConnection {
     messages: mpsc::Sender<Message>,
-    /// dropで`join`するとtokioのスレッドを止めるため、保持するだけにする
     _thread: Arc<JoinHandle<()>>,
 }
 
@@ -37,9 +36,7 @@ impl AsyncConnection {
                 for message in queue {
                     match message {
                         Message::Run(task) => {
-                            // 戻り値のdropなどがpanicしてスレッドが終わると、
-                            // 以後の`call`がすべて失敗する
-                            let _ = catch_unwind(AssertUnwindSafe(|| task(&mut conn)));
+                            let _panic_in_drop = catch_unwind(AssertUnwindSafe(|| task(&mut conn)));
                         }
                         Message::Close(reply) => {
                             let _ = reply.send(conn.close().map_err(|(_, e)| e));
@@ -103,11 +100,10 @@ impl AsyncConnection {
         if self.messages.send(Message::Close(reply)).is_err() {
             return Ok(());
         }
-        // 返信がないのは、先に送られた`Close`でスレッドが終わったとき
-        result
-            .await
-            .unwrap_or(Ok(()))
-            .map_err(|e| Error(Kind::Close(e)))
+        match result.await {
+            Ok(closed) => closed.map_err(|e| Error(Kind::Close(e))),
+            Err(_already_closed) => Ok(()),
+        }
     }
 }
 
@@ -117,7 +113,6 @@ pub struct Error(Kind);
 
 #[derive(Debug)]
 enum Kind {
-    /// panicのメッセージ。文字列でなければ`None`
     Panicked(Option<String>),
     Closed,
     Close(rusqlite::Error),

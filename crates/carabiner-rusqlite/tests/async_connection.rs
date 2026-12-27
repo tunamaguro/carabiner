@@ -29,8 +29,12 @@ async fn ids(db: &AsyncConnection) -> Vec<i64> {
     .expect("cannot read ids")
 }
 
-/// 1を挿入する`call`を始め、挿入の直前で止める。戻り値の`Sender`に送ると再開する。
-async fn start_paused_insert(db: &AsyncConnection) -> (JoinHandle<()>, mpsc::Sender<()>) {
+struct PausedInsert {
+    call: JoinHandle<()>,
+    resume: mpsc::Sender<()>,
+}
+
+async fn start_paused_insert(db: &AsyncConnection, id: i64) -> PausedInsert {
     let (started, on_started) = oneshot::channel();
     let (resume, on_resume) = mpsc::channel();
     let db = db.clone();
@@ -38,14 +42,14 @@ async fn start_paused_insert(db: &AsyncConnection) -> (JoinHandle<()>, mpsc::Sen
         db.call(move |conn| {
             started.send(()).expect("the test must wait for the start");
             on_resume.recv().expect("the test must resume the call");
-            conn.execute("INSERT INTO runs VALUES (1)", [])
+            conn.execute("INSERT INTO runs VALUES (?1)", [id])
                 .expect("cannot insert the row");
         })
         .await
         .expect("the closure must not panic");
     });
     on_started.await.expect("the call must start");
-    (call, resume)
+    PausedInsert { call, resume }
 }
 
 #[tokio::test]
@@ -60,11 +64,11 @@ async fn calls_run_in_order() {
 #[tokio::test]
 async fn started_call_finishes_after_its_future_is_dropped() {
     let db = open();
-    let (call, resume) = start_paused_insert(&db).await;
+    let paused = start_paused_insert(&db, 1).await;
 
-    call.abort();
-    assert!(call.await.unwrap_err().is_cancelled());
-    resume.send(()).unwrap();
+    paused.call.abort();
+    assert!(paused.call.await.unwrap_err().is_cancelled());
+    paused.resume.send(()).unwrap();
 
     assert_eq!(ids(&db).await, [1]);
 }
@@ -72,14 +76,14 @@ async fn started_call_finishes_after_its_future_is_dropped() {
 #[tokio::test]
 async fn waiting_call_is_skipped_after_its_future_is_dropped() {
     let db = open();
-    let (_call, resume) = start_paused_insert(&db).await;
+    let paused = start_paused_insert(&db, 1).await;
 
     tokio::select! {
         biased;
         () = insert(&db, 2) => panic!("the call must wait for the paused one"),
         () = std::future::ready(()) => {}
     }
-    resume.send(()).unwrap();
+    paused.resume.send(()).unwrap();
 
     assert_eq!(ids(&db).await, [1]);
 }
@@ -122,7 +126,7 @@ async fn panic_while_dropping_a_value_leaves_the_connection_usable() {
 #[tokio::test]
 async fn close_waits_for_accepted_calls() {
     let db = open();
-    let (call, resume) = start_paused_insert(&db).await;
+    let paused = start_paused_insert(&db, 1).await;
 
     let mut close = std::pin::pin!(db.close());
     tokio::select! {
@@ -130,10 +134,10 @@ async fn close_waits_for_accepted_calls() {
         _ = &mut close => panic!("close must wait for the paused call"),
         () = std::future::ready(()) => {}
     }
-    resume.send(()).unwrap();
+    paused.resume.send(()).unwrap();
 
     close.await.unwrap();
-    call.await.expect("the accepted call must finish");
+    paused.call.await.expect("the accepted call must finish");
 }
 
 #[tokio::test]
