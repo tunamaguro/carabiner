@@ -101,3 +101,20 @@ async fn panic_becomes_an_error_and_leaves_the_connection_usable() {
     insert(&db, 2).await;
     assert_eq!(ids(&db).await, [2]);
 }
+
+#[tokio::test]
+async fn panic_while_dropping_a_value_leaves_the_connection_usable() {
+    struct PanicOnDrop;
+    impl Drop for PanicOnDrop {
+        fn drop(&mut self) {
+            panic!("panic in drop");
+        }
+    }
+    let db = open();
+
+    let result = db.call(|_| std::panic::panic_any(PanicOnDrop)).await;
+    assert!(result.is_err());
+
+    insert(&db, 1).await;
+    assert_eq!(ids(&db).await, [1]);
+}

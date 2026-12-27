@@ -30,7 +30,9 @@ impl AsyncConnection {
             .name("rusqlite".to_owned())
             .spawn(move || {
                 for task in queue {
-                    task(&mut conn);
+                    // `call`が受け止めないpanic（戻り値のdropなど）でスレッドが終わると、
+                    // 以後の呼び出しがすべて失敗する
+                    let _ = catch_unwind(AssertUnwindSafe(|| task(&mut conn)));
                 }
             })
             .expect("cannot spawn the SQLite thread");
@@ -43,11 +45,11 @@ impl AsyncConnection {
     /// 接続を保持するスレッドで`f`を実行し、その戻り値を`Ok`で返す
     ///
     /// Futureを途中でdropすると、まだ始まっていない`f`は実行しない。
-    /// 始まっていれば最後まで実行し、戻り値を捨てる。
+    /// 始まっていれば最後まで実行し、戻り値を捨てる。ただし、プロセスが終わると途中で止まる。
     ///
     /// # Errors
     ///
-    /// `f`がpanicするとエラーを返す。接続はその後も使える。
+    /// `f`がpanicするなどして戻り値を得られないと、エラーを返す。接続はその後も使える。
     pub async fn call<F, R>(&self, f: F) -> Result<R, Error>
     where
         F: FnOnce(&mut rusqlite::Connection) -> R + Send + 'static,
@@ -58,12 +60,11 @@ impl AsyncConnection {
             if reply.is_closed() {
                 return;
             }
-            // panicでスレッドが終わると、以後の呼び出しがすべて失敗する
             let outcome = catch_unwind(AssertUnwindSafe(|| f(conn))).map_err(Error::panicked);
             let _ = reply.send(outcome);
         });
-        self.tasks.send(task).map_err(|_| Error(Kind::Stopped))?;
-        result.await.unwrap_or(Err(Error(Kind::Stopped)))
+        self.tasks.send(task).map_err(|_| Error(Kind::NoReply))?;
+        result.await.unwrap_or(Err(Error(Kind::NoReply)))
     }
 }
 
@@ -75,7 +76,7 @@ pub struct Error(Kind);
 enum Kind {
     /// panicのメッセージ。文字列でなければ`None`
     Panicked(Option<String>),
-    Stopped,
+    NoReply,
 }
 
 impl Error {
@@ -98,7 +99,7 @@ impl fmt::Display for Error {
         match &self.0 {
             Kind::Panicked(Some(message)) => write!(f, "the closure panicked: {message}"),
             Kind::Panicked(None) => write!(f, "the closure panicked"),
-            Kind::Stopped => write!(f, "the SQLite thread has stopped"),
+            Kind::NoReply => write!(f, "the SQLite thread did not return a result"),
         }
     }
 }

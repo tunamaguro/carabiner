@@ -24,6 +24,7 @@ async fn create_author(
 - `call`はクロージャの戻り値を`Ok`で返す。クロージャが`Result`を返すなら、上の例のように`?`を2回書く。
 - `AsyncConnection`を`clone`しても、同じ接続を使う。
 - クロージャは1つずつ、受け付けた順に実行する。
-- `call`のFutureを途中でdropすると、まだ始まっていないクロージャは実行しない。始まっていれば最後まで実行する。
+- `call`のFutureを途中でdropすると、まだ始まっていないクロージャは実行しない。始まっていれば最後まで実行する。ただし、プロセスが終わると途中で止まる。
 - クロージャがpanicすると、`call`は`carabiner_rusqlite::Error`を返す。接続はその後も使える。
+- トランザクションは`conn.transaction()`で始める。SQLの`BEGIN`で始めると、クロージャがpanicやエラーで抜けたときに開いたまま残る。
 - 最後の`AsyncConnection`をdropすると接続を閉じる。dropは閉じ終わるのを待たない。
