@@ -75,6 +75,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "carabiner-rusqlite"
+version = "0.1.0"
+dependencies = [
+ "rusqlite",
+ "tokio",
+]
+
+[[package]]
 name = "carabiner-test-db"
 version = "0.1.0"
 dependencies = [

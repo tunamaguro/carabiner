@@ -1,0 +1,104 @@
+use std::sync::mpsc;
+
+use carabiner_rusqlite::AsyncConnection;
+use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
+
+fn open() -> AsyncConnection {
+    let conn = rusqlite::Connection::open_in_memory().expect("cannot open an in-memory database");
+    conn.execute_batch("CREATE TABLE runs (id INT)")
+        .expect("cannot create the table");
+    AsyncConnection::new(conn)
+}
+
+async fn insert(db: &AsyncConnection, id: i64) {
+    db.call(move |conn| conn.execute("INSERT INTO runs VALUES (?1)", [id]))
+        .await
+        .expect("cannot insert the row");
+}
+
+async fn ids(db: &AsyncConnection) -> Vec<i64> {
+    db.call(|conn| {
+        conn.prepare("SELECT id FROM runs ORDER BY rowid")?
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()
+    })
+    .await
+    .expect("cannot read ids")
+}
+
+/// 1を挿入する`call`を始め、挿入の直前で止める。戻り値の`Sender`に送ると再開する。
+async fn start_paused_insert(db: &AsyncConnection) -> (JoinHandle<()>, mpsc::Sender<()>) {
+    let (started, on_started) = oneshot::channel();
+    let (resume, on_resume) = mpsc::channel();
+    let db = db.clone();
+    let call = tokio::spawn(async move {
+        db.call(move |conn| {
+            started.send(()).expect("the test must wait for the start");
+            on_resume.recv().expect("the test must resume the call");
+            conn.execute("INSERT INTO runs VALUES (1)", [])
+                .expect("cannot insert the row");
+        })
+        .await;
+    });
+    on_started.await.expect("the call must start");
+    (call, resume)
+}
+
+#[tokio::test]
+async fn calls_run_in_order() {
+    let db = open();
+
+    tokio::join!(insert(&db, 1), insert(&db, 2), insert(&db, 3));
+
+    assert_eq!(ids(&db).await, [1, 2, 3]);
+}
+
+#[tokio::test]
+async fn started_call_finishes_after_its_future_is_dropped() {
+    let db = open();
+    let (call, resume) = start_paused_insert(&db).await;
+
+    call.abort();
+    assert!(call.await.unwrap_err().is_cancelled());
+    resume.send(()).unwrap();
+
+    assert_eq!(ids(&db).await, [1]);
+}
+
+#[tokio::test]
+async fn waiting_call_is_skipped_after_its_future_is_dropped() {
+    let db = open();
+    let (_call, resume) = start_paused_insert(&db).await;
+
+    tokio::select! {
+        biased;
+        () = insert(&db, 2) => panic!("the call must wait for the paused one"),
+        () = std::future::ready(()) => {}
+    }
+    resume.send(()).unwrap();
+
+    assert_eq!(ids(&db).await, [1]);
+}
+
+#[tokio::test]
+async fn panic_reaches_the_caller_and_leaves_the_connection_usable() {
+    let db = open();
+
+    let call = tokio::spawn({
+        let db = db.clone();
+        async move {
+            db.call(|conn| {
+                let tx = conn.transaction().expect("cannot begin a transaction");
+                tx.execute("INSERT INTO runs VALUES (1)", [])
+                    .expect("cannot insert the row");
+                panic!("panic in the closure");
+            })
+            .await
+        }
+    });
+    assert!(call.await.unwrap_err().is_panic());
+
+    insert(&db, 2).await;
+    assert_eq!(ids(&db).await, [2]);
+}
