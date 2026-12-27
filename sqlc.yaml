@@ -12,7 +12,7 @@ sql:
       - plugin: sqlc-gen-rust
         out: crates/carabiner-job-queue/src/postgres
         options:
-          db_crate: tokio-postgres
+          db_crate: deadpool-postgres
   - schema: crates/carabiner-job-queue/schema/rusqlite.sql
     queries: crates/carabiner-job-queue/queries/rusqlite.sql
     engine: sqlite

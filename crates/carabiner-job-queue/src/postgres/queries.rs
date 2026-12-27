@@ -2,7 +2,7 @@
 //! sqlc version: v1.31.1
 //! sqlc-gen-rust version: v0.1.16
 
-use tokio_postgres::types::ToSql;
+use deadpool_postgres::tokio_postgres::types::ToSql;
 pub struct EnqueueJob<'a> {
     queue_name: &'a str,
     payload: &'a [u8],
@@ -32,23 +32,26 @@ ON CONFLICT (unique_key) WHERE state = 'waiting' DO UPDATE SET unique_key = excl
 impl<'a> EnqueueJob<'a> {
     pub async fn execute(
         &self,
-        client: &impl tokio_postgres::GenericClient,
-    ) -> Result<u64, tokio_postgres::Error> {
+        client: &impl deadpool_postgres::GenericClient,
+    ) -> Result<u64, deadpool_postgres::tokio_postgres::Error> {
         let stmt = self.prepare(client).await?;
         self.execute_prepared(client, &stmt).await
     }
     pub async fn execute_prepared(
         &self,
-        client: &impl tokio_postgres::GenericClient,
-        stmt: &tokio_postgres::Statement,
-    ) -> Result<u64, tokio_postgres::Error> {
+        client: &impl deadpool_postgres::GenericClient,
+        stmt: &deadpool_postgres::tokio_postgres::Statement,
+    ) -> Result<u64, deadpool_postgres::tokio_postgres::Error> {
         client.execute(stmt, &self.as_params()).await
     }
     pub async fn prepare(
         &self,
-        client: &impl tokio_postgres::GenericClient,
-    ) -> Result<tokio_postgres::Statement, tokio_postgres::Error> {
-        client.prepare(self.query_str()).await
+        client: &impl deadpool_postgres::GenericClient,
+    ) -> Result<
+        deadpool_postgres::tokio_postgres::Statement,
+        deadpool_postgres::tokio_postgres::Error,
+    > {
+        client.prepare_cached(self.query_str()).await
     }
     pub fn as_params(&self) -> [&(dyn ToSql + Sync); 6] {
         [
@@ -296,7 +299,9 @@ pub struct ClaimJobsRow {
     pub payload: Vec<u8>,
 }
 impl ClaimJobsRow {
-    pub fn from_row(row: &tokio_postgres::Row) -> Result<Self, tokio_postgres::Error> {
+    pub fn from_row(
+        row: &deadpool_postgres::tokio_postgres::Row,
+    ) -> Result<Self, deadpool_postgres::tokio_postgres::Error> {
         Ok(Self {
             id: row.try_get(0)?,
             state: row.try_get(1)?,
@@ -339,39 +344,48 @@ RETURNING job.id, job.state, job.attempts, job.max_attempts, job.timeout_ms, job
 impl<'a> ClaimJobs<'a> {
     pub async fn query_stream(
         &self,
-        client: &impl tokio_postgres::GenericClient,
-    ) -> Result<tokio_postgres::RowStream, tokio_postgres::Error> {
+        client: &impl deadpool_postgres::GenericClient,
+    ) -> Result<
+        deadpool_postgres::tokio_postgres::RowStream,
+        deadpool_postgres::tokio_postgres::Error,
+    > {
         let stmt = self.prepare(client).await?;
         self.query_stream_prepared(client, &stmt).await
     }
     pub async fn query_stream_prepared(
         &self,
-        client: &impl tokio_postgres::GenericClient,
-        stmt: &tokio_postgres::Statement,
-    ) -> Result<tokio_postgres::RowStream, tokio_postgres::Error> {
+        client: &impl deadpool_postgres::GenericClient,
+        stmt: &deadpool_postgres::tokio_postgres::Statement,
+    ) -> Result<
+        deadpool_postgres::tokio_postgres::RowStream,
+        deadpool_postgres::tokio_postgres::Error,
+    > {
         let st = client.query_raw(stmt, self.as_params()).await?;
         Ok(st)
     }
     pub async fn query_many(
         &self,
-        client: &impl tokio_postgres::GenericClient,
-    ) -> Result<Vec<ClaimJobsRow>, tokio_postgres::Error> {
+        client: &impl deadpool_postgres::GenericClient,
+    ) -> Result<Vec<ClaimJobsRow>, deadpool_postgres::tokio_postgres::Error> {
         let stmt = self.prepare(client).await?;
         self.query_many_prepared(client, &stmt).await
     }
     pub async fn query_many_prepared(
         &self,
-        client: &impl tokio_postgres::GenericClient,
-        stmt: &tokio_postgres::Statement,
-    ) -> Result<Vec<ClaimJobsRow>, tokio_postgres::Error> {
+        client: &impl deadpool_postgres::GenericClient,
+        stmt: &deadpool_postgres::tokio_postgres::Statement,
+    ) -> Result<Vec<ClaimJobsRow>, deadpool_postgres::tokio_postgres::Error> {
         let rows = client.query(stmt, &self.as_params()).await?;
         rows.into_iter().map(|r| ClaimJobsRow::from_row(&r)).collect()
     }
     pub async fn prepare(
         &self,
-        client: &impl tokio_postgres::GenericClient,
-    ) -> Result<tokio_postgres::Statement, tokio_postgres::Error> {
-        client.prepare(self.query_str()).await
+        client: &impl deadpool_postgres::GenericClient,
+    ) -> Result<
+        deadpool_postgres::tokio_postgres::Statement,
+        deadpool_postgres::tokio_postgres::Error,
+    > {
+        client.prepare_cached(self.query_str()).await
     }
     pub fn as_params(&self) -> [&(dyn ToSql + Sync); 4] {
         [&self.reclaim_delay_ms, &self.lost_run_cause, &self.queue_name, &self.max_jobs]
@@ -489,23 +503,26 @@ WHERE job.id = $2 AND job.attempts = $3 AND job.state = 'running'";
 impl ExtendRun {
     pub async fn execute(
         &self,
-        client: &impl tokio_postgres::GenericClient,
-    ) -> Result<u64, tokio_postgres::Error> {
+        client: &impl deadpool_postgres::GenericClient,
+    ) -> Result<u64, deadpool_postgres::tokio_postgres::Error> {
         let stmt = self.prepare(client).await?;
         self.execute_prepared(client, &stmt).await
     }
     pub async fn execute_prepared(
         &self,
-        client: &impl tokio_postgres::GenericClient,
-        stmt: &tokio_postgres::Statement,
-    ) -> Result<u64, tokio_postgres::Error> {
+        client: &impl deadpool_postgres::GenericClient,
+        stmt: &deadpool_postgres::tokio_postgres::Statement,
+    ) -> Result<u64, deadpool_postgres::tokio_postgres::Error> {
         client.execute(stmt, &self.as_params()).await
     }
     pub async fn prepare(
         &self,
-        client: &impl tokio_postgres::GenericClient,
-    ) -> Result<tokio_postgres::Statement, tokio_postgres::Error> {
-        client.prepare(self.query_str()).await
+        client: &impl deadpool_postgres::GenericClient,
+    ) -> Result<
+        deadpool_postgres::tokio_postgres::Statement,
+        deadpool_postgres::tokio_postgres::Error,
+    > {
+        client.prepare_cached(self.query_str()).await
     }
     pub fn as_params(&self) -> [&(dyn ToSql + Sync); 3] {
         [&self.reclaim_delay_ms, &self.id, &self.attempt]
@@ -590,23 +607,26 @@ WHERE job.id = $1 AND job.attempts = $2 AND job.state = 'running'";
 impl CompleteRun {
     pub async fn execute(
         &self,
-        client: &impl tokio_postgres::GenericClient,
-    ) -> Result<u64, tokio_postgres::Error> {
+        client: &impl deadpool_postgres::GenericClient,
+    ) -> Result<u64, deadpool_postgres::tokio_postgres::Error> {
         let stmt = self.prepare(client).await?;
         self.execute_prepared(client, &stmt).await
     }
     pub async fn execute_prepared(
         &self,
-        client: &impl tokio_postgres::GenericClient,
-        stmt: &tokio_postgres::Statement,
-    ) -> Result<u64, tokio_postgres::Error> {
+        client: &impl deadpool_postgres::GenericClient,
+        stmt: &deadpool_postgres::tokio_postgres::Statement,
+    ) -> Result<u64, deadpool_postgres::tokio_postgres::Error> {
         client.execute(stmt, &self.as_params()).await
     }
     pub async fn prepare(
         &self,
-        client: &impl tokio_postgres::GenericClient,
-    ) -> Result<tokio_postgres::Statement, tokio_postgres::Error> {
-        client.prepare(self.query_str()).await
+        client: &impl deadpool_postgres::GenericClient,
+    ) -> Result<
+        deadpool_postgres::tokio_postgres::Statement,
+        deadpool_postgres::tokio_postgres::Error,
+    > {
+        client.prepare_cached(self.query_str()).await
     }
     pub fn as_params(&self) -> [&(dyn ToSql + Sync); 2] {
         [&self.id, &self.attempt]
@@ -673,23 +693,26 @@ WHERE job.id = $2 AND job.attempts = $3 AND job.state = 'running'";
 impl RetryRun {
     pub async fn execute(
         &self,
-        client: &impl tokio_postgres::GenericClient,
-    ) -> Result<u64, tokio_postgres::Error> {
+        client: &impl deadpool_postgres::GenericClient,
+    ) -> Result<u64, deadpool_postgres::tokio_postgres::Error> {
         let stmt = self.prepare(client).await?;
         self.execute_prepared(client, &stmt).await
     }
     pub async fn execute_prepared(
         &self,
-        client: &impl tokio_postgres::GenericClient,
-        stmt: &tokio_postgres::Statement,
-    ) -> Result<u64, tokio_postgres::Error> {
+        client: &impl deadpool_postgres::GenericClient,
+        stmt: &deadpool_postgres::tokio_postgres::Statement,
+    ) -> Result<u64, deadpool_postgres::tokio_postgres::Error> {
         client.execute(stmt, &self.as_params()).await
     }
     pub async fn prepare(
         &self,
-        client: &impl tokio_postgres::GenericClient,
-    ) -> Result<tokio_postgres::Statement, tokio_postgres::Error> {
-        client.prepare(self.query_str()).await
+        client: &impl deadpool_postgres::GenericClient,
+    ) -> Result<
+        deadpool_postgres::tokio_postgres::Statement,
+        deadpool_postgres::tokio_postgres::Error,
+    > {
+        client.prepare_cached(self.query_str()).await
     }
     pub fn as_params(&self) -> [&(dyn ToSql + Sync); 3] {
         [&self.delay_ms, &self.id, &self.attempt]
@@ -762,23 +785,26 @@ WHERE job.id = $2 AND job.attempts = $3 AND job.state = 'running'";
 impl<'a> FailRun<'a> {
     pub async fn execute(
         &self,
-        client: &impl tokio_postgres::GenericClient,
-    ) -> Result<u64, tokio_postgres::Error> {
+        client: &impl deadpool_postgres::GenericClient,
+    ) -> Result<u64, deadpool_postgres::tokio_postgres::Error> {
         let stmt = self.prepare(client).await?;
         self.execute_prepared(client, &stmt).await
     }
     pub async fn execute_prepared(
         &self,
-        client: &impl tokio_postgres::GenericClient,
-        stmt: &tokio_postgres::Statement,
-    ) -> Result<u64, tokio_postgres::Error> {
+        client: &impl deadpool_postgres::GenericClient,
+        stmt: &deadpool_postgres::tokio_postgres::Statement,
+    ) -> Result<u64, deadpool_postgres::tokio_postgres::Error> {
         client.execute(stmt, &self.as_params()).await
     }
     pub async fn prepare(
         &self,
-        client: &impl tokio_postgres::GenericClient,
-    ) -> Result<tokio_postgres::Statement, tokio_postgres::Error> {
-        client.prepare(self.query_str()).await
+        client: &impl deadpool_postgres::GenericClient,
+    ) -> Result<
+        deadpool_postgres::tokio_postgres::Statement,
+        deadpool_postgres::tokio_postgres::Error,
+    > {
+        client.prepare_cached(self.query_str()).await
     }
     pub fn as_params(&self) -> [&(dyn ToSql + Sync); 3] {
         [&self.cause, &self.id, &self.attempt]
@@ -844,7 +870,9 @@ pub struct ListFailedJobsRow {
     pub failed_at: std::time::SystemTime,
 }
 impl ListFailedJobsRow {
-    pub fn from_row(row: &tokio_postgres::Row) -> Result<Self, tokio_postgres::Error> {
+    pub fn from_row(
+        row: &deadpool_postgres::tokio_postgres::Row,
+    ) -> Result<Self, deadpool_postgres::tokio_postgres::Error> {
         Ok(Self {
             id: row.try_get(0)?,
             queue_name: row.try_get(1)?,
@@ -871,39 +899,48 @@ LIMIT $1::bigint";
 impl ListFailedJobs {
     pub async fn query_stream(
         &self,
-        client: &impl tokio_postgres::GenericClient,
-    ) -> Result<tokio_postgres::RowStream, tokio_postgres::Error> {
+        client: &impl deadpool_postgres::GenericClient,
+    ) -> Result<
+        deadpool_postgres::tokio_postgres::RowStream,
+        deadpool_postgres::tokio_postgres::Error,
+    > {
         let stmt = self.prepare(client).await?;
         self.query_stream_prepared(client, &stmt).await
     }
     pub async fn query_stream_prepared(
         &self,
-        client: &impl tokio_postgres::GenericClient,
-        stmt: &tokio_postgres::Statement,
-    ) -> Result<tokio_postgres::RowStream, tokio_postgres::Error> {
+        client: &impl deadpool_postgres::GenericClient,
+        stmt: &deadpool_postgres::tokio_postgres::Statement,
+    ) -> Result<
+        deadpool_postgres::tokio_postgres::RowStream,
+        deadpool_postgres::tokio_postgres::Error,
+    > {
         let st = client.query_raw(stmt, self.as_params()).await?;
         Ok(st)
     }
     pub async fn query_many(
         &self,
-        client: &impl tokio_postgres::GenericClient,
-    ) -> Result<Vec<ListFailedJobsRow>, tokio_postgres::Error> {
+        client: &impl deadpool_postgres::GenericClient,
+    ) -> Result<Vec<ListFailedJobsRow>, deadpool_postgres::tokio_postgres::Error> {
         let stmt = self.prepare(client).await?;
         self.query_many_prepared(client, &stmt).await
     }
     pub async fn query_many_prepared(
         &self,
-        client: &impl tokio_postgres::GenericClient,
-        stmt: &tokio_postgres::Statement,
-    ) -> Result<Vec<ListFailedJobsRow>, tokio_postgres::Error> {
+        client: &impl deadpool_postgres::GenericClient,
+        stmt: &deadpool_postgres::tokio_postgres::Statement,
+    ) -> Result<Vec<ListFailedJobsRow>, deadpool_postgres::tokio_postgres::Error> {
         let rows = client.query(stmt, &self.as_params()).await?;
         rows.into_iter().map(|r| ListFailedJobsRow::from_row(&r)).collect()
     }
     pub async fn prepare(
         &self,
-        client: &impl tokio_postgres::GenericClient,
-    ) -> Result<tokio_postgres::Statement, tokio_postgres::Error> {
-        client.prepare(self.query_str()).await
+        client: &impl deadpool_postgres::GenericClient,
+    ) -> Result<
+        deadpool_postgres::tokio_postgres::Statement,
+        deadpool_postgres::tokio_postgres::Error,
+    > {
+        client.prepare_cached(self.query_str()).await
     }
     pub fn as_params(&self) -> [&(dyn ToSql + Sync); 1] {
         [&self.max_jobs]
@@ -972,23 +1009,26 @@ FROM job";
 impl RetryFailedJob {
     pub async fn execute(
         &self,
-        client: &impl tokio_postgres::GenericClient,
-    ) -> Result<u64, tokio_postgres::Error> {
+        client: &impl deadpool_postgres::GenericClient,
+    ) -> Result<u64, deadpool_postgres::tokio_postgres::Error> {
         let stmt = self.prepare(client).await?;
         self.execute_prepared(client, &stmt).await
     }
     pub async fn execute_prepared(
         &self,
-        client: &impl tokio_postgres::GenericClient,
-        stmt: &tokio_postgres::Statement,
-    ) -> Result<u64, tokio_postgres::Error> {
+        client: &impl deadpool_postgres::GenericClient,
+        stmt: &deadpool_postgres::tokio_postgres::Statement,
+    ) -> Result<u64, deadpool_postgres::tokio_postgres::Error> {
         client.execute(stmt, &self.as_params()).await
     }
     pub async fn prepare(
         &self,
-        client: &impl tokio_postgres::GenericClient,
-    ) -> Result<tokio_postgres::Statement, tokio_postgres::Error> {
-        client.prepare(self.query_str()).await
+        client: &impl deadpool_postgres::GenericClient,
+    ) -> Result<
+        deadpool_postgres::tokio_postgres::Statement,
+        deadpool_postgres::tokio_postgres::Error,
+    > {
+        client.prepare_cached(self.query_str()).await
     }
     pub fn as_params(&self) -> [&(dyn ToSql + Sync); 1] {
         [&self.id]
@@ -1035,23 +1075,26 @@ WHERE state = 'failed' AND failed_at <= now() - $1::bigint * interval '1 millise
 impl DeleteOldFailedJobs {
     pub async fn execute(
         &self,
-        client: &impl tokio_postgres::GenericClient,
-    ) -> Result<u64, tokio_postgres::Error> {
+        client: &impl deadpool_postgres::GenericClient,
+    ) -> Result<u64, deadpool_postgres::tokio_postgres::Error> {
         let stmt = self.prepare(client).await?;
         self.execute_prepared(client, &stmt).await
     }
     pub async fn execute_prepared(
         &self,
-        client: &impl tokio_postgres::GenericClient,
-        stmt: &tokio_postgres::Statement,
-    ) -> Result<u64, tokio_postgres::Error> {
+        client: &impl deadpool_postgres::GenericClient,
+        stmt: &deadpool_postgres::tokio_postgres::Statement,
+    ) -> Result<u64, deadpool_postgres::tokio_postgres::Error> {
         client.execute(stmt, &self.as_params()).await
     }
     pub async fn prepare(
         &self,
-        client: &impl tokio_postgres::GenericClient,
-    ) -> Result<tokio_postgres::Statement, tokio_postgres::Error> {
-        client.prepare(self.query_str()).await
+        client: &impl deadpool_postgres::GenericClient,
+    ) -> Result<
+        deadpool_postgres::tokio_postgres::Statement,
+        deadpool_postgres::tokio_postgres::Error,
+    > {
+        client.prepare_cached(self.query_str()).await
     }
     pub fn as_params(&self) -> [&(dyn ToSql + Sync); 1] {
         [&self.age_ms]

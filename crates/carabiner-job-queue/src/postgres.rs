@@ -34,7 +34,7 @@ impl PgQueue {
     /// 同じ [`NewJob::unique_key`] のジョブが待っていれば、そのジョブは `tx` が終わるまで始まらない。
     /// ほかのトランザクションが同じキーを登録していれば、それが終わるまで待つ。
     pub async fn enqueue_tx(
-        tx: &tokio_postgres::Transaction<'_>,
+        tx: &deadpool_postgres::Transaction<'_>,
         job: NewJob,
     ) -> Result<(), Error> {
         insert(tx, &job).await
@@ -45,7 +45,7 @@ impl PgQueue {
     }
 }
 
-async fn insert(client: &impl tokio_postgres::GenericClient, job: &NewJob) -> Result<(), Error> {
+async fn insert(client: &impl deadpool_postgres::GenericClient, job: &NewJob) -> Result<(), Error> {
     job.check_supported()?;
     queries::EnqueueJob::builder()
         .queue_name(job.queue_name)
@@ -63,7 +63,7 @@ async fn insert(client: &impl tokio_postgres::GenericClient, job: &NewJob) -> Re
 
 impl crate::Enqueue for PgQueue {
     fn enqueue(&self, job: NewJob) -> BoxFuture<'_, Result<(), Error>> {
-        Box::pin(async move { insert(&**self.client().await?, &job).await })
+        Box::pin(async move { insert(&self.client().await?, &job).await })
     }
 }
 
@@ -73,7 +73,7 @@ impl crate::JobStore for PgQueue {
             let rows = queries::ListFailedJobs::builder()
                 .max_jobs(limit.into())
                 .build()
-                .query_many(&**self.client().await?)
+                .query_many(&self.client().await?)
                 .await
                 .map_err(Error::database)?;
             Ok(rows
@@ -95,7 +95,7 @@ impl crate::JobStore for PgQueue {
             queries::RetryFailedJob::builder()
                 .id(id)
                 .build()
-                .execute(&**self.client().await?)
+                .execute(&self.client().await?)
                 .await
                 .map(|inserted| inserted > 0)
                 .map_err(Error::database)
@@ -107,7 +107,7 @@ impl crate::JobStore for PgQueue {
             queries::DeleteOldFailedJobs::builder()
                 .age_ms(saturating_ceil_millis(age))
                 .build()
-                .execute(&**self.client().await?)
+                .execute(&self.client().await?)
                 .await
                 .map_err(Error::database)?;
             Ok(())
@@ -122,19 +122,13 @@ impl crate::RunStore for PgQueue {
         max_jobs: usize,
     ) -> BoxFuture<'_, Result<Vec<ClaimedJob>, Error>> {
         Box::pin(async move {
-            let client = self.client().await?;
-            let query = queries::ClaimJobs::builder()
+            let rows = queries::ClaimJobs::builder()
                 .queue_name(queue_name)
                 .max_jobs(max_jobs.try_into().unwrap_or(i64::MAX))
                 .reclaim_delay_ms(saturating_ceil_millis(crate::RECLAIM_DELAY_AFTER_TIMEOUT))
                 .lost_run_cause(crate::LOST_RUN_CAUSE)
-                .build();
-            let statement = client
-                .prepare_cached(query.query_str())
-                .await
-                .map_err(Error::database)?;
-            let rows = query
-                .query_many_prepared(&**client, &statement)
+                .build()
+                .query_many(&self.client().await?)
                 .await
                 .map_err(Error::database)?;
             Ok(rows
@@ -160,7 +154,7 @@ impl crate::RunStore for PgQueue {
                 .id(run.job_id)
                 .attempt(run.attempt.into())
                 .build()
-                .execute(&**self.client().await?)
+                .execute(&self.client().await?)
                 .await
                 .map_err(Error::database)?;
             Error::taken_over_if(updated == 0)
@@ -176,7 +170,7 @@ impl crate::RunStore for PgQueue {
                         .id(run.job_id)
                         .attempt(run.attempt.into())
                         .build()
-                        .execute(&**client)
+                        .execute(&client)
                         .await
                 }
                 Outcome::Retry { after } => {
@@ -185,7 +179,7 @@ impl crate::RunStore for PgQueue {
                         .id(run.job_id)
                         .attempt(run.attempt.into())
                         .build()
-                        .execute(&**client)
+                        .execute(&client)
                         .await
                 }
                 Outcome::Failed { cause } => {
@@ -195,7 +189,7 @@ impl crate::RunStore for PgQueue {
                         .id(run.job_id)
                         .attempt(run.attempt.into())
                         .build()
-                        .execute(&**client)
+                        .execute(&client)
                         .await
                 }
             };
