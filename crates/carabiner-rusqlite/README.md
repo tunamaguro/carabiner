@@ -1,0 +1,28 @@
+# carabiner-rusqlite
+
+`rusqlite`の接続を、tokioのスレッドを止めずに使う
+
+接続の設定は`AsyncConnection::new`に渡す前に済ませる。DBの操作は`call`に渡すクロージャの中に書く。
+
+```rust
+use carabiner_rusqlite::AsyncConnection;
+
+async fn create_author(
+    db: &AsyncConnection,
+    name: String,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    db.call(move |conn| {
+        let tx = conn.transaction()?;
+        tx.execute("INSERT INTO authors (name) VALUES (?1)", [&name])?;
+        tx.commit()
+    })
+    .await??;
+    Ok(())
+}
+```
+
+- `AsyncConnection`を`clone`しても、同じ接続を使う。
+- クロージャは1つずつ、受け付けた順に実行する。
+- `call`のFutureを途中でdropすると、まだ始まっていないクロージャは実行しない。すでに始まったクロージャは最後まで実行する。
+- クロージャがpanicすると、`call`はエラーを返す。接続はその後も使える。
+- プロセスを終了する前に`close`を呼ぶ。`close`は、先に受け付けたクロージャが終わるのを待ってから接続を閉じる。ほかの`clone`が残っていても閉じる。その後の`call`はエラーを返す。
