@@ -1,4 +1,5 @@
 use std::any::Any;
+use std::borrow::Cow;
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, mpsc};
@@ -113,17 +114,20 @@ pub struct Error(Kind);
 
 #[derive(Debug)]
 enum Kind {
-    Panicked(Option<String>),
+    Panicked(Cow<'static, str>),
     Closed,
     Close(rusqlite::Error),
 }
 
 impl Error {
     fn panicked(payload: &(dyn Any + Send)) -> Self {
-        let message = payload
-            .downcast_ref::<String>()
-            .cloned()
-            .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()));
+        let message = if let Some(message) = payload.downcast_ref::<&'static str>() {
+            Cow::Borrowed(*message)
+        } else if let Some(message) = payload.downcast_ref::<String>() {
+            Cow::Owned(message.clone())
+        } else {
+            Cow::Borrowed("non-string panic payload")
+        };
         Self(Kind::Panicked(message))
     }
 }
@@ -131,8 +135,7 @@ impl Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.0 {
-            Kind::Panicked(Some(message)) => write!(f, "the closure panicked: {message}"),
-            Kind::Panicked(None) => write!(f, "the closure panicked"),
+            Kind::Panicked(message) => write!(f, "the closure panicked: {message}"),
             Kind::Closed => write!(f, "the SQLite connection is closed"),
             Kind::Close(_) => write!(f, "cannot close the SQLite connection"),
         }
