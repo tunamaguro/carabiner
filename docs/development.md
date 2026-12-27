@@ -19,3 +19,33 @@ Won't の要件は含めない。
 - 他の実装との相互接続は、失敗したときの手戻りが大きいので、機能を増やす前（M2）に確かめる。
 - Web UI は、セルフホストで連合の機能がそろってから作る（M4）。
 - Must の要件は、コンテナ系クラウドのマイルストーン（M5）までにそろえる。Should の要件（M6）は、間に合わなければ初期のリリースのあとに回せる。
+
+## DB スキーマとクエリの変更
+
+DB を使う crate は、次のファイルを持つ。`<db>` は `postgres` か `sqlite` である。
+
+| ファイル | 内容 | 変え方 |
+| --- | --- | --- |
+| `schema/<db>.sql` | あるべきスキーマ | 手で書く |
+| `queries/<db>.sql` | クエリ | 手で書く |
+| `migrations/<db>/` | マイグレーション | Atlas で生成する |
+| `src/<db>/queries.rs` | クエリを呼び出すコード | sqlc で生成する |
+
+スキーマを変えるときは、`schema/<db>.sql` を書き換えてから、crate のディレクトリでマイグレーションを生成する。
+PostgreSQL の生成には、`compose.yaml` の PostgreSQL を起動しておく。
+
+```console
+$ atlas migrate diff <変更の名前> --env postgres
+$ atlas migrate diff <変更の名前> --env sqlite
+```
+
+生成した SQL は、コミットする前に読んで確かめる。
+Atlas は、読み取れなかった定義を警告なしに落とすことがある。
+
+スキーマかクエリを変えたら、リポジトリのルートでコードを生成する。
+
+```console
+$ sqlc generate
+```
+
+`nix flake check` は、マイグレーションと生成コードが最新でないときに失敗する。

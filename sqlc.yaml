@@ -5,17 +5,19 @@ plugins:
       url: https://github.com/tunamaguro/sqlc-gen-rust/releases/download/v0.1.15/sqlc-gen-rust.wasm
       sha256: 1a209d4d158abda86b774e163c523863733baaefcd2d704646bf76dac1c0a6b3
 sql:
-  - schema: schema.sql
-    queries: queries.sql
+  - schema: crates/carabiner-jobs/schema/postgres.sql
+    queries: crates/carabiner-jobs/queries/postgres.sql
     engine: postgresql
     codegen:
       - plugin: sqlc-gen-rust
-        out: src/
-        db_crate: deadpool-postgres
-  - schema: schema.sql
-    queries: queries.sql
+        out: crates/carabiner-jobs/src/postgres
+        options:
+          db_crate: deadpool-postgres
+  - schema: crates/carabiner-jobs/schema/sqlite.sql
+    queries: crates/carabiner-jobs/queries/sqlite.sql
     engine: sqlite
     codegen:
       - plugin: sqlc-gen-rust
-        out: src/
-        db_crate: rusqlite
+        out: crates/carabiner-jobs/src/sqlite
+        options:
+          db_crate: rusqlite

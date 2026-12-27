@@ -2,6 +2,8 @@
   perSystem =
     { config, ... }:
     {
+      # `sqlc diff`で比べるため、生成したままの形で置く
+      treefmt.settings.global.excludes = [ "crates/*/src/*/queries.rs" ];
       treefmt.programs = {
         rustfmt = {
           enable = true;
