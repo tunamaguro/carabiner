@@ -99,8 +99,8 @@ impl<C: Clone + Send + Sync + 'static> Worker<C> {
 
     /// `signal` が完了するまで、[`run`](Self::run) と同じようにジョブを実行し続ける
     ///
-    /// `signal` が完了したら新しいジョブを始めるのをやめ、実行中のジョブが終わり、
-    /// 結果を記録できるのを待って戻る。待つ時間に上限はない。
+    /// `signal` が完了したら、新しいジョブを始めるのをやめる。
+    /// 実行中のジョブがすべて終わり、結果を記録できたら戻る。待つ時間に上限はない。
     pub async fn run_with_graceful_shutdown(&self, signal: impl Future<Output = ()> + Send) {
         let stopping = CancellationToken::new();
         let job_types: Vec<_> = self

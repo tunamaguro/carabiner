@@ -110,7 +110,7 @@ pub struct NewJob {
     pub delay: std::time::Duration,
     /// 実行する最大回数。既定は 10。0 なら登録がエラーになる。
     pub max_attempts: u32,
-    /// ハートビートがないままこの時間が過ぎた実行は、落ちたとみなして実行し直す。既定は 60 秒。
+    /// この時間ハートビートがなければ、プロセスが落ちたとみなして実行し直す。既定は 60 秒。
     pub timeout: std::time::Duration,
     /// 同じキーのジョブが実行を待っていれば、登録しない
     pub unique_key: Option<String>,
