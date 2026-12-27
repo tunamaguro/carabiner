@@ -24,6 +24,7 @@
           checkArgs
           // {
             nativeCheckInputs = [
+              pkgs.cacert
               pkgs.postgresql_19
               pkgs.postgresqlTestHook
             ];
