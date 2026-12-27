@@ -1,5 +1,6 @@
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
+use std::thread::JoinHandle;
 
 use tokio::sync::oneshot;
 
@@ -11,6 +12,8 @@ type Task = Box<dyn FnOnce(&mut rusqlite::Connection) + Send>;
 #[derive(Debug, Clone)]
 pub struct AsyncConnection {
     tasks: mpsc::Sender<Task>,
+    /// dropで`join`するとtokioのスレッドを止めるため、保持するだけにする
+    _thread: Arc<JoinHandle<()>>,
 }
 
 impl AsyncConnection {
@@ -21,7 +24,7 @@ impl AsyncConnection {
     /// スレッドを起動できないときにpanicする。
     pub fn new(mut conn: rusqlite::Connection) -> Self {
         let (tasks, queue) = mpsc::channel::<Task>();
-        std::thread::Builder::new()
+        let thread = std::thread::Builder::new()
             .name("rusqlite".to_owned())
             .spawn(move || {
                 for task in queue {
@@ -29,7 +32,10 @@ impl AsyncConnection {
                 }
             })
             .expect("cannot spawn the SQLite thread");
-        Self { tasks }
+        Self {
+            tasks,
+            _thread: Arc::new(thread),
+        }
     }
 
     /// 接続を保持するスレッドで`f`を実行し、その戻り値を返す
