@@ -1,0 +1,1 @@
+CREATE TABLE ignored (id INTEGER);

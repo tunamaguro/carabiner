@@ -10,6 +10,7 @@ publish = false
 
 
 [workspace.dependencies]
+carabiner-migrator-macro = { path = "crates/carabiner-migrator-macro" }
 carabiner-test-db = { path = "crates/carabiner-test-db" }
 
 tokio = "1.55.0"
@@ -19,7 +20,11 @@ tokio-postgres = { version = "0.7.19", default-features = false }
 deadpool-postgres = "0.15.0"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 
+quote = "1.0.47"
+syn = "3.0.10"
+
 pretty_assertions = "1.4.1"
 rstest = "0.29.1"
 proptest = "1.12.0"
 test-context = "0.5.8"
+trybuild = "1.0.128"

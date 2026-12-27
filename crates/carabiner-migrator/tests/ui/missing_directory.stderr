@@ -1,0 +1,5 @@
+error: cannot read migration directory `../../../../crates/carabiner-migrator/tests/ui/missing_directory`: No such file or directory (os error 2)
+ --> tests/ui/missing_directory.rs:4:23
+  |
+4 |     embed_migrations!("../../../../crates/carabiner-migrator/tests/ui/missing_directory");
+  |                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

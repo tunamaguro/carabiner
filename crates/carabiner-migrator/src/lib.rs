@@ -1,4 +1,7 @@
 use std::borrow::Cow;
+
+pub use carabiner_migrator_macro::embed_migrations;
+
 mod error;
 pub use error::Error;
 mod postgres;
