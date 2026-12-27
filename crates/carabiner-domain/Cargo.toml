@@ -1,0 +1,9 @@
+[package]
+name = "carabiner-domain"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# 外部の仕組みに依存しないことを保つため、依存を加えない
+[dependencies]
