@@ -1,8 +1,6 @@
 use std::sync::mpsc;
 
 use carabiner_rusqlite::AsyncConnection;
-use tokio::sync::oneshot;
-use tokio::task::JoinHandle;
 
 fn open() -> AsyncConnection {
     let conn = rusqlite::Connection::open_in_memory().expect("cannot open an in-memory database");
@@ -30,12 +28,12 @@ async fn ids(db: &AsyncConnection) -> Vec<i64> {
 }
 
 struct PausedInsert {
-    call: JoinHandle<()>,
+    call: tokio::task::JoinHandle<()>,
     resume: mpsc::Sender<()>,
 }
 
 async fn start_paused_insert(db: &AsyncConnection, id: i64) -> PausedInsert {
-    let (started, on_started) = oneshot::channel();
+    let (started, on_started) = tokio::sync::oneshot::channel();
     let (resume, on_resume) = mpsc::channel();
     let db = db.clone();
     let call = tokio::spawn(async move {

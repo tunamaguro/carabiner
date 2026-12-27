@@ -1,9 +1,7 @@
-use std::any::Any;
 use std::borrow::Cow;
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, mpsc};
-use std::thread::JoinHandle;
 
 use tokio::sync::oneshot;
 
@@ -20,7 +18,7 @@ enum Message {
 #[derive(Debug, Clone)]
 pub struct AsyncConnection {
     messages: mpsc::Sender<Message>,
-    _thread: Arc<JoinHandle<()>>,
+    _thread: Arc<std::thread::JoinHandle<()>>,
 }
 
 impl AsyncConnection {
@@ -120,7 +118,7 @@ enum Kind {
 }
 
 impl Error {
-    fn panicked(payload: &(dyn Any + Send)) -> Self {
+    fn panicked(payload: &(dyn std::any::Any + Send)) -> Self {
         let message = if let Some(message) = payload.downcast_ref::<&'static str>() {
             Cow::Borrowed(*message)
         } else if let Some(message) = payload.downcast_ref::<String>() {
