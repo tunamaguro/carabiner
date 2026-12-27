@@ -1,0 +1,5 @@
+error: the version of `9223372036854775808_create_post.sql` does not fit in i64
+ --> tests/ui/version_overflow.rs:4:23
+  |
+4 |     embed_migrations!("../../../../crates/carabiner-migrator/tests/ui/version_overflow");
+  |                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

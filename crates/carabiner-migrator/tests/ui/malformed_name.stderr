@@ -1,0 +1,5 @@
+error: `create_post.sql` must be named `<version>_<description>.sql`
+ --> tests/ui/malformed_name.rs:4:23
+  |
+4 |     embed_migrations!("../../../../crates/carabiner-migrator/tests/ui/malformed_name");
+  |                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

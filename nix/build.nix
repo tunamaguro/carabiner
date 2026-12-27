@@ -15,6 +15,7 @@ let
     inherit root;
     fileset = lib.fileset.unions [
       (craneLib.fileset.commonCargoSources root)
+      ../crates/carabiner-migrator/tests
     ];
   };
 
