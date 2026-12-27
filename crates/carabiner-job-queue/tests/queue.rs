@@ -187,6 +187,7 @@ test_both_stores! {
     failed_jobs_are_listed_from_newest,
     retry_failed_restarts_from_first_attempt,
     delete_failed_removes_only_old_ones,
+    id_of_deleted_job_is_not_reused,
 }
 
 async fn run_starts_new_jobs_soon(store: Arc<dyn JobStore>) {
@@ -978,6 +979,27 @@ async fn delete_failed_removes_only_old_ones(store: Arc<dyn JobStore>) {
     let failed = store.failed_jobs(10).await.unwrap();
     assert_eq!(failed.len(), 1);
     assert_eq!(failed[0].payload, b"new");
+}
+
+async fn id_of_deleted_job_is_not_reused(store: Arc<dyn JobStore>) {
+    let log = Log::default();
+    let worker = worker(&store, 1, recorder(&log, || Err("failed".into())));
+    let mut ids = Vec::new();
+
+    for _ in 0..2 {
+        store
+            .enqueue(NewJob {
+                max_attempts: 1,
+                ..task("a")
+            })
+            .await
+            .unwrap();
+        drain(&worker).await;
+        ids.push(store.failed_jobs(1).await.unwrap()[0].id);
+        store.delete_failed(Duration::ZERO).await.unwrap();
+    }
+
+    assert_ne!(ids[0], ids[1]);
 }
 
 #[tokio::test]

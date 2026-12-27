@@ -5,7 +5,7 @@ plugins:
       url: https://github.com/tunamaguro/sqlc-gen-rust/releases/download/v0.1.16/sqlc-gen-rust.wasm
       sha256: f99bcea970e412380c0e39fd1f98e7776dbae74f60da0a24a8b625331e633e9c
 sql:
-  - schema: crates/carabiner-job-queue/migrations/postgres
+  - schema: crates/carabiner-job-queue/schema/postgres.sql
     queries: crates/carabiner-job-queue/queries/postgres.sql
     engine: postgresql
     codegen:
@@ -13,7 +13,7 @@ sql:
         out: crates/carabiner-job-queue/src/postgres
         options:
           db_crate: tokio-postgres
-  - schema: crates/carabiner-job-queue/migrations/rusqlite
+  - schema: crates/carabiner-job-queue/schema/rusqlite.sql
     queries: crates/carabiner-job-queue/queries/rusqlite.sql
     engine: sqlite
     codegen:

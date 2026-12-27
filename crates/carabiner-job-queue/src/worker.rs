@@ -56,7 +56,7 @@ impl<C: Clone + Send + Sync + 'static> Worker<C> {
         }
     }
 
-    /// `J` 型のジョブも実行するようにする
+    /// 実行するジョブの型に `J` を加える
     ///
     /// # Panics
     ///
