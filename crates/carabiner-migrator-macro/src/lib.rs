@@ -33,13 +33,15 @@ struct MigrationFile {
 ///
 /// `<version>_<description>.sql`とする。例: `20250101_create_post.sql`
 ///
-/// - `version`: 1桁以上のASCII数字。`i64`に収まること。スライスは数として小さい順に並ぶ。
+/// - `version`: 1桁以上のASCII数字。`i64`に収まる値にする。
 /// - `description`: 最初の`_`より後ろの、空でない文字列。そのまま`Migration::description`になる。
+///
+/// マイグレーションは`version`の小さい順に並ぶ。`9`は`10`より先になる。
 ///
 /// # トランザクション
 ///
-/// 1行目が`-- no-transaction`のファイルは`TransactionKind::Preserve`になる。
-/// それ以外は`TransactionKind::InTx`になる。行末の空白は無視する。
+/// 1行目が`-- no-transaction`のファイルは`TransactionKind::Preserve`になる。1行目の行末の空白は無視する。
+/// それ以外のファイルは`TransactionKind::InTx`になる。
 ///
 /// # エラー
 ///
@@ -52,8 +54,8 @@ struct MigrationFile {
 ///
 /// # 再ビルド
 ///
-/// 埋め込んだファイルを編集すると再ビルドされるが、ファイルを追加しただけでは再ビルドされない。
-/// 追加も検知するには、呼び出し側の`build.rs`で同じディレクトリを指定する。
+/// 埋め込んだファイルを編集すると再ビルドされる。ファイルを追加しただけでは再ビルドされない。
+/// 追加したときも再ビルドするには、マクロに渡したディレクトリを呼び出し側の`build.rs`に書く。
 ///
 /// ```ignore
 /// fn main() {

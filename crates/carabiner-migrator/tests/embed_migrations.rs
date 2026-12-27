@@ -38,7 +38,7 @@ fn sorts_by_numeric_version() {
 
 // trybuildは`<target>/tests/trybuild/carabiner-migrator/`に作ったcrateで各ケースをコンパイルする。
 // そのため、tests/ui内のパスはそのディレクトリからの相対パスで書いている。
-// `CARGO_TARGET_DIR`などでtargetの場所を変えると、パスがずれて失敗する。
+// `CARGO_TARGET_DIR`などでtargetの場所を変えると、SQLファイルが見つからず失敗する。
 #[test]
 fn invalid_input_is_a_compile_error() {
     trybuild::TestCases::new().compile_fail("tests/ui/*.rs");

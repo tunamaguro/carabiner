@@ -6,7 +6,8 @@ SQLのマイグレーションライブラリ
 
 1つのディレクトリに`<version>_<description>.sql`という名前でSQLファイルを置く。例: `20250101_create_post.sql`
 
-- `version`は`i64`に収まる1桁以上の数字で、数として小さい順に適用する。`9_create_user.sql`は`10_create_post.sql`より先になる。
+- `version`は1桁以上の数字で、`i64`に収まる値にする。
+- `version`の小さい順に適用する。数として比べるので、`9_create_user.sql`は`10_create_post.sql`より先になる。
 - 1行目が`-- no-transaction`のファイルは、トランザクションの外で実行する。
 - サブディレクトリと`.sql`以外のファイルは無視する。
 
@@ -18,9 +19,14 @@ use carabiner_migrator::{Migration, embed_migrations};
 const MIGRATIONS: &[Migration] = embed_migrations!("migrations");
 ```
 
-ディレクトリを読めない場合、ファイル名が形式に合わない場合、`version`が重複している場合は、コンパイルエラーになる。
+次の場合はコンパイルエラーになる。
 
-ファイルを追加しただけでは再ビルドされない。追加したときも再ビルドするには、`build.rs`に同じディレクトリを書く。
+- ディレクトリまたはファイルを読めない
+- `.sql`ファイルの名前が上の形式ではない
+- `version`が`i64`に収まらない
+- `version`が重複している
+
+ファイルを追加しただけでは再ビルドされない。追加したときも再ビルドするには、`embed_migrations!`に渡したディレクトリを`build.rs`に書く。
 
 ```rust
 fn main() {
