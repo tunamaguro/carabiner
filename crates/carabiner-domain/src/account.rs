@@ -48,6 +48,20 @@ impl Host {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// このホストへの制限が `host` に及ぶか
+    ///
+    /// サブドメインにも及ぶ。ポート番号のないホストへの制限は、どのポート番号にも及ぶ。
+    pub fn covers(&self, host: &Self) -> bool {
+        let target = if self.0.contains(':') {
+            &host.0
+        } else {
+            host.0.split(':').next().unwrap_or(&host.0)
+        };
+        target
+            .strip_suffix(&*self.0)
+            .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
+    }
 }
 
 /// アカウントを人が指すための名前。`@user` か `@user@host` と書く。
@@ -121,8 +135,11 @@ pub struct Account {
     pub handle: Handle,
     pub display_name: String,
     pub bio: crate::RichText,
+    pub avatar: Option<Avatar>,
     /// フォローに承認が必要か
     pub approves_followers: bool,
+    /// 管理者が凍結しているか
+    pub suspended: bool,
     /// 他のサーバーにあるプロフィールのページ。このインスタンスのアカウントなら `None`。
     pub origin_url: Option<crate::WebUrl>,
 }
@@ -133,67 +150,50 @@ impl Account {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Role {
-    Member,
-    Admin,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Avatar {
+    Stored(crate::StoredMedia),
+    /// 他のサーバーにある画像。このサーバーには保存しない。
+    Remote(crate::WebUrl),
 }
 
-/// このインスタンスにログインする利用者
+/// プロフィールのページに表示する内容
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct User {
-    pub account_id: AccountId,
-    pub role: Role,
-    /// [`PasswordHasher`](crate::port::PasswordHasher) が作った文字列
-    pub password_hash: String,
+pub struct AccountView {
+    pub account: Account,
+    /// このサーバーが知っている数。他のサーバーのアカウントでは、実際より少ないことがある。
+    pub posts: u64,
+    pub followers: u64,
+    pub following: u64,
+    pub relationship: Relationship,
+}
+
+/// 見る人とアカウントの関係。見る人がログインしていなければ、どれも成り立たない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Relationship {
+    /// 見る人からのフォロー
+    pub following: Option<crate::FollowState>,
+    pub followed_by: bool,
+    pub muting: bool,
+    pub blocking: bool,
+}
+
+/// プロフィールの変更
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileChange {
+    pub display_name: String,
+    pub bio: String,
+    pub avatar: AvatarChange,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AvatarChange {
+    Keep,
+    Remove,
+    Set(crate::MediaKey),
 }
 
 impl crate::Instance {
-    /// 管理者のアカウントを作り、生成したパスワードを返す
-    pub async fn create_admin(&self, username: &str) -> Result<(Account, String), crate::Error> {
-        let username = Username::parse(username)?;
-        let password = self.generate_password();
-        let account = Account {
-            id: AccountId::new(self.ports.clock.now(), &*self.ports.random),
-            handle: Handle {
-                username: username.as_str().to_owned(),
-                host: None,
-            },
-            display_name: String::new(),
-            bio: crate::RichText::default(),
-            approves_followers: false,
-            origin_url: None,
-        };
-        let user = User {
-            account_id: account.id,
-            role: Role::Admin,
-            password_hash: self.ports.password_hasher.hash(password.clone()).await?,
-        };
-        if !self.ports.store.insert_user(&account, &user).await? {
-            return Err(crate::Rejection::UsernameTaken.into());
-        }
-        Ok((account, password))
-    }
-
-    /// 既存の利用者を管理者にする
-    pub async fn promote_to_admin(&self, username: &str) -> Result<(), crate::Error> {
-        let account = self.local_account(username).await?;
-        self.ports.store.set_role(account.id, Role::Admin).await?;
-        Ok(())
-    }
-
-    /// 利用者のパスワードを作り直し、新しいパスワードを返す
-    pub async fn reset_password(&self, username: &str) -> Result<String, crate::Error> {
-        let account = self.local_account(username).await?;
-        let password = self.generate_password();
-        let hash = self.ports.password_hasher.hash(password.clone()).await?;
-        self.ports
-            .store
-            .set_password_hash(account.id, &hash)
-            .await?;
-        Ok(password)
-    }
-
     /// このインスタンスのアカウントをユーザー名で探す
     pub async fn local_account(&self, username: &str) -> Result<Account, crate::Error> {
         let handle = Handle {
@@ -204,6 +204,7 @@ impl crate::Instance {
             .store
             .find_account_by_handle(&handle)
             .await?
+            .filter(|account| !account.suspended)
             .ok_or(crate::Rejection::AccountNotFound.into())
     }
 
@@ -212,6 +213,20 @@ impl crate::Instance {
             .store
             .find_account(id)
             .await?
+            .filter(|account| !account.suspended)
+            .ok_or(crate::Rejection::AccountNotFound.into())
+    }
+
+    pub async fn view_account(
+        &self,
+        id: AccountId,
+        viewer: Option<AccountId>,
+    ) -> Result<AccountView, crate::Error> {
+        self.ports
+            .store
+            .view_account(id, viewer)
+            .await?
+            .filter(|view| !view.account.suspended)
             .ok_or(crate::Rejection::AccountNotFound.into())
     }
 
@@ -219,21 +234,18 @@ impl crate::Instance {
     pub async fn look_up_account(&self, query: &AccountQuery) -> Result<Account, crate::Error> {
         let query = match query {
             AccountQuery::Handle(handle) => {
-                let host = handle.host.clone().filter(|host| *host != self.ports.host);
-                let is_local = host.is_none();
+                let Some(host) = handle.host.clone().filter(|host| *host != self.ports.host) else {
+                    return self.local_account(&handle.username).await;
+                };
+                if !self.federates_with(&host).await? {
+                    return Err(crate::Rejection::AccountNotFound.into());
+                }
                 let handle = Handle {
-                    username: if is_local {
-                        handle.username.to_ascii_lowercase()
-                    } else {
-                        handle.username.clone()
-                    },
-                    host,
+                    username: handle.username.clone(),
+                    host: Some(host),
                 };
                 if let Some(account) = self.ports.store.find_account_by_handle(&handle).await? {
                     return Ok(account);
-                }
-                if is_local {
-                    return Err(crate::Rejection::AccountNotFound.into());
                 }
                 AccountQuery::Handle(handle)
             }
@@ -243,17 +255,39 @@ impl crate::Instance {
             .directory
             .find(&query)
             .await?
+            .filter(|account| !account.suspended)
             .ok_or(crate::Rejection::AccountNotFound.into())
     }
 
-    fn generate_password(&self) -> String {
-        // 読み間違えやすい文字を除いた 32 文字なので、1 バイトの下位 5 ビットで偏りなく選べる
-        const LETTERS: &[u8; 32] = b"abcdefghijkmnpqrstuvwxyz23456789";
-        let mut bytes = [0; 24];
-        self.ports.random.fill(&mut bytes);
-        bytes
-            .iter()
-            .map(|b| char::from(LETTERS[usize::from(b % 32)]))
-            .collect()
+    /// 自分のプロフィールを変える
+    pub async fn change_profile(
+        &self,
+        account: AccountId,
+        change: ProfileChange,
+    ) -> Result<(), crate::Error> {
+        let mut account = self.account(account).await?;
+        account.display_name = change
+            .display_name
+            .trim()
+            .replace(|c: char| c.is_control(), "");
+        if account.display_name.chars().count() > 50 {
+            return Err(crate::Rejection::DisplayNameTooLong.into());
+        }
+        if change.bio.chars().count() > 1000 {
+            return Err(crate::Rejection::BioTooLong.into());
+        }
+        account.bio = self.compose(&change.bio).await?;
+        match change.avatar {
+            AvatarChange::Keep => {}
+            AvatarChange::Remove => account.avatar = None,
+            AvatarChange::Set(key) => {
+                account.avatar = Some(Avatar::Stored(self.owned_media(account.id, &key).await?));
+            }
+        }
+        let effects = crate::Effects {
+            events: vec![crate::Event::ProfileUpdated(account.id)],
+            ..crate::Effects::default()
+        };
+        Ok(self.ports.store.update_profile(&account, effects).await?)
     }
 }

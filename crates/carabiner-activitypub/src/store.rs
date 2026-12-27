@@ -18,6 +18,7 @@ pub trait FederationStore: Send + Sync {
     /// 他のサーバーのアカウントと、そのアクターの情報を一緒に保存し、アカウントの ID を返す
     ///
     /// 同じ URI のアクターを知っていれば、ID を変えずに内容を置き換え、その ID を返す。`account.id` は使わない。
+    /// 削除済みのアカウントなら、内容を置き換えずに ID だけを返す。
     fn save_actor<'a>(
         &'a self,
         account: &'a carabiner_domain::Account,
@@ -72,6 +73,28 @@ pub trait FederationStore: Send + Sync {
         follower: AccountId,
         followee: AccountId,
     ) -> BoxFuture<'_, Result<Option<String>, Failure>>;
+
+    /// `account` の削除を伝える inbox を、重複なく返す。フォロワーと、フォローしている相手の両方を含む。
+    fn related_inboxes(&self, account: AccountId) -> BoxFuture<'_, Result<Vec<String>, Failure>>;
+
+    /// 取り消せるアクティビティの URI を、それがしたことと一緒に覚える
+    ///
+    /// 同じ URI を覚えていれば何も変えない。すでに取り消された URI なら `false` を返す。
+    fn save_activity<'a>(
+        &'a self,
+        uri: &'a str,
+        activity: &'a ReceivedActivity,
+    ) -> BoxFuture<'a, Result<bool, Failure>>;
+
+    /// `account` の、URI のアクティビティを取り消し済みにし、それがしたことを返す
+    ///
+    /// まだ届いていないか、別のアカウントのアクティビティなら `None` を返す。届いていないときは、
+    /// あとから届いても [`save_activity`](Self::save_activity) が `false` を返すようにする。
+    fn cancel_activity<'a>(
+        &'a self,
+        uri: &'a str,
+        account: AccountId,
+    ) -> BoxFuture<'a, Result<Option<ReceivedActivity>, Failure>>;
 }
 
 /// 署名に使う鍵の持ち主
@@ -94,4 +117,23 @@ pub struct RemoteActor {
     /// SubjectPublicKeyInfo の DER
     pub public_key: Vec<u8>,
     pub fetched_at: std::time::SystemTime,
+}
+
+/// 他のサーバーのアカウントがした、あとで取り消せること
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReceivedActivity {
+    Follow {
+        follower: AccountId,
+        followee: AccountId,
+    },
+    Reaction {
+        account: AccountId,
+        post: PostId,
+        /// `None` は、いいねを表す
+        emoji: Option<carabiner_domain::Emoji>,
+    },
+    Boost {
+        account: AccountId,
+        post: PostId,
+    },
 }

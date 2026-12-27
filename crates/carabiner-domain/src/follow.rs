@@ -1,4 +1,4 @@
-use crate::{AccountId, Error, Event, Rejection};
+use crate::{AccountId, Effects, Error, Event, NotificationKind, Rejection};
 
 crate::define_id! {
     /// フォローの ID。フォローし直すと新しくなる。
@@ -30,16 +30,37 @@ impl crate::Instance {
             return Err(Rejection::CannotFollowSelf.into());
         }
         let target = self.account(followee).await?;
+        if let Some(host) = &target.handle.host
+            && !self.federates_with(host).await?
+        {
+            return Err(Rejection::AccountNotFound.into());
+        }
+        if self
+            .ports
+            .store
+            .is_blocked_between(follower, followee)
+            .await?
+        {
+            return Err(Rejection::CannotFollowBlocked.into());
+        }
         let state = if target.is_local() && !target.approves_followers {
             FollowState::Accepted
         } else {
             FollowState::Pending
         };
         let follow = self.new_follow(follower, followee, state);
-        self.ports
-            .store
-            .insert_follow(&follow, Some(Event::FollowRequested(follow)))
-            .await?;
+        let mut effects = Effects {
+            events: vec![Event::FollowRequested(follow)],
+            ..Effects::default()
+        };
+        if state == FollowState::Accepted {
+            effects.notifications.push(self.notification(
+                followee,
+                follower,
+                NotificationKind::Followed,
+            ));
+        }
+        self.ports.store.insert_follow(&follow, effects).await?;
         Ok(())
     }
 
@@ -48,7 +69,13 @@ impl crate::Instance {
         if let Some(follow) = self.ports.store.find_follow(follower, followee).await? {
             self.ports
                 .store
-                .delete_follow(follow.id, Some(Event::FollowCancelled(follow)))
+                .delete_follow(
+                    follow.id,
+                    Effects {
+                        events: vec![Event::FollowCancelled(follow)],
+                        ..Effects::default()
+                    },
+                )
                 .await?;
         }
         Ok(())
@@ -62,23 +89,42 @@ impl crate::Instance {
         follower: AccountId,
         followee: AccountId,
     ) -> Result<(), Error> {
-        let state = if self.account(followee).await?.approves_followers {
+        let target = match self.account(followee).await {
+            Err(Error::Rejected(_)) => return Ok(()),
+            target => target?,
+        };
+        let state = if target.approves_followers {
             FollowState::Pending
         } else {
             FollowState::Accepted
         };
         let follow = self.new_follow(follower, followee, state);
-        let event = (state == FollowState::Accepted).then_some(Event::FollowAccepted(follow));
-        if self.ports.store.insert_follow(&follow, event).await? {
+        if self
+            .ports
+            .store
+            .is_blocked_between(follower, followee)
+            .await?
+        {
+            let rejected = Event::FollowRejected(follow);
+            return Ok(self.ports.store.save_event(rejected).await?);
+        }
+        let mut effects = Effects::default();
+        if state == FollowState::Accepted {
+            effects.events.push(Event::FollowAccepted(follow));
+            effects.notifications.push(self.notification(
+                followee,
+                follower,
+                NotificationKind::Followed,
+            ));
+        }
+        if self.ports.store.insert_follow(&follow, effects).await? {
             return Ok(());
         }
         if let Some(follow) = self.ports.store.find_follow(follower, followee).await?
             && follow.state == FollowState::Accepted
         {
-            self.ports
-                .store
-                .accept_follow(follow.id, Some(Event::FollowAccepted(follow)))
-                .await?;
+            let accepted = Event::FollowAccepted(follow);
+            self.ports.store.save_event(accepted).await?;
         }
         Ok(())
     }
@@ -90,7 +136,10 @@ impl crate::Instance {
         followee: AccountId,
     ) -> Result<(), Error> {
         if let Some(follow) = self.ports.store.find_follow(follower, followee).await? {
-            self.ports.store.delete_follow(follow.id, None).await?;
+            self.ports
+                .store
+                .delete_follow(follow.id, Effects::default())
+                .await?;
         }
         Ok(())
     }
@@ -102,7 +151,7 @@ impl crate::Instance {
         if let Some(follow) = self.ports.store.find_follow_by_id(id).await?
             && follow.followee == followee
         {
-            self.ports.store.accept_follow(id, None).await?;
+            self.ports.store.accept_follow(id).await?;
         }
         Ok(())
     }
@@ -112,7 +161,10 @@ impl crate::Instance {
         if let Some(follow) = self.ports.store.find_follow_by_id(id).await?
             && follow.followee == followee
         {
-            self.ports.store.delete_follow(id, None).await?;
+            self.ports
+                .store
+                .delete_follow(id, Effects::default())
+                .await?;
         }
         Ok(())
     }

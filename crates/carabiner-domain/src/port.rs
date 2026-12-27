@@ -1,31 +1,45 @@
 //! 外側から実装して渡す、外部の仕組みへの入り口
 //!
 //! 保存の操作は、一つの呼び出しの中の変更を、すべて保存するか何も保存しないかのどちらかにする。
-//! `event` を受け取る操作は、変更と出来事を一緒に保存する。
+//! [`Effects`] を受け取る操作は、変更と一緒に出来事と通知を保存する。変更しなかったときは、どちらも保存しない。
+//! 通知のうち、宛先がこのインスタンスの利用者でないものと、宛先と `actor` が同じものは保存しない。
 
-use crate::{Account, AccountId, BoxFuture, Event, Failure, Follow, Post, PostId, PostView};
+use crate::{
+    Account, AccountId, BoxFuture, Effects, Event, Failure, Follow, Host, MediaKey, Position, Post,
+    PostId, Token,
+};
 
 /// 保存先
-pub trait Store: Accounts + Follows + Posts {}
+pub trait Store:
+    Accounts
+    + Users
+    + Follows
+    + Posts
+    + Reactions
+    + Boosts
+    + Notifications
+    + Restrictions
+    + MediaRecords
+    + Administration
+{
+}
 
-impl<T: Accounts + Follows + Posts> Store for T {}
+impl<T> Store for T where
+    T: Accounts
+        + Users
+        + Follows
+        + Posts
+        + Reactions
+        + Boosts
+        + Notifications
+        + Restrictions
+        + MediaRecords
+        + Administration
+{
+}
 
+/// 削除したアカウントは、どの操作でも返さない。凍結したアカウントは返す。
 pub trait Accounts: Send + Sync {
-    /// 利用者とそのアカウントを加える。ユーザー名が使用中なら、何もせずに `false` を返す。
-    fn insert_user<'a>(
-        &'a self,
-        account: &'a Account,
-        user: &'a crate::User,
-    ) -> BoxFuture<'a, Result<bool, Failure>>;
-
-    fn set_role(&self, id: AccountId, role: crate::Role) -> BoxFuture<'_, Result<(), Failure>>;
-
-    fn set_password_hash<'a>(
-        &'a self,
-        id: AccountId,
-        hash: &'a str,
-    ) -> BoxFuture<'a, Result<(), Failure>>;
-
     fn find_account(&self, id: AccountId) -> BoxFuture<'_, Result<Option<Account>, Failure>>;
 
     /// ユーザー名とホストの大文字と小文字は区別しない
@@ -35,6 +49,104 @@ pub trait Accounts: Send + Sync {
         &'a self,
         handle: &'a crate::Handle,
     ) -> BoxFuture<'a, Result<Option<Account>, Failure>>;
+
+    /// フォローの数に、承認待ちは含まない
+    fn view_account(
+        &self,
+        id: AccountId,
+        viewer: Option<AccountId>,
+    ) -> BoxFuture<'_, Result<Option<crate::AccountView>, Failure>>;
+
+    /// 表示名、自己紹介、アイコン、承認の要否だけを `account` の内容に置き換える
+    fn update_profile<'a>(
+        &'a self,
+        account: &'a Account,
+        effects: Effects,
+    ) -> BoxFuture<'a, Result<(), Failure>>;
+
+    /// アカウントを削除済みにする。利用者なら、ログインに使う情報と、使われていない招待も消す。
+    ///
+    /// ユーザー名は残し、あとの登録で使えないようにする。すでに削除済みなら何もしない。
+    fn mark_account_deleted(
+        &self,
+        id: AccountId,
+        effects: Effects,
+    ) -> BoxFuture<'_, Result<(), Failure>>;
+
+    /// アカウントの投稿、フォロー、リアクション、ブースト、通知、制限を消し、プロフィールを空にする
+    ///
+    /// アップロードしたファイルの記録は、[`MediaRecords::unused_media`] が返すように残す。二度呼んでもよい。
+    fn purge_account(&self, id: AccountId) -> BoxFuture<'_, Result<(), Failure>>;
+}
+
+/// 利用者と、そのログインと招待
+///
+/// トークンは、保存した内容が漏れても使えないように、元に戻せない形に変えて保存する。
+pub trait Users: Send + Sync {
+    /// 利用者とそのアカウントを加える。ユーザー名が使用中か、削除したアカウントのものなら、何もせずに `false` を返す。
+    fn insert_user<'a>(
+        &'a self,
+        account: &'a Account,
+        user: &'a crate::User,
+    ) -> BoxFuture<'a, Result<bool, Failure>>;
+
+    /// [`insert_user`](Self::insert_user) と同時に、招待を使用済みにする
+    ///
+    /// ユーザー名を使えないか、招待がないか使用済みなら、何もせずに `false` を返す。
+    fn insert_invited_user<'a>(
+        &'a self,
+        account: &'a Account,
+        user: &'a crate::User,
+        invite: &'a Token,
+    ) -> BoxFuture<'a, Result<bool, Failure>>;
+
+    /// 凍結した利用者も返す
+    fn find_user(&self, id: AccountId) -> BoxFuture<'_, Result<Option<crate::User>, Failure>>;
+
+    fn set_role(&self, id: AccountId, role: crate::Role) -> BoxFuture<'_, Result<(), Failure>>;
+
+    /// ハッシュを置き換え、利用者のログインをすべて消す
+    fn set_password_hash<'a>(
+        &'a self,
+        id: AccountId,
+        hash: &'a str,
+    ) -> BoxFuture<'a, Result<(), Failure>>;
+
+    /// ログインを加える
+    ///
+    /// 利用者のハッシュが `password_hash` から変わっているか、利用者が凍結されていれば、何もせずに `false` を返す。
+    fn insert_session<'a>(
+        &'a self,
+        token: &'a Token,
+        session: &'a crate::Session,
+        password_hash: &'a str,
+    ) -> BoxFuture<'a, Result<bool, Failure>>;
+
+    /// ログインの期限を置き換える。ログインがなければ何もしない。
+    fn extend_session<'a>(
+        &'a self,
+        token: &'a Token,
+        expires_at: std::time::SystemTime,
+    ) -> BoxFuture<'a, Result<(), Failure>>;
+
+    fn find_session<'a>(
+        &'a self,
+        token: &'a Token,
+    ) -> BoxFuture<'a, Result<Option<crate::Session>, Failure>>;
+
+    fn delete_session<'a>(&'a self, token: &'a Token) -> BoxFuture<'a, Result<(), Failure>>;
+
+    fn insert_invite<'a>(&'a self, invite: &'a crate::Invite)
+    -> BoxFuture<'a, Result<(), Failure>>;
+
+    /// 使用済みの招待は返さない
+    fn find_invite<'a>(
+        &'a self,
+        token: &'a Token,
+    ) -> BoxFuture<'a, Result<Option<crate::Invite>, Failure>>;
+
+    /// `now` までに期限が過ぎたログインと招待を消す
+    fn delete_expired(&self, now: std::time::SystemTime) -> BoxFuture<'_, Result<(), Failure>>;
 }
 
 pub trait Follows: Send + Sync {
@@ -49,37 +161,63 @@ pub trait Follows: Send + Sync {
         id: crate::FollowId,
     ) -> BoxFuture<'_, Result<Option<Follow>, Failure>>;
 
-    /// 同じ `follower` と `followee` のフォローがすでにあれば、`event` も保存せずに `false` を返す
+    /// `account` と `target` の間のフォローを、承認待ちも含めて両方の向きで返す
+    fn find_follows_between<'a>(
+        &'a self,
+        account: AccountId,
+        target: &'a crate::RestrictionTarget,
+    ) -> BoxFuture<'a, Result<Vec<Follow>, Failure>>;
+
+    /// このインスタンスの利用者が、`account` をフォローしているか。承認待ちは含まない。
+    fn has_local_followers(&self, account: AccountId) -> BoxFuture<'_, Result<bool, Failure>>;
+
+    /// 同じ `follower` と `followee` のフォローがすでにあるか、どちらかが削除済みなら、何もせずに `false` を返す
     fn insert_follow<'a>(
         &'a self,
         follow: &'a Follow,
-        event: Option<Event>,
+        effects: Effects,
     ) -> BoxFuture<'a, Result<bool, Failure>>;
 
-    /// フォローを承認済みにする。すでに承認済みでも `event` を保存する。フォローがなければ何もしない。
-    fn accept_follow(
-        &self,
-        id: crate::FollowId,
-        event: Option<Event>,
-    ) -> BoxFuture<'_, Result<(), Failure>>;
+    /// フォローを承認済みにする。フォローがなければ何もしない。
+    fn accept_follow(&self, id: crate::FollowId) -> BoxFuture<'_, Result<(), Failure>>;
 
-    /// フォローがなければ、`event` も保存しない
+    /// フォローと、その通知を消す。フォローがなければ何もしない。
     fn delete_follow(
         &self,
         id: crate::FollowId,
-        event: Option<Event>,
+        effects: Effects,
     ) -> BoxFuture<'_, Result<(), Failure>>;
+
+    /// 保存する変更のない出来事を保存する
+    fn save_event(&self, event: Event) -> BoxFuture<'_, Result<(), Failure>>;
 }
 
+/// 凍結か削除したアカウントと、連合を遮断したホストのアカウントの投稿とブーストは、どの操作でも返さない
 pub trait Posts: Send + Sync {
     /// 投稿を加える。返信先の投稿は、保存されていなくてもよい。
     ///
-    /// 同じ ID の投稿があれば、`event` も保存せずに `false` を返す。
+    /// 同じ ID の投稿があるか、[`delete_received_post`](Self::delete_received_post) で消した ID か、
+    /// 投稿者が削除済みなら、何もせずに `false` を返す。
     fn insert_post<'a>(
         &'a self,
         post: &'a Post,
-        event: Option<Event>,
+        effects: Effects,
     ) -> BoxFuture<'a, Result<bool, Failure>>;
+
+    /// 投稿と、それに付いたリアクション、ブースト、通知を消す。投稿がなければ何もしない。
+    fn delete_post(&self, id: PostId, effects: Effects) -> BoxFuture<'_, Result<(), Failure>>;
+
+    /// 他のサーバーの `author` の投稿を、付いたものと一緒に消し、消した ID を覚える
+    ///
+    /// 投稿がまだ届いていなくても ID を覚える。連合を遮断したホストの投稿も消す。別の投稿者の投稿なら何もしない。
+    fn delete_received_post(
+        &self,
+        id: PostId,
+        author: AccountId,
+    ) -> BoxFuture<'_, Result<(), Failure>>;
+
+    /// 投稿でメンションされたか、投稿に返信、リアクション、ブーストをしたアカウントを、重複なく返す
+    fn involved_accounts(&self, id: PostId) -> BoxFuture<'_, Result<Vec<AccountId>, Failure>>;
 
     /// まだ保存していない `post` が、このインスタンスの誰かに関わるか
     ///
@@ -96,7 +234,7 @@ pub trait Posts: Send + Sync {
         &self,
         id: PostId,
         viewer: Option<AccountId>,
-    ) -> BoxFuture<'_, Result<Option<PostView>, Failure>>;
+    ) -> BoxFuture<'_, Result<Option<crate::PostView>, Failure>>;
 
     /// `id` の投稿の返信元を、保存されている限りさかのぼり、その最も古い投稿から始まる返信をすべて返す
     ///
@@ -106,24 +244,167 @@ pub trait Posts: Send + Sync {
         &self,
         id: PostId,
         viewer: Option<AccountId>,
-    ) -> BoxFuture<'_, Result<Vec<PostView>, Failure>>;
+    ) -> BoxFuture<'_, Result<Vec<crate::PostView>, Failure>>;
 
-    /// `viewer` 自身と、`viewer` がフォローしているアカウントの投稿を、ID の大きい順に返す
+    /// `viewer` 自身と、`viewer` がフォローしているアカウントの投稿とブーストを、位置の大きい順に返す
     ///
-    /// 承認待ちのフォローは含まない。
+    /// 承認待ちのフォローは含まない。投稿者かブーストした人を `viewer` がブロックかミュートしている項目は含まない。
+    /// [`PostView::is_visible_to`](crate::PostView::is_visible_to) が成り立たない投稿も含まない。
+    /// 同じ投稿を複数の人がブーストしていれば、それぞれを項目として返す。
     fn home_timeline(
         &self,
         viewer: AccountId,
-        before: Option<PostId>,
+        before: Option<Position>,
         limit: u32,
-    ) -> BoxFuture<'_, Result<Vec<PostView>, Failure>>;
+    ) -> BoxFuture<'_, Result<Vec<crate::TimelineEntry>, Failure>>;
+
+    /// `account` の投稿とブーストを、位置の大きい順に返す
+    ///
+    /// [`PostView::is_visible_to`](crate::PostView::is_visible_to) が成り立たない投稿は含まない。
+    fn account_timeline(
+        &self,
+        account: AccountId,
+        viewer: Option<AccountId>,
+        before: Option<Position>,
+        limit: u32,
+    ) -> BoxFuture<'_, Result<Vec<crate::TimelineEntry>, Failure>>;
+}
+
+pub trait Reactions: Send + Sync {
+    fn find_reaction<'a>(
+        &'a self,
+        account: AccountId,
+        post: PostId,
+        emoji: Option<&'a crate::Emoji>,
+    ) -> BoxFuture<'a, Result<Option<crate::Reaction>, Failure>>;
+
+    /// 同じアカウントが同じ投稿に同じリアクションを付けているか、投稿がないか、アカウントが削除済みなら何もしない
+    fn insert_reaction<'a>(
+        &'a self,
+        reaction: &'a crate::Reaction,
+        effects: Effects,
+    ) -> BoxFuture<'a, Result<(), Failure>>;
+
+    /// リアクションと、その通知を消す。リアクションがなければ何もしない。
+    fn delete_reaction(
+        &self,
+        id: crate::ReactionId,
+        effects: Effects,
+    ) -> BoxFuture<'_, Result<(), Failure>>;
+}
+
+pub trait Boosts: Send + Sync {
+    fn find_boost(
+        &self,
+        account: AccountId,
+        post: PostId,
+    ) -> BoxFuture<'_, Result<Option<crate::Boost>, Failure>>;
+
+    /// 同じアカウントが同じ投稿をブーストしているか、投稿がないか、アカウントが削除済みなら何もしない
+    fn insert_boost<'a>(
+        &'a self,
+        boost: &'a crate::Boost,
+        effects: Effects,
+    ) -> BoxFuture<'a, Result<(), Failure>>;
+
+    /// ブーストと、その通知を消す。ブーストがなければ何もしない。
+    fn delete_boost(
+        &self,
+        id: crate::BoostId,
+        effects: Effects,
+    ) -> BoxFuture<'_, Result<(), Failure>>;
+}
+
+pub trait Notifications: Send + Sync {
+    /// `recipient` への通知を、ID の大きい順に返す
+    ///
+    /// 次のアカウントがした通知は含まない。`recipient` がブロックかミュートしているアカウント、凍結か削除したアカウント、
+    /// 連合を遮断したホストのアカウント。[`PostView::is_visible_to`](crate::PostView::is_visible_to) が
+    /// 成り立たない投稿についての通知も含まない。
+    fn list_notifications(
+        &self,
+        recipient: AccountId,
+        before: Option<crate::NotificationId>,
+        limit: u32,
+    ) -> BoxFuture<'_, Result<Vec<crate::NotificationView>, Failure>>;
+}
+
+/// 利用者ごとのブロックとミュート
+///
+/// ホストへの制限が及ぶ範囲は、[`Host::covers`] で決まる。
+pub trait Restrictions: Send + Sync {
+    /// 制限を加える。[`Block`](crate::RestrictionKind::Block) なら、相手との間のフォローを両方の向きで消す。
+    ///
+    /// 同じ制限がすでにあれば何もしない。
+    fn insert_restriction<'a>(
+        &'a self,
+        account: AccountId,
+        restriction: &'a crate::Restriction,
+        effects: Effects,
+    ) -> BoxFuture<'a, Result<(), Failure>>;
+
+    fn delete_restriction<'a>(
+        &'a self,
+        account: AccountId,
+        restriction: &'a crate::Restriction,
+    ) -> BoxFuture<'a, Result<(), Failure>>;
+
+    fn list_restrictions(
+        &self,
+        account: AccountId,
+    ) -> BoxFuture<'_, Result<Vec<crate::Restriction>, Failure>>;
+
+    /// どちらかが、もう一方をアカウントかホストでブロックしているか
+    fn is_blocked_between(
+        &self,
+        one: AccountId,
+        other: AccountId,
+    ) -> BoxFuture<'_, Result<bool, Failure>>;
+}
+
+pub trait MediaRecords: Send + Sync {
+    fn insert_media<'a>(&'a self, media: &'a crate::Media) -> BoxFuture<'a, Result<(), Failure>>;
+
+    fn find_media<'a>(
+        &'a self,
+        key: &'a MediaKey,
+    ) -> BoxFuture<'a, Result<Option<crate::Media>, Failure>>;
+
+    /// `uploaded_before` より前にアップロードされ、投稿にもアイコンにも使われていないファイル
+    fn unused_media(
+        &self,
+        uploaded_before: std::time::SystemTime,
+    ) -> BoxFuture<'_, Result<Vec<MediaKey>, Failure>>;
+
+    fn delete_media<'a>(&'a self, key: &'a MediaKey) -> BoxFuture<'a, Result<(), Failure>>;
+}
+
+/// 遮断したホストが及ぶ範囲は、[`Host::covers`] で決まる
+pub trait Administration: Send + Sync {
+    /// 保存していなければ、既定の設定を返す
+    fn settings(&self) -> BoxFuture<'_, Result<crate::Settings, Failure>>;
+
+    fn save_settings(&self, settings: crate::Settings) -> BoxFuture<'_, Result<(), Failure>>;
+
+    /// 凍結するときは、利用者のログインと、使われていない招待もすべて消す
+    fn set_suspended(&self, id: AccountId, suspended: bool) -> BoxFuture<'_, Result<(), Failure>>;
+
+    /// 凍結したアカウントも含めて、ユーザー名の順に返す
+    fn list_local_accounts(&self) -> BoxFuture<'_, Result<Vec<Account>, Failure>>;
+
+    /// 遮断するホストを加え、そのホストのアカウントとのフォローをすべて消す
+    fn block_host<'a>(&'a self, host: &'a Host) -> BoxFuture<'a, Result<(), Failure>>;
+
+    fn unblock_host<'a>(&'a self, host: &'a Host) -> BoxFuture<'a, Result<(), Failure>>;
+
+    fn blocked_hosts(&self) -> BoxFuture<'_, Result<Vec<Host>, Failure>>;
 }
 
 /// 他のサーバーのアカウントを探す
 pub trait Directory: Send + Sync {
     /// 見つけたアカウントを、保存してから返す
     ///
-    /// URL がこのインスタンスのアカウントを指すこともある。
+    /// URL がこのインスタンスのアカウントを指すこともある。連合してはいけないホストには問い合わせない。
     fn find<'a>(
         &'a self,
         query: &'a crate::AccountQuery,
@@ -136,9 +417,30 @@ pub trait Federation: Send + Sync {
     fn announce(&self, event: Event) -> BoxFuture<'_, Result<(), Failure>>;
 }
 
+/// アップロードされたファイルを、公開してよい内容にする
+pub trait MediaCleaner: Send + Sync {
+    /// 位置情報などの EXIF を取り除く。画像の見た目の向きは変えない。
+    ///
+    /// 受け付ける形式でなければ `None` を返す。
+    fn clean(&self, bytes: Vec<u8>) -> BoxFuture<'_, Result<Option<crate::CleanMedia>, Failure>>;
+}
+
+/// ファイルの中身の保存先
+pub trait Blobs: Send + Sync {
+    fn put<'a>(&'a self, key: &'a MediaKey, bytes: Vec<u8>) -> BoxFuture<'a, Result<(), Failure>>;
+
+    fn get<'a>(&'a self, key: &'a MediaKey) -> BoxFuture<'a, Result<Option<Vec<u8>>, Failure>>;
+
+    /// なければ何もしない
+    fn delete<'a>(&'a self, key: &'a MediaKey) -> BoxFuture<'a, Result<(), Failure>>;
+}
+
 pub trait PasswordHasher: Send + Sync {
     /// 元のパスワードを推測できない文字列にする
     fn hash(&self, password: String) -> BoxFuture<'_, Result<String, Failure>>;
+
+    /// `hash` が `password` から作られたか
+    fn verify(&self, password: String, hash: String) -> BoxFuture<'_, Result<bool, Failure>>;
 }
 
 pub trait Clock: Send + Sync {

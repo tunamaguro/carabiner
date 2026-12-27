@@ -1,4 +1,4 @@
-use crate::{AccountId, Error, Rejection, RichText};
+use crate::{AccountId, Effects, Error, Event, NotificationKind, Rejection, RichText};
 
 crate::define_id! {
     /// 投稿の ID。投稿した時刻から作るので、ID の順がほぼ投稿の順になる。
@@ -29,21 +29,12 @@ pub struct Post {
     pub in_reply_to: Option<PostId>,
     /// 投稿を名指しで届ける相手。返信なら、返信先の投稿者を含む。
     pub mentions: Vec<AccountId>,
+    pub attachments: Vec<crate::Attachment>,
+    /// 投票など、このサーバーでは表せない内容が元の投稿にある
+    pub is_partial: bool,
     pub published_at: std::time::SystemTime,
     /// 他のサーバーにある元の投稿のページ。このインスタンスの投稿なら `None`。
     pub origin_url: Option<crate::WebUrl>,
-}
-
-impl Post {
-    /// `viewer` がこの投稿を見られるか。`None` は、誰なのかを確かめられない人である。
-    pub fn is_visible_to(&self, viewer: Option<AccountId>, viewer_follows_author: bool) -> bool {
-        match self.visibility {
-            Visibility::Public | Visibility::Unlisted => true,
-            Visibility::Followers => viewer.is_some_and(|viewer| {
-                viewer == self.author || viewer_follows_author || self.mentions.contains(&viewer)
-            }),
-        }
-    }
 }
 
 /// 利用者がこれから投稿する内容
@@ -52,6 +43,14 @@ pub struct Draft {
     pub text: String,
     pub visibility: Visibility,
     pub in_reply_to: Option<PostId>,
+    pub attachments: Vec<DraftAttachment>,
+}
+
+#[derive(Debug, Clone)]
+pub struct DraftAttachment {
+    pub media: crate::MediaKey,
+    /// 代替テキスト。なければ空にする。
+    pub description: String,
 }
 
 /// 見る人にとっての投稿
@@ -59,8 +58,44 @@ pub struct Draft {
 pub struct PostView {
     pub post: Post,
     pub author: crate::Account,
-    /// 見る人が投稿者のフォロワーか
-    pub viewer_follows_author: bool,
+    pub relation: AuthorRelation,
+    pub reactions: Vec<ReactionCount>,
+    pub boosts: u64,
+    pub boosted_by_viewer: bool,
+}
+
+/// 見る人と投稿者の関係。見る人がログインしていなければ、どれも成り立たない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct AuthorRelation {
+    /// 見る人は、投稿者のフォロワーである。承認待ちは含まない。
+    pub follows: bool,
+    /// 投稿者は、見る人をブロックしている
+    pub blocked_by: bool,
+    /// 見る人は、投稿者をブロックかミュートしている
+    pub hides: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReactionCount {
+    /// `None` は、いいねを表す
+    pub emoji: Option<crate::Emoji>,
+    pub count: u64,
+    pub by_viewer: bool,
+}
+
+impl PostView {
+    /// `viewer` がこの投稿を見られるか。`None` は、誰なのかを確かめられない人である。
+    pub fn is_visible_to(&self, viewer: Option<AccountId>) -> bool {
+        let is_addressed = match self.post.visibility {
+            Visibility::Public | Visibility::Unlisted => true,
+            Visibility::Followers => viewer.is_some_and(|viewer| {
+                viewer == self.post.author
+                    || self.relation.follows
+                    || self.post.mentions.contains(&viewer)
+            }),
+        };
+        is_addressed && !self.relation.blocked_by
+    }
 }
 
 impl crate::Instance {
@@ -68,17 +103,64 @@ impl crate::Instance {
     ///
     /// 本文の `@user` と `@user@host` は、見つかったアカウントへのメンションになる。見つからなければ、ただの文字として残す。
     pub async fn publish(&self, author: AccountId, draft: Draft) -> Result<Post, Error> {
-        let text = draft.text.trim();
-        if text.is_empty() {
-            return Err(Rejection::EmptyPost.into());
-        }
-        if text.chars().count() > 5000 {
+        if draft.text.chars().count() > 5000 {
             return Err(Rejection::PostTooLong.into());
+        }
+        if draft.attachments.len() > 4 {
+            return Err(Rejection::TooManyAttachments.into());
         }
         let mut mentions = Vec::new();
         if let Some(parent) = draft.in_reply_to {
             mentions.push(self.view_post(parent, Some(author)).await?.post.author);
         }
+        let body = self.compose(&draft.text).await?;
+        if body.text().is_empty() && draft.attachments.is_empty() {
+            return Err(Rejection::EmptyPost.into());
+        }
+        mentions.extend(body.spans().iter().filter_map(|span| match span.kind {
+            crate::SpanKind::Mention(account) => Some(account),
+            crate::SpanKind::Link(_) => None,
+        }));
+        mentions.sort_unstable();
+        mentions.dedup();
+        mentions.retain(|mentioned| *mentioned != author);
+
+        let mut attachments = Vec::with_capacity(draft.attachments.len());
+        for attachment in draft.attachments {
+            attachments.push(crate::Attachment::Stored {
+                file: self.owned_media(author, &attachment.media).await?,
+                description: attachment.description,
+            });
+        }
+        let published_at = self.ports.clock.now();
+        let mut post = Post {
+            id: PostId::new(published_at, &*self.ports.random),
+            author,
+            body,
+            visibility: draft.visibility,
+            in_reply_to: draft.in_reply_to,
+            mentions,
+            attachments,
+            is_partial: false,
+            published_at,
+            origin_url: None,
+        };
+        loop {
+            let effects = Effects {
+                events: vec![Event::PostPublished(post.id)],
+                notifications: self.notify_mentioned(&post),
+            };
+            if self.ports.store.insert_post(&post, effects).await? {
+                return Ok(post);
+            }
+            post.id = PostId::new(published_at, &*self.ports.random);
+        }
+    }
+
+    /// 書かれた文章から URL とメンションを見つけ、装飾にする
+    pub(crate) async fn compose(&self, written: &str) -> Result<RichText, Error> {
+        let written = written.replace(|c: char| c.is_control() && c != '\n', "");
+        let text = written.trim();
         let mut spans = Vec::new();
         for (range, token) in crate::text::find_tokens(text) {
             let kind = match token {
@@ -86,11 +168,10 @@ impl crate::Instance {
                 crate::text::Token::Handle(handle) => {
                     let query = crate::AccountQuery::Handle(handle);
                     // 相手のサーバーに問い合わせられなくても、投稿はできるようにする
-                    let Ok(account) = self.look_up_account(&query).await else {
-                        continue;
-                    };
-                    mentions.push(account.id);
-                    crate::SpanKind::Mention(account.id)
+                    match self.look_up_account(&query).await {
+                        Ok(account) => crate::SpanKind::Mention(account.id),
+                        Err(_) => continue,
+                    }
                 }
             };
             spans.push(crate::Span {
@@ -99,30 +180,44 @@ impl crate::Instance {
                 kind,
             });
         }
-        mentions.sort_unstable();
-        mentions.dedup();
-        mentions.retain(|mentioned| *mentioned != author);
+        Ok(RichText::new(text.to_owned(), spans))
+    }
 
-        let published_at = self.ports.clock.now();
-        let mut post = Post {
-            id: PostId::new(published_at, &*self.ports.random),
-            author,
-            body: RichText::new(text.to_owned(), spans),
-            visibility: draft.visibility,
-            in_reply_to: draft.in_reply_to,
-            mentions,
-            published_at,
-            origin_url: None,
-        };
-        while !self
-            .ports
-            .store
-            .insert_post(&post, Some(crate::Event::PostPublished(post.id)))
-            .await?
-        {
-            post.id = PostId::new(published_at, &*self.ports.random);
+    pub(crate) fn notify_mentioned(&self, post: &Post) -> Vec<crate::Notification> {
+        post.mentions
+            .iter()
+            .map(|mentioned| {
+                self.notification(
+                    *mentioned,
+                    post.author,
+                    NotificationKind::Mentioned(post.id),
+                )
+            })
+            .collect()
+    }
+
+    /// 自分の投稿を削除する。ほかの人の投稿なら断る。
+    pub async fn delete_post(&self, author: AccountId, id: PostId) -> Result<(), Error> {
+        let post = self.view_post(id, Some(author)).await?.post;
+        if post.author != author {
+            return Err(Rejection::NotPermitted.into());
         }
-        Ok(post)
+        let effects = Effects {
+            events: vec![Event::PostDeleted {
+                id,
+                author,
+                involved: self.ports.store.involved_accounts(id).await?,
+            }],
+            ..Effects::default()
+        };
+        Ok(self.ports.store.delete_post(id, effects).await?)
+    }
+
+    /// 他のサーバーの `author` が、投稿を削除した
+    ///
+    /// 投稿よりも先に届いたら、あとから届く投稿を保存しない。`author` の投稿でなければ何もしない。
+    pub async fn receive_deleted_post(&self, author: AccountId, id: PostId) -> Result<(), Error> {
+        Ok(self.ports.store.delete_received_post(id, author).await?)
     }
 
     /// 他のサーバーから投稿を受け取る。同じ ID の投稿があれば何もしない。
@@ -132,7 +227,11 @@ impl crate::Instance {
         if !self.ports.store.is_relevant(post).await? {
             return Ok(false);
         }
-        self.ports.store.insert_post(post, None).await?;
+        let effects = Effects {
+            notifications: self.notify_mentioned(post),
+            ..Effects::default()
+        };
+        self.ports.store.insert_post(post, effects).await?;
         Ok(true)
     }
 
@@ -146,11 +245,13 @@ impl crate::Instance {
             .store
             .find_post(id, viewer)
             .await?
-            .filter(|view| view.post.is_visible_to(viewer, view.viewer_follows_author))
+            .filter(|view| view.is_visible_to(viewer))
             .ok_or(Rejection::PostNotFound.into())
     }
 
     /// 投稿を含む返信の連なりのうち、`viewer` が見られるものを古い順に返す
+    ///
+    /// `viewer` がブロックかミュートしている投稿者の投稿は、`id` の投稿を除いて含まない。
     pub async fn thread(
         &self,
         id: PostId,
@@ -158,24 +259,10 @@ impl crate::Instance {
     ) -> Result<Vec<PostView>, Error> {
         self.view_post(id, viewer).await?;
         let mut views = self.ports.store.find_thread(id, viewer).await?;
-        views.retain(|view| view.post.is_visible_to(viewer, view.viewer_follows_author));
+        views.retain(|view| {
+            view.is_visible_to(viewer) && (view.post.id == id || !view.relation.hides)
+        });
         views.sort_by_key(|view| (view.post.published_at, view.post.id));
         Ok(views)
-    }
-
-    /// `viewer` 自身とフォローしているアカウントの投稿を、新しい順に返す
-    ///
-    /// `before` を渡すと、それより古い投稿だけを返す。
-    pub async fn home_timeline(
-        &self,
-        viewer: AccountId,
-        before: Option<PostId>,
-        limit: u32,
-    ) -> Result<Vec<PostView>, Error> {
-        Ok(self
-            .ports
-            .store
-            .home_timeline(viewer, before, limit)
-            .await?)
     }
 }

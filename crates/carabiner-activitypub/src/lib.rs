@@ -13,7 +13,7 @@ mod server;
 pub use server::Server;
 mod signature;
 mod store;
-pub use store::{FederationStore, RemoteActor, Signer};
+pub use store::{FederationStore, ReceivedActivity, RemoteActor, Signer};
 
 type BoxFuture<'a, T> = std::pin::Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 

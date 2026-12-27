@@ -12,11 +12,26 @@ pub enum Error {
 pub enum Rejection {
     InvalidUsername,
     UsernameTaken,
+    PasswordTooShort,
+    WrongCredentials,
+    InviteUnusable,
+    NotPermitted,
     AccountNotFound,
     PostNotFound,
     EmptyPost,
     PostTooLong,
+    TooManyAttachments,
+    DisplayNameTooLong,
+    BioTooLong,
     CannotFollowSelf,
+    CannotFollowBlocked,
+    CannotBoost,
+    CannotRestrictSelf,
+    CannotSuspendSelf,
+    MediaNotFound,
+    MediaTooLarge,
+    UnsupportedMedia,
+    InvalidHost,
 }
 
 /// 外部の仕組みの失敗。原因は `source()` でたどれる。
@@ -49,11 +64,26 @@ impl std::fmt::Display for Rejection {
                 "a username must be 1 to 30 characters of ASCII letters, digits, and `_`"
             }
             Self::UsernameTaken => "the username is already used",
+            Self::PasswordTooShort => "a password must be at least 8 characters",
+            Self::WrongCredentials => "the username or the password is wrong",
+            Self::InviteUnusable => "the invite does not exist, has expired, or was already used",
+            Self::NotPermitted => "the user is not permitted to do this",
             Self::AccountNotFound => "the account does not exist",
             Self::PostNotFound => "the post does not exist",
-            Self::EmptyPost => "a post must not be empty",
+            Self::EmptyPost => "a post must have a text or an attachment",
             Self::PostTooLong => "a post must not be longer than 5000 characters",
+            Self::TooManyAttachments => "a post must not have more than 4 attachments",
+            Self::DisplayNameTooLong => "a display name must not be longer than 50 characters",
+            Self::BioTooLong => "a bio must not be longer than 1000 characters",
             Self::CannotFollowSelf => "an account cannot follow itself",
+            Self::CannotFollowBlocked => "an account cannot follow an account that blocks it",
+            Self::CannotBoost => "a post that is not open to everyone cannot be boosted",
+            Self::CannotRestrictSelf => "an account cannot block or mute itself",
+            Self::CannotSuspendSelf => "an administrator cannot suspend their own account",
+            Self::MediaNotFound => "the uploaded file does not exist",
+            Self::MediaTooLarge => "the file is larger than the limit of this server",
+            Self::UnsupportedMedia => "the format of the file is not supported",
+            Self::InvalidHost => "the host name is not valid",
         })
     }
 }
