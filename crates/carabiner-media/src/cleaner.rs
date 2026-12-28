@@ -15,22 +15,26 @@ const MAX_SCANS: u32 = 100;
 /// 目で見て元と区別できない画質
 const JPEG_QUALITY: u8 = 92;
 
-/// JPEG、PNG、GIF、WebP から、EXIF などのメタデータを取り除く
+/// ファイルの形式を中身だけから決め、撮影した場所などのメタデータを取り除く
 ///
-/// 形式は中身だけから決める。画素は変えないが、EXIF が画像の向きを指定しているときだけは、その向きに画素を回して保存し直す。
-///
-/// 次のファイルは受け付けない。
+/// JPEG、PNG、GIF、WebP からは、EXIF などのメタデータを取り除く。
+/// 画素は変えないが、EXIF が画像の向きを指定しているときだけは、その向きに画素を回して保存し直す。
+/// 次の画像は受け付けない。
 ///
 /// - 途中で切れているか、構造が壊れている
 /// - 1 億画素を超える
 /// - EXIF が向きを指定していて、アニメーションか、回すのに 192MiB を超えるメモリが要る
 ///
+/// 動画の MP4（QuickTime を含む）と WebM、音声の MP3、M4A、Ogg は、変換も再生できるかの確認もしない。
+/// MP4、QuickTime、M4A からは、スマートフォンが撮影した場所などを書く領域を取り除く。
+/// それ以外の動画と音声のメタデータは残る。
+///
 /// ファイルは一つずつ処理し、処理している間に受け取ったものは待たせる。
-pub struct ImageCleaner {
+pub struct MetadataCleaner {
     permit: std::sync::Arc<tokio::sync::Semaphore>,
 }
 
-impl Default for ImageCleaner {
+impl Default for MetadataCleaner {
     fn default() -> Self {
         Self {
             permit: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
@@ -38,8 +42,8 @@ impl Default for ImageCleaner {
     }
 }
 
-impl carabiner_domain::port::MediaCleaner for ImageCleaner {
-    fn clean(&self, bytes: Vec<u8>) -> BoxFuture<'_, Result<Option<CleanMedia>, Failure>> {
+impl carabiner_domain::port::MediaCleaner for MetadataCleaner {
+    fn clean(&self, mut bytes: Vec<u8>) -> BoxFuture<'_, Result<Option<CleanMedia>, Failure>> {
         Box::pin(async move {
             let permit = std::sync::Arc::clone(&self.permit)
                 .acquire_owned()
@@ -53,7 +57,10 @@ impl carabiner_domain::port::MediaCleaner for ImageCleaner {
                     [0x89, b'P', b'N', b'G', ..] => (MediaFormat::Png, strip_png(&bytes)?),
                     [b'G', b'I', b'F', b'8', ..] => (MediaFormat::Gif, strip_gif(&bytes)?),
                     [b'R', b'I', b'F', b'F', ..] => (MediaFormat::WebP, strip_webp(&bytes)?),
-                    _ => return None,
+                    _ => {
+                        let format = clean_recording(&mut bytes)?;
+                        return Some(CleanMedia { format, bytes });
+                    }
                 };
                 drop(bytes);
                 let bytes = if stripped.orientation == Orientation::NoTransforms {
@@ -116,7 +123,7 @@ fn turn(format: MediaFormat, stripped: Stripped) -> Option<Vec<u8>> {
             let encoder = image::codecs::webp::WebPEncoder::new_lossless(&mut turned);
             turn_lossless(decoder, encoder, stripped.orientation)?;
         }
-        MediaFormat::Gif => return None,
+        _ => return None,
     }
     Some(turned)
 }
@@ -469,4 +476,75 @@ fn strip_webp(bytes: &[u8]) -> Option<Stripped> {
         orientation,
         coefficient_bytes: 0,
     })
+}
+
+/// 動画か音声の形式を返す。ファイルの大きさは変えない。
+fn clean_recording(bytes: &mut [u8]) -> Option<MediaFormat> {
+    match *bytes {
+        [_, _, _, _, b'f', b't', b'y', b'p', ..] => clean_mp4(bytes),
+        // EBML のヘッダーに、`webm` という文書の種類がある
+        [0x1A, 0x45, 0xDF, 0xA3, ..] => bytes[..bytes.len().min(64)]
+            .windows(7)
+            .any(|element| element == b"\x42\x82\x84webm")
+            .then_some(MediaFormat::WebM),
+        [b'O', b'g', b'g', b'S', ..] => {
+            let segments = usize::from(*bytes.get(26)?);
+            let packet = bytes.get(27 + segments..)?;
+            [&b"OpusHead"[..], b"\x01vorbis", b"\x7FFLAC"]
+                .iter()
+                .any(|codec| packet.starts_with(codec))
+                .then_some(MediaFormat::Ogg)
+        }
+        [b'I', b'D', b'3', ..] => Some(MediaFormat::Mp3),
+        // フレームの先頭の 11 ビットの 1 と、レイヤー III を表すビット
+        [0xFF, second, ..] if second & 0xE6 == 0xE2 => Some(MediaFormat::Mp3),
+        _ => None,
+    }
+}
+
+/// メタデータの領域を、同じ大きさの空き領域に変える。画素や音のデータは、ファイルの先頭からの位置で指されているので、動かせない。
+fn clean_mp4(bytes: &mut [u8]) -> Option<MediaFormat> {
+    let mut has_video = false;
+    let mut has_audio = false;
+    let whole = 0..bytes.len();
+    let mut unread = vec![whole];
+    while let Some(mut range) = unread.pop() {
+        while !range.is_empty() {
+            let start = range.start;
+            let size = u32::from_be_bytes(*bytes.get(start..)?.first_chunk()?);
+            let kind = *bytes.get(start + 4..)?.first_chunk()?;
+            let (header, length) = match size {
+                0 => (8, range.len()),
+                1 => {
+                    let size = u64::from_be_bytes(*bytes.get(start + 8..)?.first_chunk()?);
+                    (16, usize::try_from(size).ok()?)
+                }
+                _ => (8, usize::try_from(size).ok()?),
+            };
+            let end = start.checked_add(length).filter(|end| *end <= range.end)?;
+            let payload = start + header..end;
+            if payload.start > end {
+                return None;
+            }
+            match &kind {
+                b"moov" | b"trak" | b"mdia" => unread.push(payload),
+                b"udta" | b"meta" | b"uuid" => {
+                    bytes[start + 4..start + 8].copy_from_slice(b"free");
+                    bytes[payload].fill(0);
+                }
+                b"hdlr" => match bytes[payload].get(8..12)? {
+                    b"vide" => has_video = true,
+                    b"soun" => has_audio = true,
+                    _ => {}
+                },
+                _ => {}
+            }
+            range.start = end;
+        }
+    }
+    match (has_video, has_audio) {
+        (true, _) => Some(MediaFormat::Mp4),
+        (false, true) => Some(MediaFormat::M4a),
+        (false, false) => None,
+    }
 }

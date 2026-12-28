@@ -7,7 +7,7 @@ mod cleaner;
 mod file;
 mod s3;
 
-pub use cleaner::ImageCleaner;
+pub use cleaner::MetadataCleaner;
 pub use file::FileBlobs;
 pub use s3::{S3Blobs, S3Settings};
 

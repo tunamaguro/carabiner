@@ -2,7 +2,7 @@ use std::io::Write as _;
 
 use carabiner_domain::port::BlobReader;
 use carabiner_domain::{Failure, MediaKey};
-use tokio::io::AsyncReadExt as _;
+use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
 
 use crate::BoxFuture;
 
@@ -46,9 +46,15 @@ impl carabiner_domain::port::Blobs for FileBlobs {
     fn get<'a>(
         &'a self,
         key: &'a MediaKey,
+        range: std::ops::Range<u64>,
     ) -> BoxFuture<'a, Result<Option<Box<dyn BlobReader>>, Failure>> {
         Box::pin(async move {
-            match tokio::fs::File::open(self.directory.join(key.as_str())).await {
+            let open = async {
+                let mut file = tokio::fs::File::open(self.directory.join(key.as_str())).await?;
+                file.seek(std::io::SeekFrom::Start(range.start)).await?;
+                Ok::<_, std::io::Error>(file.take(range.end.saturating_sub(range.start)))
+            };
+            match open.await {
                 Ok(file) => Ok(Some(Box::new(FileReader(file)) as Box<dyn BlobReader>)),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
                 Err(error) => Err(Failure::new(error)),
@@ -73,7 +79,7 @@ impl carabiner_domain::port::Blobs for FileBlobs {
     }
 }
 
-struct FileReader(tokio::fs::File);
+struct FileReader(tokio::io::Take<tokio::fs::File>);
 
 impl BlobReader for FileReader {
     fn read(&mut self) -> BoxFuture<'_, Result<Option<Vec<u8>>, Failure>> {

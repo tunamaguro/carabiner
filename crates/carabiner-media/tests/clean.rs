@@ -14,7 +14,7 @@ const BLUE: Rgb<u8> = Rgb([0, 0, 255]);
 const WHITE: Rgb<u8> = Rgb([255, 255, 255]);
 
 async fn clean(bytes: Vec<u8>) -> Option<CleanMedia> {
-    carabiner_media::ImageCleaner::default()
+    carabiner_media::MetadataCleaner::default()
         .clean(bytes)
         .await
         .expect("cleaning must not fail")
@@ -66,6 +66,7 @@ fn quadrants(format: MediaFormat, orientation: u8) -> Vec<u8> {
             image.write_with_encoder(encoder)
         }
         Gif => image.write_with_encoder(image::codecs::gif::GifEncoder::new(&mut bytes)),
+        _ => unreachable!("not an image"),
     }
     .expect("the image must be encoded");
     bytes
@@ -242,4 +243,63 @@ async fn image_of_huge_dimensions_is_refused(
     original[at..at + huge.len()].copy_from_slice(huge);
 
     assert_eq!(clean(original).await, None);
+}
+
+/// MP4 の一つの領域
+fn mp4_box(kind: &str, payload: &[u8]) -> Vec<u8> {
+    let size = u32::try_from(8 + payload.len()).expect("a small box");
+    [&size.to_be_bytes(), kind.as_bytes(), payload].concat()
+}
+
+#[rstest]
+#[case::video("vide", MediaFormat::Mp4)]
+#[case::audio("soun", MediaFormat::M4a)]
+#[tokio::test]
+async fn location_is_removed_from_mp4_without_moving_the_content(
+    #[case] handler: &str,
+    #[case] expected: MediaFormat,
+) {
+    let location = b"+35.6812+139.7671/";
+    let handler = mp4_box("hdlr", &[&[0; 8], handler.as_bytes()].concat());
+    let track = mp4_box("trak", &mp4_box("mdia", &handler));
+    let header = [
+        mp4_box("udta", &mp4_box("loci", location)),
+        track,
+        mp4_box("meta", location),
+    ];
+    let original = [
+        mp4_box("ftyp", b"mp42\0\0\0\0"),
+        mp4_box("moov", &header.concat()),
+        mp4_box("mdat", b"content"),
+    ]
+    .concat();
+
+    let media = clean(original.clone())
+        .await
+        .expect("the file must be accepted");
+
+    assert_eq!(media.format, expected);
+    let position = |bytes: &[u8], part: &[u8]| bytes.windows(part.len()).position(|w| w == part);
+    assert_eq!(position(&media.bytes, location), None);
+    let content = position(&original, b"content");
+    assert_eq!(position(&media.bytes, b"content"), content);
+}
+
+#[rstest]
+#[case::webm(b"\x1A\x45\xDF\xA3\x87\x42\x82\x84webm".to_vec(), Some(MediaFormat::WebM))]
+#[case::matroska(b"\x1A\x45\xDF\xA3\x8B\x42\x82\x88matroska".to_vec(), None)]
+#[case::opus([b"OggS".as_slice(), &[0; 22], b"\x01\x13OpusHead"].concat(), Some(MediaFormat::Ogg))]
+#[case::theora([b"OggS".as_slice(), &[0; 22], b"\x01\x2A\x80theora"].concat(), None)]
+#[case::tagged_mp3(b"ID3\x04\0\0\0\0\0\0".to_vec(), Some(MediaFormat::Mp3))]
+#[case::mp3(b"\xFF\xFB\x90\x00".to_vec(), Some(MediaFormat::Mp3))]
+#[case::aac(b"\xFF\xF1\x50\x80".to_vec(), None)]
+#[case::heif([mp4_box("ftyp", b"heic\0\0\0\0"), mp4_box("meta", b"")].concat(), None)]
+#[tokio::test]
+async fn format_is_decided_by_the_content(
+    #[case] bytes: Vec<u8>,
+    #[case] expected: Option<MediaFormat>,
+) {
+    let media = clean(bytes.clone()).await;
+
+    assert_eq!(media, expected.map(|format| CleanMedia { format, bytes }));
 }

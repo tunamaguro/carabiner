@@ -74,6 +74,7 @@ impl carabiner_domain::port::Blobs for S3Blobs {
     fn get<'a>(
         &'a self,
         key: &'a MediaKey,
+        range: std::ops::Range<u64>,
     ) -> BoxFuture<'a, Result<Option<Box<dyn BlobReader>>, Failure>> {
         Box::pin(async move {
             let url = self
@@ -81,15 +82,20 @@ impl carabiner_domain::port::Blobs for S3Blobs {
                 .get_object(Some(&self.credentials), key.as_str())
                 .sign(TIMEOUT);
             let fetch = async {
-                let response = self.client.get(url).send().await?;
+                let range = format!("bytes={}-{}", range.start, range.end - 1);
+                let request = self.client.get(url).header("range", range);
+                let response = request.send().await?;
                 if response.status() == reqwest::StatusCode::NOT_FOUND {
                     return Ok(None);
                 }
                 response.error_for_status().map(Some)
             };
             match fetch.await {
-                Ok(response) => Ok(response
-                    .map(|response| Box::new(ObjectReader(response)) as Box<dyn BlobReader>)),
+                Ok(None) => Ok(None),
+                Ok(Some(response)) if response.status() == reqwest::StatusCode::PARTIAL_CONTENT => {
+                    Ok(Some(Box::new(ObjectReader(response)) as Box<dyn BlobReader>))
+                }
+                Ok(Some(_)) => Err(Failure::new("the service does not support range requests")),
                 Err(error) => Err(Failure::new(reqwest::Error::without_url(error))),
             }
         })
