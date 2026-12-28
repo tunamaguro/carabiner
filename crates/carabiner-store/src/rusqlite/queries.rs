@@ -11341,6 +11341,77 @@ impl<'a> FindFollowUriBuilder<'a, (i64, i64)> {
         }
     }
 }
+pub struct ReviveActivity<'a> {
+    account_id: i64,
+    uri: &'a str,
+}
+impl<'a> ReviveActivity<'a> {
+    pub const QUERY: &'static str = r"UPDATE received_activities SET cancelled_at = NULL
+WHERE account_id = ?1 AND uri = ?2 AND activity IS NOT NULL";
+    pub fn query_str(&self) -> &str {
+        Self::QUERY
+    }
+}
+impl<'a> ReviveActivity<'a> {
+    pub fn execute(&self, client: &rusqlite::Connection) -> rusqlite::Result<usize> {
+        self.prepare(client)?.execute(self.as_params())
+    }
+    pub fn prepare<'conn>(
+        &self,
+        client: &'conn rusqlite::Connection,
+    ) -> rusqlite::Result<rusqlite::Statement<'conn>> {
+        client.prepare(self.query_str())
+    }
+    pub fn as_params(&self) -> impl rusqlite::Params {
+        (self.account_id, self.uri)
+    }
+}
+impl<'a> ReviveActivity<'a> {
+    pub const fn builder() -> ReviveActivityBuilder<'a, ((), ())> {
+        ReviveActivityBuilder {
+            fields: ((), ()),
+            _phantom: std::marker::PhantomData,
+        }
+    }
+}
+pub struct ReviveActivityBuilder<'a, Fields = ((), ())> {
+    fields: Fields,
+    _phantom: std::marker::PhantomData<&'a ()>,
+}
+impl<'a, __Uri> ReviveActivityBuilder<'a, ((), __Uri)> {
+    pub fn account_id(self, account_id: i64) -> ReviveActivityBuilder<'a, (i64, __Uri)> {
+        let ((), uri) = self.fields;
+        let _phantom = self._phantom;
+        ReviveActivityBuilder {
+            fields: (account_id, uri),
+            _phantom,
+        }
+    }
+}
+impl<'a, __AccountId> ReviveActivityBuilder<'a, (__AccountId, ())> {
+    pub fn uri(self, uri: &'a str) -> ReviveActivityBuilder<'a, (__AccountId, &'a str)> {
+        let (account_id, ()) = self.fields;
+        let _phantom = self._phantom;
+        ReviveActivityBuilder {
+            fields: (account_id, uri),
+            _phantom,
+        }
+    }
+}
+impl<'a> ReviveActivityBuilder<'a, (i64, &'a str)> {
+    pub fn build(self) -> ReviveActivity<'a> {
+        let (account_id, uri) = self.fields;
+        ReviveActivity { account_id, uri }
+    }
+}
+pub struct SaveActivityRow {
+    pub cancelled_at: Option<i64>,
+}
+impl SaveActivityRow {
+    pub fn from_row(row: &rusqlite::Row) -> rusqlite::Result<Self> {
+        Ok(Self { cancelled_at: row.get(0)? })
+    }
+}
 pub struct SaveActivity<'a> {
     account_id: i64,
     uri: &'a str,
@@ -11349,14 +11420,28 @@ pub struct SaveActivity<'a> {
 impl<'a> SaveActivity<'a> {
     pub const QUERY: &'static str = r"INSERT INTO received_activities (account_id, uri, activity)
 VALUES (?1, ?2, CAST(?3 AS TEXT))
-ON CONFLICT (account_id, uri) DO NOTHING";
+ON CONFLICT (account_id, uri) DO UPDATE SET
+    activity = coalesce(received_activities.activity, excluded.activity)
+RETURNING cancelled_at";
     pub fn query_str(&self) -> &str {
         Self::QUERY
     }
 }
 impl<'a> SaveActivity<'a> {
-    pub fn execute(&self, client: &rusqlite::Connection) -> rusqlite::Result<usize> {
-        self.prepare(client)?.execute(self.as_params())
+    pub fn query_one(
+        &self,
+        client: &rusqlite::Connection,
+    ) -> rusqlite::Result<SaveActivityRow> {
+        self.prepare(client)?.query_row(self.as_params(), SaveActivityRow::from_row)
+    }
+    pub fn query_opt(
+        &self,
+        client: &rusqlite::Connection,
+    ) -> rusqlite::Result<Option<SaveActivityRow>> {
+        self.prepare(client)?
+            .query_map(self.as_params(), SaveActivityRow::from_row)?
+            .next()
+            .transpose()
     }
     pub fn prepare<'conn>(
         &self,
@@ -11433,38 +11518,39 @@ impl<'a> SaveActivityBuilder<'a, (i64, &'a str, &'a str)> {
         }
     }
 }
-pub struct IsActivityLiveRow {
-    pub is_live: i64,
+pub struct IsActivityCancelledRow {
+    pub is_cancelled: i64,
 }
-impl IsActivityLiveRow {
+impl IsActivityCancelledRow {
     pub fn from_row(row: &rusqlite::Row) -> rusqlite::Result<Self> {
-        Ok(Self { is_live: row.get(0)? })
+        Ok(Self { is_cancelled: row.get(0)? })
     }
 }
-pub struct IsActivityLive<'a> {
+pub struct IsActivityCancelled<'a> {
     account_id: i64,
     uri: &'a str,
 }
-impl<'a> IsActivityLive<'a> {
-    pub const QUERY: &'static str = r"SELECT CAST(cancelled_at IS NULL AS INTEGER) AS is_live FROM received_activities
+impl<'a> IsActivityCancelled<'a> {
+    pub const QUERY: &'static str = r"SELECT CAST(cancelled_at IS NOT NULL AS INTEGER) AS is_cancelled FROM received_activities
 WHERE account_id = ?1 AND uri = ?2";
     pub fn query_str(&self) -> &str {
         Self::QUERY
     }
 }
-impl<'a> IsActivityLive<'a> {
+impl<'a> IsActivityCancelled<'a> {
     pub fn query_one(
         &self,
         client: &rusqlite::Connection,
-    ) -> rusqlite::Result<IsActivityLiveRow> {
-        self.prepare(client)?.query_row(self.as_params(), IsActivityLiveRow::from_row)
+    ) -> rusqlite::Result<IsActivityCancelledRow> {
+        self.prepare(client)?
+            .query_row(self.as_params(), IsActivityCancelledRow::from_row)
     }
     pub fn query_opt(
         &self,
         client: &rusqlite::Connection,
-    ) -> rusqlite::Result<Option<IsActivityLiveRow>> {
+    ) -> rusqlite::Result<Option<IsActivityCancelledRow>> {
         self.prepare(client)?
-            .query_map(self.as_params(), IsActivityLiveRow::from_row)?
+            .query_map(self.as_params(), IsActivityCancelledRow::from_row)?
             .next()
             .transpose()
     }
@@ -11478,42 +11564,51 @@ impl<'a> IsActivityLive<'a> {
         (self.account_id, self.uri)
     }
 }
-impl<'a> IsActivityLive<'a> {
-    pub const fn builder() -> IsActivityLiveBuilder<'a, ((), ())> {
-        IsActivityLiveBuilder {
+impl<'a> IsActivityCancelled<'a> {
+    pub const fn builder() -> IsActivityCancelledBuilder<'a, ((), ())> {
+        IsActivityCancelledBuilder {
             fields: ((), ()),
             _phantom: std::marker::PhantomData,
         }
     }
 }
-pub struct IsActivityLiveBuilder<'a, Fields = ((), ())> {
+pub struct IsActivityCancelledBuilder<'a, Fields = ((), ())> {
     fields: Fields,
     _phantom: std::marker::PhantomData<&'a ()>,
 }
-impl<'a, __Uri> IsActivityLiveBuilder<'a, ((), __Uri)> {
-    pub fn account_id(self, account_id: i64) -> IsActivityLiveBuilder<'a, (i64, __Uri)> {
+impl<'a, __Uri> IsActivityCancelledBuilder<'a, ((), __Uri)> {
+    pub fn account_id(
+        self,
+        account_id: i64,
+    ) -> IsActivityCancelledBuilder<'a, (i64, __Uri)> {
         let ((), uri) = self.fields;
         let _phantom = self._phantom;
-        IsActivityLiveBuilder {
+        IsActivityCancelledBuilder {
             fields: (account_id, uri),
             _phantom,
         }
     }
 }
-impl<'a, __AccountId> IsActivityLiveBuilder<'a, (__AccountId, ())> {
-    pub fn uri(self, uri: &'a str) -> IsActivityLiveBuilder<'a, (__AccountId, &'a str)> {
+impl<'a, __AccountId> IsActivityCancelledBuilder<'a, (__AccountId, ())> {
+    pub fn uri(
+        self,
+        uri: &'a str,
+    ) -> IsActivityCancelledBuilder<'a, (__AccountId, &'a str)> {
         let (account_id, ()) = self.fields;
         let _phantom = self._phantom;
-        IsActivityLiveBuilder {
+        IsActivityCancelledBuilder {
             fields: (account_id, uri),
             _phantom,
         }
     }
 }
-impl<'a> IsActivityLiveBuilder<'a, (i64, &'a str)> {
-    pub fn build(self) -> IsActivityLive<'a> {
+impl<'a> IsActivityCancelledBuilder<'a, (i64, &'a str)> {
+    pub fn build(self) -> IsActivityCancelled<'a> {
         let (account_id, uri) = self.fields;
-        IsActivityLive { account_id, uri }
+        IsActivityCancelled {
+            account_id,
+            uri,
+        }
     }
 }
 pub struct CancelActivityRow {

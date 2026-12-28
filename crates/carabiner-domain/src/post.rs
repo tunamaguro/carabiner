@@ -86,10 +86,11 @@ pub struct ReactionCount {
 /// 投稿と、その返信元と、その投稿から続く返信
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Thread {
-    /// 古い順に並ぶ
     pub posts: Vec<PostView>,
-    /// 件数の上限に達したので、ほかにも投稿があるかもしれない
-    pub is_truncated: bool,
+    /// 件数の上限に達したので、さらに前の返信元を省いた
+    pub omits_ancestors: bool,
+    /// 件数の上限に達したので、返信の一部を省いた
+    pub omits_replies: bool,
 }
 
 impl PostView {
@@ -272,7 +273,7 @@ impl crate::Instance {
             .ok_or(Rejection::PostNotFound.into())
     }
 
-    /// 投稿を含む返信の連なりのうち、`viewer` が見られるものを `limit` 件まで返す
+    /// 投稿を含む返信の連なりのうち、`viewer` が見られるものを、古い順に `limit` 件まで返す
     ///
     /// `viewer` がブロックかミュートしている投稿者の投稿は、`id` の投稿を除いて含まない。
     pub async fn thread(
@@ -282,15 +283,12 @@ impl crate::Instance {
         limit: u32,
     ) -> Result<Thread, Error> {
         self.view_post(id, viewer).await?;
-        let mut posts = self.ports.store.find_thread(id, viewer, limit).await?;
-        let is_truncated = u32::try_from(posts.len()).unwrap_or(u32::MAX) >= limit;
-        posts.retain(|view| {
+        let mut thread = self.ports.store.find_thread(id, viewer, limit).await?;
+        thread.posts.retain(|view| {
             view.is_visible_to(viewer) && (view.post.id == id || !view.relation.hides)
         });
+        let posts = &mut thread.posts;
         posts.sort_by_key(|view| (view.post.published_at, view.post.id));
-        Ok(Thread {
-            posts,
-            is_truncated,
-        })
+        Ok(thread)
     }
 }

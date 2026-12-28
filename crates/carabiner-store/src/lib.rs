@@ -302,15 +302,39 @@ fn activity_account_id(activity: &ReceivedActivity) -> i64 {
     }
 }
 
-/// 返信元と返信の ID を、どちらも投稿に近い順に受け取り、`limit` 件までの重複のない列にする
-fn merge_thread(
-    ancestors: impl Iterator<Item = i64>,
-    descendants: impl Iterator<Item = i64>,
-    limit: u32,
-) -> Vec<i64> {
-    let mut seen = std::collections::HashSet::new();
-    let posts = ancestors.chain(descendants).filter(|id| seen.insert(*id));
-    posts.take(limit as usize).collect()
+/// 一つの会話として返す投稿の ID
+struct ThreadIds {
+    ids: Vec<i64>,
+    omits_ancestors: bool,
+    omits_replies: bool,
+}
+
+impl ThreadIds {
+    /// 投稿自身から始まる返信元と、投稿から続く返信を、どちらも投稿に近い順に受け取る
+    fn merge(
+        mut ancestors: Vec<i64>,
+        descendants: impl Iterator<Item = i64>,
+        limit: usize,
+    ) -> Self {
+        let omits_ancestors = ancestors.len() > limit / 2;
+        ancestors.truncate(limit / 2);
+        let mut thread = Self {
+            ids: ancestors,
+            omits_ancestors,
+            omits_replies: false,
+        };
+        for id in descendants {
+            if thread.ids.contains(&id) {
+                continue;
+            }
+            if thread.ids.len() == limit {
+                thread.omits_replies = true;
+                break;
+            }
+            thread.ids.push(id);
+        }
+        thread
+    }
 }
 
 struct AccountRecord {

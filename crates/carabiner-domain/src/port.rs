@@ -238,7 +238,8 @@ pub trait Posts: Send + Sync {
 
     /// `id` の投稿と、保存されている限りさかのぼった返信元と、`id` から続く返信を、`limit` 件まで返す
     ///
-    /// 多すぎるときは、返信元、返信の順に、どちらも `id` に近いものから選ぶ。返す順序は決めない。
+    /// 多すぎるときは、`id` に近いものから選ぶ。`id` の投稿と返信元は、合わせて `limit` の半分までにする。
+    /// 返す順序は決めない。
     /// 公開範囲によらず返し、見せてよいかは呼び出す側が決める。
     /// 他のサーバーの投稿は、互いに返信し合って循環していることがある。同じ投稿は一度だけ返す。
     fn find_thread(
@@ -246,7 +247,7 @@ pub trait Posts: Send + Sync {
         id: PostId,
         viewer: Option<AccountId>,
         limit: u32,
-    ) -> BoxFuture<'_, Result<Vec<crate::PostView>, Failure>>;
+    ) -> BoxFuture<'_, Result<crate::Thread, Failure>>;
 
     /// `viewer` 自身の投稿と、`viewer` がフォローしているアカウントの投稿とブーストを、位置の大きい順に返す
     ///

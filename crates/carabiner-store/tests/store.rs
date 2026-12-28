@@ -86,7 +86,7 @@ test_both_stores! {
     post_id_belongs_to_one_uri,
     inboxes_are_returned_once,
     signing_key_and_follow_uri_are_kept,
-    cancelled_activity_is_not_accepted_again,
+    cancelled_activity_is_accepted_again_only_if_it_is_a_follow,
     repeated_reaction_and_boost_last_until_all_are_cancelled,
 }
 
@@ -1014,13 +1014,19 @@ async fn thread_contains_ancestors_and_replies_once(store: &impl TestStore) {
         (1, 9, &[1, 2, 3, 4][..]),
         (3, 9, &[1, 2, 3]),
         (13, 9, &[11, 12, 13]),
-        // 返信元を先に、返信は近いものから選ぶ
-        (2, 2, &[1, 2]),
+        // 多すぎるときは、近いものを選ぶ
+        (3, 4, &[2, 3]),
         (1, 3, &[1, 2, 4]),
     ] {
         let thread = store.find_thread(PostId::from_i64(id), None, limit);
         let thread = thread.await.unwrap();
-        let mut ids: Vec<_> = thread.iter().map(|view| view.post.id.as_i64()).collect();
+        assert_eq!(thread.omits_ancestors, (id, limit) == (3, 4));
+        assert_eq!(thread.omits_replies, (id, limit) == (1, 3));
+        let mut ids: Vec<_> = thread
+            .posts
+            .iter()
+            .map(|view| view.post.id.as_i64())
+            .collect();
         ids.sort_unstable();
         assert_eq!(ids, expected);
     }
@@ -1576,7 +1582,7 @@ async fn signing_key_and_follow_uri_are_kept(store: &impl TestStore) {
     assert_eq!(uri.as_deref(), Some("https://remote.example/new"));
 }
 
-async fn cancelled_activity_is_not_accepted_again(store: &impl TestStore) {
+async fn cancelled_activity_is_accepted_again_only_if_it_is_a_follow(store: &impl TestStore) {
     insert_remote(store, alice(), "alice").await;
     insert_remote(store, bob(), "bob").await;
     let post = PostId::from_i64(1);
@@ -1609,14 +1615,19 @@ async fn cancelled_activity_is_not_accepted_again(store: &impl TestStore) {
         for at in [1, 9] {
             assert_eq!(cancel(uri, alice(), at).await.as_ref(), Some(activity));
         }
-        assert!(!store.save_activity(uri, activity).await.unwrap());
+        assert!(store.is_activity_cancelled(uri, alice()).await.unwrap());
+        // 同じ URI でフォローし直すサーバーがある
+        let is_follow = matches!(activity, ReceivedActivity::Follow { .. });
+        let is_accepted = store.save_activity(uri, activity).await.unwrap();
+        assert_eq!(is_accepted, is_follow);
     }
+    cancel("a", alice(), 1).await;
     assert_eq!(cancel("d", alice(), 5).await, None);
     assert!(!store.save_activity("d", &activities[2]).await.unwrap());
 
     let before = UNIX_EPOCH + Duration::from_secs(5);
     store.forget_cancelled_activities(before).await.unwrap();
-    assert!(store.save_activity("a", &activities[0]).await.unwrap());
+    assert!(store.save_activity("b", &activities[1]).await.unwrap());
     assert!(!store.save_activity("d", &activities[2]).await.unwrap());
 }
 

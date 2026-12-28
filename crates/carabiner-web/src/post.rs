@@ -166,7 +166,9 @@ pub async fn thread(
         html! {
             h1 .heading { "スレッド" }
             section .panel {
-                @if child.post.in_reply_to.is_some_and(|parent| !by_id.contains_key(&parent)) {
+                @if thread.omits_ancestors {
+                    p .missing { "会話が長いため、これより前の投稿を省いています。いちばん上の投稿の日時を押すと、続きを見られます。" }
+                } @else if child.post.in_reply_to.is_some_and(|parent| !by_id.contains_key(&parent)) {
                     p .missing { "この前の投稿は表示できません。削除されたか、このサーバーに届いていないか、見られる人が限られているか、あなたがミュートかブロックをしている人の投稿です。" }
                 }
                 @for view in ancestors {
@@ -184,8 +186,8 @@ pub async fn thread(
                 @for Reply { depth, view } in replies {
                     div .reply .(format!("depth{}", depth.min(3))) { (view::post(&user, view, &reply_targets, html! {})) }
                 }
-                @if thread.is_truncated {
-                    p .missing { "会話が長いため、一部だけを表示しています。続きは、返信のページを開くと見られます。" }
+                @if thread.omits_replies {
+                    p .missing { "返信が多いため、一部だけを表示しています。返信の日時を押すと、その続きを見られます。" }
                 }
             }
             @if !others.is_empty() {

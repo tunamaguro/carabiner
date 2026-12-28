@@ -86,7 +86,10 @@ pub trait FederationStore: Send + Sync {
     /// 取り消せるアクティビティの URI を、それがしたことと一緒に覚える
     ///
     /// URI は、アクティビティをしたアカウントごとに区別する。
-    /// 同じ URI を覚えていれば何も変えない。すでに取り消された URI なら `false` を返す。
+    /// 同じ URI を覚えていれば、内容は変えない。すでに取り消された URI なら `false` を返す。
+    ///
+    /// ただし、一度届いて取り消されたフォローが同じ URI でもう一度届いたら、取り消されていないことにして `true` を返す。
+    /// フォローし直すときに、前と同じ URI を使うサーバーがある。
     fn save_activity<'a>(
         &'a self,
         uri: &'a str,
@@ -106,6 +109,13 @@ pub trait FederationStore: Send + Sync {
         account: AccountId,
         now: std::time::SystemTime,
     ) -> BoxFuture<'a, Result<Option<ReceivedActivity>, Failure>>;
+
+    /// `account` の、URI のアクティビティが取り消し済みか。届いていなければ `false` を返す。
+    fn is_activity_cancelled<'a>(
+        &'a self,
+        uri: &'a str,
+        account: AccountId,
+    ) -> BoxFuture<'a, Result<bool, Failure>>;
 
     /// `cancelled_before` より前に取り消し済みにしたアクティビティを忘れる
     fn forget_cancelled_activities(

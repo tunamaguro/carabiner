@@ -1018,28 +1018,33 @@ impl carabiner_domain::port::Posts for PgStore {
         id: PostId,
         viewer: Option<AccountId>,
         limit: u32,
-    ) -> BoxFuture<'_, Result<Vec<PostView>, Failure>> {
+    ) -> BoxFuture<'_, Result<carabiner_domain::Thread, Failure>> {
         run(async move {
             let client = self.pool.get().await?;
+            // 省いたかどうかを知るために、1 件多く調べる
             let ancestors = queries::AncestorIDs::builder()
                 .id(id.as_i64())
-                .max_posts(limit.into())
+                .max_posts(i64::from(limit / 2) + 1)
                 .build()
                 .query_many(&client)
                 .await?;
             let descendants = queries::DescendantIDs::builder()
                 .id(id.as_i64())
-                .max_posts(limit.into())
+                .max_posts(i64::from(limit) + 1)
                 .build()
                 .query_many(&client)
                 .await?;
-            let ids = crate::merge_thread(
-                ancestors.into_iter().map(|row| row.id),
+            let thread = crate::ThreadIds::merge(
+                ancestors.into_iter().map(|row| row.id).collect(),
                 descendants.into_iter().map(|row| row.id),
-                limit,
+                limit as usize,
             );
-            let views = load_views(&client, &ids, viewer, Vec::new()).await?;
-            Ok(views.posts.into_values().collect())
+            let views = load_views(&client, &thread.ids, viewer, Vec::new()).await?;
+            Ok(carabiner_domain::Thread {
+                posts: views.posts.into_values().collect(),
+                omits_ancestors: thread.omits_ancestors,
+                omits_replies: thread.omits_replies,
+            })
         })
     }
 
@@ -1832,20 +1837,38 @@ impl carabiner_activitypub::FederationStore for PgStore {
         run(async move {
             let client = self.pool.get().await?;
             let account_id = crate::activity_account_id(activity);
-            queries::SaveActivity::builder()
+            if matches!(activity, ReceivedActivity::Follow { .. }) {
+                queries::ReviveActivity::builder()
+                    .account_id(account_id)
+                    .uri(uri)
+                    .build()
+                    .execute(&client)
+                    .await?;
+            }
+            let saved = queries::SaveActivity::builder()
                 .account_id(account_id)
                 .uri(uri)
                 .activity(&crate::encode_activity(activity)?)
                 .build()
-                .execute(&client)
-                .await?;
-            let saved = queries::IsActivityLive::builder()
-                .account_id(account_id)
-                .uri(uri)
-                .build()
                 .query_one(&client)
                 .await?;
-            Ok(saved.is_live)
+            Ok(saved.cancelled_at.is_none())
+        })
+    }
+
+    fn is_activity_cancelled<'a>(
+        &'a self,
+        uri: &'a str,
+        account: AccountId,
+    ) -> BoxFuture<'a, Result<bool, Failure>> {
+        run(async move {
+            let saved = queries::IsActivityCancelled::builder()
+                .account_id(account.as_i64())
+                .uri(uri)
+                .build()
+                .query_opt(&self.pool.get().await?)
+                .await?;
+            Ok(saved.is_some_and(|row| row.is_cancelled))
         })
     }
 

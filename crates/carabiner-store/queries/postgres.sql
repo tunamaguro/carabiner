@@ -941,13 +941,19 @@ ON CONFLICT (follower_id, followee_id) DO UPDATE SET uri = excluded.uri;
 SELECT uri FROM follow_uris
 WHERE follower_id = sqlc.arg(follower_id) AND followee_id = sqlc.arg(followee_id);
 
--- name: SaveActivity :exec
+-- name: ReviveActivity :exec
+UPDATE received_activities SET cancelled_at = NULL
+WHERE account_id = sqlc.arg(account_id) AND uri = sqlc.arg(uri) AND activity IS NOT NULL;
+
+-- name: SaveActivity :one
 INSERT INTO received_activities (account_id, uri, activity)
 VALUES (sqlc.arg(account_id), sqlc.arg(uri), sqlc.arg(activity)::text)
-ON CONFLICT (account_id, uri) DO NOTHING;
+ON CONFLICT (account_id, uri) DO UPDATE SET
+    activity = coalesce(received_activities.activity, excluded.activity)
+RETURNING cancelled_at;
 
--- name: IsActivityLive :one
-SELECT (cancelled_at IS NULL)::boolean AS is_live FROM received_activities
+-- name: IsActivityCancelled :one
+SELECT (cancelled_at IS NOT NULL)::boolean AS is_cancelled FROM received_activities
 WHERE account_id = sqlc.arg(account_id) AND uri = sqlc.arg(uri);
 
 -- name: CancelActivity :one

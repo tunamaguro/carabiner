@@ -203,6 +203,8 @@ impl Server {
     ) -> Result<bool, PeerError> {
         let store = &self.client.federation_store;
         if !store.save_activity(uri, activity).await? {
+            // 前に届いたときに、途中で止まっていることがある
+            self.cancel(uri, account).await?;
             return Ok(true);
         }
         let is_done = match activity {
@@ -222,7 +224,7 @@ impl Server {
             }
         };
         // 相手は、直後の取り消しを同時に送ってくる。保存する前に取り消しの処理が終わっていれば、やり直す。
-        if !store.save_activity(uri, activity).await? {
+        if store.is_activity_cancelled(uri, account).await? {
             self.cancel(uri, account).await?;
         }
         Ok(is_done)
