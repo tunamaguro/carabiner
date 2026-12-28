@@ -2,28 +2,38 @@ use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
 use carabiner_activitypub::{ReceivedActivity, RemoteActor, Signer};
-use carabiner_domain::port::Federation;
+use carabiner_domain::port::{Federation, Mailer};
 use carabiner_domain::{
     Account, AccountId, Attachment, Boost, Effects, Emoji, Event, Follow, FollowState, Host,
-    Invite, NotificationId, NotificationKind, Post, PostId, Reaction, Restriction, RestrictionKind,
-    RestrictionTarget, RichText, Session, Span, SpanKind, StoredMedia, Token, Visibility, WebUrl,
+    Invite, Mail, MailContent, NotificationId, NotificationKind, Post, PostId, Reaction,
+    Restriction, RestrictionKind, RestrictionTarget, RichText, Role, Session, Span, SpanKind,
+    StoredMedia, Token, Visibility, WebUrl,
 };
 use carabiner_job_queue::Worker;
 use carabiner_store::{PgStore, SqliteStore};
 
 trait TestStore: carabiner_domain::port::Store + carabiner_activitypub::FederationStore {
     fn event_worker(&self, federation: Arc<dyn Federation>) -> Worker<Arc<dyn Federation>>;
+    fn mail_worker(&self, mailer: Arc<dyn Mailer>) -> Worker<Arc<dyn Mailer>>;
 }
 
 impl TestStore for SqliteStore {
     fn event_worker(&self, federation: Arc<dyn Federation>) -> Worker<Arc<dyn Federation>> {
         self.event_worker(federation)
     }
+
+    fn mail_worker(&self, mailer: Arc<dyn Mailer>) -> Worker<Arc<dyn Mailer>> {
+        self.mail_worker(mailer)
+    }
 }
 
 impl TestStore for PgStore {
     fn event_worker(&self, federation: Arc<dyn Federation>) -> Worker<Arc<dyn Federation>> {
         self.event_worker(federation)
+    }
+
+    fn mail_worker(&self, mailer: Arc<dyn Mailer>) -> Worker<Arc<dyn Mailer>> {
+        self.mail_worker(mailer)
     }
 }
 
@@ -58,13 +68,21 @@ macro_rules! test_both_stores {
 
 test_both_stores! {
     local_username_can_be_taken_only_once,
+    confirmed_application_registers_one_user,
+    failed_login_is_counted_once,
+    mail_is_handed_over_as_saved,
+    edit_replaces_only_what_an_edit_can_change,
+    local_timeline_contains_public_posts_of_this_instance,
+    bookmarks_are_listed_in_the_order_they_were_added,
+    follows_are_listed_by_state_and_direction,
+    upload_beyond_the_total_is_not_saved,
     handle_finds_newest_account_ignoring_case,
     invite_registers_one_user,
     login_ends_when_password_changes_or_user_is_suspended_or_deleted,
     expired_logins_and_invites_are_deleted,
     profile_change_leaves_other_columns,
     account_view_counts_and_relates_to_viewer,
-    local_accounts_are_listed_by_username,
+    local_users_are_listed_by_username,
     deleted_account_is_not_found_and_adds_nothing,
     purge_removes_everything_of_an_account,
     every_event_is_announced_as_saved,
@@ -93,6 +111,7 @@ test_both_stores! {
 const NOTHING: Effects = Effects {
     events: Vec::new(),
     notifications: Vec::new(),
+    mails: Vec::new(),
 };
 
 fn alice() -> AccountId {
@@ -122,17 +141,25 @@ fn account(id: AccountId, username: &str, host: Option<&str>) -> Account {
         bio: RichText::default(),
         avatar: None,
         approves_followers: false,
+        shown_to_visitors: carabiner_domain::VisitorAccess::PublicOnly,
         suspended: false,
         origin_url: None,
     }
 }
 
-async fn insert_local(store: &impl TestStore, id: AccountId, username: &str) -> bool {
-    let user = carabiner_domain::User {
-        account_id: id,
-        role: carabiner_domain::Role::Member,
+fn user(account_id: AccountId, role: Role) -> carabiner_domain::User {
+    carabiner_domain::User {
+        account_id,
+        role,
         password_hash: "hash".to_owned(),
-    };
+        failed_logins: 0,
+        last_login_at: None,
+        read_notification: None,
+    }
+}
+
+async fn insert_local(store: &impl TestStore, id: AccountId, username: &str) -> bool {
+    let user = user(id, Role::Member);
     store
         .insert_user(&account(id, username, None), &user)
         .await
@@ -170,6 +197,7 @@ fn post(id: i64, author: AccountId, in_reply_to: Option<i64>) -> Post {
     Post {
         id: PostId::from_i64(id),
         author,
+        warning: None,
         body: RichText::new("hello".to_owned(), Vec::new()),
         visibility: Visibility::Public,
         in_reply_to: in_reply_to.map(PostId::from_i64),
@@ -177,6 +205,7 @@ fn post(id: i64, author: AccountId, in_reply_to: Option<i64>) -> Post {
         attachments: Vec::new(),
         is_partial: false,
         published_at: UNIX_EPOCH,
+        edited_at: None,
         origin_url: None,
     }
 }
@@ -203,6 +232,14 @@ fn reaction(id: i64, account: AccountId, post: i64, emoji: Option<&str>) -> Reac
 fn boost(id: i64, account: AccountId, post: i64) -> Boost {
     Boost {
         id: carabiner_domain::BoostId::from_i64(id),
+        account,
+        post: PostId::from_i64(post),
+    }
+}
+
+fn bookmark(id: i64, account: AccountId, post: i64) -> carabiner_domain::Bookmark {
+    carabiner_domain::Bookmark {
+        id: carabiner_domain::BookmarkId::from_i64(id),
         account,
         post: PostId::from_i64(post),
     }
@@ -260,7 +297,7 @@ async fn insert_media(store: &impl TestStore, digit: &str, owner: AccountId) -> 
         size: 10,
         uploaded_at: UNIX_EPOCH,
     };
-    store.insert_media(&media).await.unwrap();
+    assert!(store.insert_media(&media, None).await.unwrap());
     let saved = store.find_media(&file.key, Some(owner)).await.unwrap();
     assert_eq!(saved, Some(media));
     file
@@ -368,11 +405,7 @@ async fn invite_registers_one_user(store: &impl TestStore) {
     let invite = invite(token("a"), alice());
     store.insert_invite(&invite).await.unwrap();
     let register = async |id: AccountId, username, token: Token| {
-        let user = carabiner_domain::User {
-            account_id: id,
-            role: carabiner_domain::Role::Admin,
-            password_hash: "hash".to_owned(),
-        };
+        let user = user(id, Role::Admin);
         let account = account(id, username, None);
         let is_registered = store.insert_invited_user(&account, &user, &token).await;
         assert_eq!(
@@ -389,6 +422,132 @@ async fn invite_registers_one_user(store: &impl TestStore) {
     assert!(register(bob(), "bob", invite.token.clone()).await);
     assert_eq!(store.find_invite(&invite.token).await.unwrap(), None);
     assert!(!register(carol(), "carol", invite.token.clone()).await);
+}
+
+async fn confirmed_application_registers_one_user(store: &impl TestStore) {
+    let apply = async |id, username: &str, email: &str, digit| {
+        let application = carabiner_domain::Application {
+            id: carabiner_domain::ApplicationId::from_i64(id),
+            username: carabiner_domain::Username::parse(username).unwrap(),
+            email: carabiner_domain::EmailAddress::parse(email).unwrap(),
+            message: "hello".to_owned(),
+            password_hash: "hash".to_owned(),
+        };
+        let token = token(digit);
+        let is_saved = store
+            .insert_application(&application, &token, NOTHING)
+            .await;
+        is_saved.unwrap().then_some(application)
+    };
+    let register = async |application: &carabiner_domain::Application, id| {
+        let account = account(id, application.username.as_str(), None);
+        let user = user(id, Role::Member);
+        let is_registered = store.insert_applied_user(&account, &user, application.id, NOTHING);
+        is_registered.await.unwrap()
+    };
+    let first = apply(1, "alice", "alice@mail.example", "1").await.unwrap();
+    assert_eq!(apply(2, "other", "ALICE@mail.example", "2").await, None);
+    let second = apply(2, "bob", "bob@mail.example", "2").await.unwrap();
+    apply(3 << 16, "carol", "carol@mail.example", "3")
+        .await
+        .unwrap();
+    assert_eq!(store.list_applications().await.unwrap(), []);
+
+    for application in [&first, &second] {
+        store.confirm_application(application.id).await.unwrap();
+    }
+    let latest = UNIX_EPOCH + Duration::from_millis(3);
+    store.delete_unconfirmed_applications(latest).await.unwrap();
+    let remains = async |digit| {
+        let found = store.find_application_by_token(&token(digit)).await;
+        found.unwrap().is_some()
+    };
+    assert!(remains("3").await);
+    let after = latest + Duration::from_millis(1);
+    store.delete_unconfirmed_applications(after).await.unwrap();
+    assert!(!remains("3").await);
+
+    let found = store.find_application_by_token(&token("1")).await.unwrap();
+    assert_eq!(found.as_ref(), Some(&first));
+    let listed = store.list_applications().await.unwrap();
+    assert_eq!(listed, [first.clone(), second.clone()]);
+    assert!(register(&first, alice()).await);
+    assert!(!register(&first, carol()).await);
+    assert!(store.is_username_used(&first.username).await.unwrap());
+    let rejected = store.delete_application(second.id, NOTHING);
+    rejected.await.unwrap();
+    assert!(!register(&second, bob()).await);
+    assert!(!store.is_username_used(&second.username).await.unwrap());
+}
+
+async fn failed_login_is_counted_once(store: &impl TestStore) {
+    insert_local(store, alice(), "alice").await;
+    let now = UNIX_EPOCH + Duration::from_secs(5);
+    let count = async |failed_logins| {
+        let counted = store.count_failed_login(alice(), failed_logins, now).await;
+        counted.unwrap()
+    };
+    assert!(count(0).await);
+    // 同時に受け取った別のパスワードは、数えられた回数を読み直してから確かめる
+    assert!(!count(0).await);
+    assert!(count(1).await);
+
+    let user = store.find_user(alice()).await.unwrap().unwrap();
+    assert_eq!((user.failed_logins, user.last_login_at), (2, Some(now)));
+    store.clear_failed_logins(alice()).await.unwrap();
+    let user = store.find_user(alice()).await.unwrap().unwrap();
+    assert_eq!(user.failed_logins, 0);
+}
+
+async fn mail_is_handed_over_as_saved(store: &impl TestStore) {
+    #[derive(Default)]
+    struct Recorder {
+        sent: std::sync::Mutex<Vec<Mail>>,
+        added: tokio::sync::Notify,
+    }
+
+    impl Mailer for Recorder {
+        fn send<'a>(
+            &'a self,
+            mail: &'a Mail,
+        ) -> std::pin::Pin<
+            Box<dyn Future<Output = Result<(), carabiner_domain::Failure>> + Send + 'a>,
+        > {
+            self.sent.lock().unwrap().push(mail.clone());
+            self.added.notify_one();
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    insert_local(store, alice(), "alice").await;
+    let username = carabiner_domain::Username::parse("bob").unwrap();
+    for content in [
+        MailContent::ConfirmAddress(token("a")),
+        MailContent::Approved(username.clone()),
+        MailContent::Rejected(username),
+    ] {
+        let mail = Mail {
+            to: carabiner_domain::EmailAddress::parse("bob@mail.example").unwrap(),
+            content,
+        };
+        let effects = Effects {
+            mails: vec![mail.clone()],
+            ..NOTHING
+        };
+        let profile = account(alice(), "alice", None);
+        store.update_profile(&profile, effects).await.unwrap();
+
+        let recorder = Arc::new(Recorder::default());
+        let worker = store.mail_worker(recorder.clone());
+        let sent = recorder.added.notified();
+        tokio::time::timeout(
+            Duration::from_secs(20),
+            worker.run_with_graceful_shutdown(sent),
+        )
+        .await
+        .expect("the mail was not sent");
+        assert_eq!(*recorder.sent.lock().unwrap(), [mail]);
+    }
 }
 
 async fn login_ends_when_password_changes_or_user_is_suspended_or_deleted(store: &impl TestStore) {
@@ -470,6 +629,7 @@ async fn profile_change_leaves_other_columns(store: &impl TestStore) {
         bio: RichText::new("bio".to_owned(), Vec::new()),
         avatar: Some(carabiner_domain::Avatar::Stored(file)),
         approves_followers: true,
+        shown_to_visitors: carabiner_domain::VisitorAccess::Nothing,
         ..account(alice(), "alice", None)
     };
     let given = Account {
@@ -483,6 +643,7 @@ async fn profile_change_leaves_other_columns(store: &impl TestStore) {
         bio: changed.bio.clone(),
         avatar: changed.avatar.clone(),
         approves_followers: true,
+        shown_to_visitors: changed.shown_to_visitors,
         ..given
     };
     store.update_profile(&given, NOTHING).await.unwrap();
@@ -560,7 +721,7 @@ async fn account_view_counts_and_relates_to_viewer(store: &impl TestStore) {
     }
 }
 
-async fn local_accounts_are_listed_by_username(store: &impl TestStore) {
+async fn local_users_are_listed_by_username(store: &impl TestStore) {
     insert_local(store, alice(), "zoe").await;
     insert_local(store, bob(), "bob").await;
     insert_local(store, carol(), "carol").await;
@@ -568,10 +729,19 @@ async fn local_accounts_are_listed_by_username(store: &impl TestStore) {
     store.set_suspended(bob(), true).await.unwrap();
     store.mark_account_deleted(carol(), NOTHING).await.unwrap();
 
-    let accounts = store.list_local_accounts().await.unwrap();
+    store.set_role(alice(), Role::Moderator).await.unwrap();
 
-    let listed: Vec<_> = accounts.iter().map(|a| (a.id, a.suspended)).collect();
-    assert_eq!(listed, [(bob(), true), (alice(), false)]);
+    let users = store.list_local_users().await.unwrap();
+
+    let listed: Vec<_> = users
+        .iter()
+        .map(|user| (user.account.id, user.account.suspended, user.role))
+        .collect();
+    let expected = [
+        (bob(), true, Role::Member),
+        (alice(), false, Role::Moderator),
+    ];
+    assert_eq!(listed, expected);
 }
 
 async fn deleted_account_is_not_found_and_adds_nothing(store: &impl TestStore) {
@@ -653,6 +823,9 @@ async fn purge_removes_everything_of_an_account(store: &impl TestStore) {
         };
         let inserted = store.insert_restriction(account, &muted, NOTHING);
         inserted.await.unwrap();
+        let post = if account == bob() { 2 } else { 1 };
+        let bookmark = bookmark(id, account, post);
+        store.insert_bookmark(&bookmark).await.unwrap();
     }
     let host = Host::parse("remote.example").unwrap();
     let muted = host_restriction(&host, RestrictionKind::Mute);
@@ -671,6 +844,7 @@ async fn purge_removes_everything_of_an_account(store: &impl TestStore) {
         assert_eq!(notification_ids(store, account).await, [] as [i64; 0]);
         assert_eq!(store.find_follow(account, other).await.unwrap(), None);
         assert_eq!(store.list_restrictions(account).await.unwrap(), []);
+        assert_eq!(store.bookmarks(account, None, 10).await.unwrap(), []);
     }
     let boosted = store.find_boost(alice(), theirs.id).await.unwrap();
     assert_eq!(boosted, None);
@@ -686,9 +860,11 @@ async fn every_event_is_announced_as_saved(store: &impl TestStore) {
     };
     let events = [
         Event::PostPublished(PostId::from_i64(1)),
+        Event::PostEdited(PostId::from_i64(1)),
         Event::PostDeleted {
             id: PostId::from_i64(1),
             author: alice(),
+            visibility: Visibility::Direct,
             involved: vec![bob(), carol()],
         },
         Event::FollowRequested(follow),
@@ -846,8 +1022,10 @@ async fn post_is_returned_as_saved_with_its_counts(store: &impl TestStore) {
             file,
             description: "stored".to_owned(),
         }],
+        warning: Some("spoiler".to_owned()),
         is_partial: true,
         published_at: UNIX_EPOCH - Duration::from_millis(1_234),
+        edited_at: Some(UNIX_EPOCH),
         origin_url: WebUrl::parse("https://remote.example/posts/1"),
         ..post(1, alice(), Some(9))
     };
@@ -896,6 +1074,46 @@ async fn post_is_returned_as_saved_with_its_counts(store: &impl TestStore) {
         assert_eq!(reactions, expected, "{viewer:?}");
         assert_eq!((view.boosts, view.boosted_by_viewer), (1, boosted));
     }
+}
+
+async fn edit_replaces_only_what_an_edit_can_change(store: &impl TestStore) {
+    insert_local(store, alice(), "alice").await;
+    insert_local(store, bob(), "bob").await;
+    let remote_image = |name: &str| Attachment::Remote {
+        url: WebUrl::parse(&format!("https://remote.example/{name}")).unwrap(),
+        kind: carabiner_domain::AttachmentKind::Image,
+        description: name.to_owned(),
+    };
+    let original = Post {
+        warning: Some("spoiler".to_owned()),
+        mentions: vec![alice()],
+        attachments: vec![remote_image("one"), remote_image("two")],
+        ..post(1, alice(), None)
+    };
+    add_post(store, &original).await;
+    store
+        .insert_boost(&boost(1, bob(), 1), NOTHING)
+        .await
+        .unwrap();
+    let edited = Post {
+        warning: None,
+        body: RichText::new("edited".to_owned(), Vec::new()),
+        mentions: vec![bob()],
+        attachments: vec![remote_image("three")],
+        is_partial: true,
+        edited_at: Some(UNIX_EPOCH + Duration::from_secs(1)),
+        ..original
+    };
+    let given = Post {
+        visibility: Visibility::Direct,
+        published_at: UNIX_EPOCH + Duration::from_secs(9),
+        ..edited.clone()
+    };
+
+    store.update_post(&given, NOTHING).await.unwrap();
+
+    let view = store.find_post(edited.id, None).await.unwrap().unwrap();
+    assert_eq!((view.post, view.boosts), (edited, 1));
 }
 
 async fn only_posts_related_to_this_instance_are_relevant(store: &impl TestStore) {
@@ -1096,6 +1314,104 @@ async fn home_timeline_pages_through_posts_and_boosts(store: &impl TestStore) {
     assert_eq!(positions(&own), [7, 5]);
 }
 
+async fn local_timeline_contains_public_posts_of_this_instance(store: &impl TestStore) {
+    insert_local(store, alice(), "alice").await;
+    insert_local(store, bob(), "bob").await;
+    insert_local(store, carol(), "carol").await;
+    insert_remote(store, dave(), "dave").await;
+    let muted = Restriction {
+        target: RestrictionTarget::Account(carol()),
+        kind: RestrictionKind::Mute,
+    };
+    let inserted = store.insert_restriction(alice(), &muted, NOTHING);
+    inserted.await.unwrap();
+    for (id, author, visibility) in [
+        (1, bob(), Visibility::Public),
+        (2, alice(), Visibility::Public),
+        (3, bob(), Visibility::Unlisted),
+        (4, alice(), Visibility::Followers),
+        (5, carol(), Visibility::Public),
+        (6, dave(), Visibility::Public),
+        (7, bob(), Visibility::Public),
+    ] {
+        let post = Post {
+            visibility,
+            ..post(id, author, None)
+        };
+        add_post(store, &post).await;
+    }
+    let boost = boost(8, bob(), 6);
+    store.insert_boost(&boost, NOTHING).await.unwrap();
+
+    let page = store.local_timeline(alice(), None, 2).await.unwrap();
+    assert_eq!(positions(&page), [7, 2]);
+    let before = Some(page[1].position);
+    let rest = store.local_timeline(alice(), before, 9).await.unwrap();
+    assert_eq!(positions(&rest), [1]);
+}
+
+async fn bookmarks_are_listed_in_the_order_they_were_added(store: &impl TestStore) {
+    insert_local(store, alice(), "alice").await;
+    insert_local(store, bob(), "bob").await;
+    for id in [1, 2, 3] {
+        add_post(store, &post(id, bob(), None)).await;
+    }
+    for (id, account, post) in [
+        (1, alice(), 3),
+        (2, alice(), 1),
+        (3, bob(), 2),
+        (4, alice(), 3),
+    ] {
+        let bookmark = bookmark(id, account, post);
+        store.insert_bookmark(&bookmark).await.unwrap();
+    }
+
+    let page = store.bookmarks(alice(), None, 1).await.unwrap();
+    assert_eq!(positions(&page), [2]);
+    assert_eq!(page[0].view.post.id, PostId::from_i64(1));
+    assert!(page[0].view.bookmarked_by_viewer);
+    let before = Some(page[0].position);
+    let rest = store.bookmarks(alice(), before, 9).await.unwrap();
+    assert_eq!(positions(&rest), [1]);
+    let unmarked = store.find_post(PostId::from_i64(2), Some(alice())).await;
+    assert!(!unmarked.unwrap().unwrap().bookmarked_by_viewer);
+
+    let removed = store.delete_bookmark(alice(), PostId::from_i64(1));
+    removed.await.unwrap();
+    let remaining = store.bookmarks(alice(), None, 9).await.unwrap();
+    assert_eq!(positions(&remaining), [1]);
+}
+
+async fn follows_are_listed_by_state_and_direction(store: &impl TestStore) {
+    insert_local(store, alice(), "alice").await;
+    for (id, username) in [(bob(), "bob"), (carol(), "carol"), (dave(), "dave")] {
+        insert_remote(store, id, username).await;
+    }
+    for follow in [
+        follow(1, bob(), alice(), FollowState::Accepted),
+        follow(2, carol(), alice(), FollowState::Accepted),
+        follow(3, dave(), alice(), FollowState::Pending),
+        follow(4, alice(), dave(), FollowState::Accepted),
+        follow(5, alice(), bob(), FollowState::Pending),
+    ] {
+        store.insert_follow(&follow, NOTHING).await.unwrap();
+    }
+    let ids = |entries: Vec<carabiner_domain::FollowEntry>| -> Vec<_> {
+        let ids = entries.into_iter().map(|e| (e.id.as_i64(), e.account.id));
+        ids.collect()
+    };
+
+    let page = store.list_followers(alice(), None, 1).await.unwrap();
+    let before = Some(page[0].id);
+    assert_eq!(ids(page), [(2, carol())]);
+    let rest = store.list_followers(alice(), before, 9).await.unwrap();
+    assert_eq!(ids(rest), [(1, bob())]);
+    let following = store.list_following(alice(), None, 9).await.unwrap();
+    assert_eq!(ids(following), [(4, dave())]);
+    let requests = store.list_follow_requests(alice(), 9).await.unwrap();
+    assert_eq!(ids(requests), [(3, dave())]);
+}
+
 async fn lists_contain_only_posts_visible_to_viewer(store: &impl TestStore) {
     let [author, follower, pending, mentioned, stranger, blocked] =
         [1, 2, 3, 4, 5, 6].map(AccountId::from_i64);
@@ -1144,6 +1460,7 @@ async fn lists_contain_only_posts_visible_to_viewer(store: &impl TestStore) {
         (2, Visibility::Unlisted, vec![]),
         (3, Visibility::Followers, vec![]),
         (4, Visibility::Followers, vec![mentioned]),
+        (5, Visibility::Direct, vec![mentioned]),
     ] {
         let post = Post {
             visibility,
@@ -1160,30 +1477,33 @@ async fn lists_contain_only_posts_visible_to_viewer(store: &impl TestStore) {
             ..NOTHING
         };
         store.insert_post(&post, effects).await.unwrap();
-        let boost = boost(id, booster, id);
-        store.insert_boost(&boost, NOTHING).await.unwrap();
+        if visibility.is_open() {
+            let boost = boost(id, booster, id);
+            store.insert_boost(&boost, NOTHING).await.unwrap();
+        }
     }
 
     for (viewer, expected) in [
         (None, &[2, 1][..]),
-        (Some(author), &[4, 3, 2, 1]),
+        (Some(author), &[5, 4, 3, 2, 1]),
         (Some(follower), &[4, 3, 2, 1]),
         (Some(pending), &[2, 1]),
-        (Some(mentioned), &[4, 2, 1]),
+        (Some(mentioned), &[5, 4, 2, 1]),
         (Some(stranger), &[2, 1]),
         (Some(blocked), &[]),
         (Some(on_blocked_host), &[]),
         (Some(on_muted_host), &[2, 1]),
     ] {
         let mut visible = Vec::new();
-        for id in [4, 3, 2, 1] {
+        for id in [5, 4, 3, 2, 1] {
             let view = store.find_post(PostId::from_i64(id), viewer).await;
             if view.unwrap().unwrap().is_visible_to(viewer) {
                 visible.push(id);
             }
         }
         assert_eq!(visible, expected, "{viewer:?}");
-        for account in [author, booster] {
+        let boosted: Vec<_> = expected.iter().copied().filter(|id| *id <= 2).collect();
+        for (account, expected) in [(author, expected), (booster, &boosted)] {
             for limit in [1, 10] {
                 let entries = store.account_timeline(account, viewer, None, limit).await;
                 let entries = positions(&entries.unwrap());
@@ -1423,13 +1743,45 @@ async fn unused_media_are_listed_and_found_only_by_the_owner(store: &impl TestSt
     assert_eq!(store.unused_media(after_upload).await.unwrap(), []);
 }
 
+async fn upload_beyond_the_total_is_not_saved(store: &impl TestStore) {
+    insert_local(store, alice(), "alice").await;
+    insert_local(store, bob(), "bob").await;
+    for (digit, owner) in [("a", alice()), ("b", alice()), ("c", bob())] {
+        insert_media(store, digit, owner).await;
+    }
+    assert_eq!(store.total_upload_bytes(alice()).await.unwrap(), 20);
+
+    for (max_total, is_saved) in [(29, false), (30, true)] {
+        let media = carabiner_domain::Media {
+            file: StoredMedia {
+                key: carabiner_domain::MediaKey::parse(&"d".repeat(32)).unwrap(),
+                format: carabiner_domain::MediaFormat::Mp4,
+            },
+            owner: alice(),
+            size: 10,
+            uploaded_at: UNIX_EPOCH,
+        };
+        let inserted = store.insert_media(&media, Some(max_total)).await;
+        assert_eq!(inserted.unwrap(), is_saved, "{max_total}");
+        let found = store.find_media(&media.file.key, Some(alice())).await;
+        assert_eq!(found.unwrap().is_some(), is_saved, "{max_total}");
+    }
+}
+
 async fn settings_are_default_until_saved(store: &impl TestStore) {
     let default = carabiner_domain::Settings::default();
     assert_eq!(store.settings().await.unwrap(), default);
 
-    for max_upload_bytes in [1, 2] {
-        let settings = carabiner_domain::Settings { max_upload_bytes };
-        store.save_settings(settings).await.unwrap();
+    let changed = carabiner_domain::Settings {
+        max_upload_bytes: 1,
+        max_total_upload_bytes: Some(2),
+        registration: carabiner_domain::RegistrationMode::Approval,
+        only_allowed_hosts: true,
+        description: "description".to_owned(),
+        rules: "rules".to_owned(),
+    };
+    for settings in [changed, default] {
+        store.save_settings(&settings).await.unwrap();
         assert_eq!(store.settings().await.unwrap(), settings);
     }
 }

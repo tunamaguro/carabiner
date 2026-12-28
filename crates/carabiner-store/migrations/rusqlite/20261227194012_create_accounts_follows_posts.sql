@@ -9,11 +9,13 @@ CREATE TABLE `accounts` (
     `avatar_key` text NULL,
     `avatar_url` text NULL,
     `approves_followers` integer NOT NULL,
+    `shown_to_visitors` text NOT NULL,
     `suspended` integer NOT NULL,
     `deleted` integer NOT NULL,
     `origin_url` text NULL,
     PRIMARY KEY (`id`),
     CONSTRAINT `0` FOREIGN KEY (`avatar_key`) REFERENCES `media` (`key`) ON UPDATE NO ACTION ON DELETE NO ACTION,
+    CONSTRAINT `accounts_shown_to_visitors` CHECK (shown_to_visitors IN ('public', 'unlisted', 'nothing')),
     CONSTRAINT `accounts_avatar` CHECK (avatar_key IS NULL OR avatar_url IS NULL),
     CONSTRAINT `accounts_approves_followers` CHECK (approves_followers IN (0, 1)),
     CONSTRAINT `accounts_suspended` CHECK (suspended IN (0, 1)),
@@ -28,9 +30,12 @@ CREATE TABLE `users` (
     `account_id` integer NULL,
     `role` text NOT NULL,
     `password_hash` text NOT NULL,
+    `failed_logins` integer NOT NULL,
+    `last_login_at` integer NULL,
+    `read_notification_id` integer NULL,
     PRIMARY KEY (`account_id`),
     CONSTRAINT `0` FOREIGN KEY (`account_id`) REFERENCES `accounts` (`id`) ON UPDATE NO ACTION ON DELETE NO ACTION,
-    CONSTRAINT `users_role` CHECK (role IN ('member', 'admin'))
+    CONSTRAINT `users_role` CHECK (role IN ('member', 'moderator', 'admin'))
 ) STRICT;
 -- Create "sessions" table
 CREATE TABLE `sessions` (
@@ -48,6 +53,20 @@ CREATE TABLE `invites` (
     PRIMARY KEY (`token_hash`),
     CONSTRAINT `0` FOREIGN KEY (`invited_by`) REFERENCES `users` (`account_id`) ON UPDATE NO ACTION ON DELETE NO ACTION
 ) STRICT;
+-- Create "applications" table
+CREATE TABLE `applications` (
+    `id` integer NULL,
+    `username` text NOT NULL,
+    `email` text NOT NULL,
+    `message` text NOT NULL,
+    `password_hash` text NOT NULL,
+    `token_hash` blob NOT NULL,
+    `confirmed` integer NOT NULL,
+    PRIMARY KEY (`id`),
+    CONSTRAINT `applications_confirmed` CHECK (confirmed IN (0, 1))
+) STRICT;
+-- Create index "applications_email" to table: "applications"
+CREATE UNIQUE INDEX `applications_email` ON `applications` ((lower(email)));
 -- Create "media" table
 CREATE TABLE `media` (
     `key` text NOT NULL,
@@ -57,7 +76,9 @@ CREATE TABLE `media` (
     `uploaded_at` integer NOT NULL,
     PRIMARY KEY (`key`),
     CONSTRAINT `0` FOREIGN KEY (`owner_id`) REFERENCES `accounts` (`id`) ON UPDATE NO ACTION ON DELETE NO ACTION,
-    CONSTRAINT `media_format` CHECK (format IN ('jpeg', 'png', 'gif', 'webp'))
+    CONSTRAINT `media_format` CHECK (
+        format IN ('jpeg', 'png', 'gif', 'webp', 'mp4', 'webm', 'mp3', 'm4a', 'ogg')
+    )
 ) STRICT;
 -- Create "remote_actors" table
 CREATE TABLE `remote_actors` (
@@ -114,16 +135,18 @@ CREATE TABLE `follow_uris` (
 CREATE TABLE `posts` (
     `id` integer NULL,
     `author_id` integer NOT NULL,
+    `warning` text NULL,
     `body` text NOT NULL,
     `body_spans` text NOT NULL,
     `visibility` text NOT NULL,
     `in_reply_to` integer NULL,
     `is_partial` integer NOT NULL,
     `published_at` integer NOT NULL,
+    `edited_at` integer NULL,
     `origin_url` text NULL,
     PRIMARY KEY (`id`),
     CONSTRAINT `0` FOREIGN KEY (`author_id`) REFERENCES `accounts` (`id`) ON UPDATE NO ACTION ON DELETE NO ACTION,
-    CONSTRAINT `posts_visibility` CHECK (visibility IN ('public', 'unlisted', 'followers')),
+    CONSTRAINT `posts_visibility` CHECK (visibility IN ('public', 'unlisted', 'followers', 'direct')),
     CONSTRAINT `posts_is_partial` CHECK (is_partial IN (0, 1))
 ) STRICT;
 -- Create index "posts_author_id" to table: "posts"
@@ -196,6 +219,17 @@ CREATE TABLE `boosts` (
 CREATE UNIQUE INDEX `boosts_post_id_account_id` ON `boosts` (`post_id`, `account_id`);
 -- Create index "boosts_account_id" to table: "boosts"
 CREATE INDEX `boosts_account_id` ON `boosts` (`account_id`, `id`);
+-- Create "bookmarks" table
+CREATE TABLE `bookmarks` (
+    `id` integer NULL,
+    `account_id` integer NOT NULL,
+    `post_id` integer NOT NULL,
+    PRIMARY KEY (`id`),
+    CONSTRAINT `0` FOREIGN KEY (`post_id`) REFERENCES `posts` (`id`) ON UPDATE NO ACTION ON DELETE CASCADE,
+    CONSTRAINT `1` FOREIGN KEY (`account_id`) REFERENCES `accounts` (`id`) ON UPDATE NO ACTION ON DELETE NO ACTION
+) STRICT;
+-- Create index "bookmarks_post_id_account_id" to table: "bookmarks"
+CREATE UNIQUE INDEX `bookmarks_post_id_account_id` ON `bookmarks` (`post_id`, `account_id`);
 -- Create "notifications" table
 CREATE TABLE `notifications` (
     `recipient_id` integer NOT NULL,
@@ -233,8 +267,20 @@ CREATE TABLE `host_restrictions` (
     CONSTRAINT `0` FOREIGN KEY (`account_id`) REFERENCES `accounts` (`id`) ON UPDATE NO ACTION ON DELETE NO ACTION,
     CONSTRAINT `host_restrictions_kind` CHECK (kind IN ('mute', 'block'))
 ) STRICT;
+-- Create "muted_words" table
+CREATE TABLE `muted_words` (
+    `account_id` integer NOT NULL,
+    `word` text NOT NULL,
+    PRIMARY KEY (`account_id`, `word`),
+    CONSTRAINT `0` FOREIGN KEY (`account_id`) REFERENCES `accounts` (`id`) ON UPDATE NO ACTION ON DELETE NO ACTION
+) STRICT;
 -- Create "blocked_hosts" table
 CREATE TABLE `blocked_hosts` (
+    `host` text NOT NULL,
+    PRIMARY KEY (`host`)
+) STRICT;
+-- Create "allowed_hosts" table
+CREATE TABLE `allowed_hosts` (
     `host` text NOT NULL,
     PRIMARY KEY (`host`)
 ) STRICT;
@@ -242,7 +288,14 @@ CREATE TABLE `blocked_hosts` (
 CREATE TABLE `settings` (
     `id` integer NULL,
     `max_upload_bytes` integer NOT NULL,
+    `max_total_upload_bytes` integer NULL,
+    `registration` text NOT NULL,
+    `only_allowed_hosts` integer NOT NULL,
+    `description` text NOT NULL,
+    `rules` text NOT NULL,
     PRIMARY KEY (`id`),
+    CONSTRAINT `settings_registration` CHECK (registration IN ('invite', 'approval', 'open', 'closed')),
+    CONSTRAINT `settings_only_allowed_hosts` CHECK (only_allowed_hosts IN (0, 1)),
     CONSTRAINT `settings_id` CHECK (id = 1)
 ) STRICT;
 -- Create "received_activities" table

@@ -12,6 +12,7 @@ pub struct InsertAccount<'a> {
     avatar_key: Option<&'a str>,
     avatar_url: Option<&'a str>,
     approves_followers: i64,
+    shown_to_visitors: &'a str,
     suspended: i64,
     origin_url: Option<&'a str>,
 }
@@ -26,6 +27,7 @@ impl<'a> InsertAccount<'a> {
     avatar_key,
     avatar_url,
     approves_followers,
+    shown_to_visitors,
     suspended,
     deleted,
     origin_url
@@ -41,8 +43,9 @@ VALUES (
     ?8,
     ?9,
     ?10,
+    ?11,
     FALSE,
-    ?11
+    ?12
 )
 ON CONFLICT (lower(username)) WHERE host IS NULL DO NOTHING";
     pub fn query_str(&self) -> &str {
@@ -70,6 +73,7 @@ impl<'a> InsertAccount<'a> {
             self.avatar_key,
             self.avatar_url,
             self.approves_followers,
+            self.shown_to_visitors,
             self.suspended,
             self.origin_url,
         )
@@ -78,17 +82,17 @@ impl<'a> InsertAccount<'a> {
 impl<'a> InsertAccount<'a> {
     pub const fn builder() -> InsertAccountBuilder<
         'a,
-        ((), (), (), (), (), (), (), (), (), (), ()),
+        ((), (), (), (), (), (), (), (), (), (), (), ()),
     > {
         InsertAccountBuilder {
-            fields: ((), (), (), (), (), (), (), (), (), (), ()),
+            fields: ((), (), (), (), (), (), (), (), (), (), (), ()),
             _phantom: std::marker::PhantomData,
         }
     }
 }
 pub struct InsertAccountBuilder<
     'a,
-    Fields = ((), (), (), (), (), (), (), (), (), (), ()),
+    Fields = ((), (), (), (), (), (), (), (), (), (), (), ()),
 > {
     fields: Fields,
     _phantom: std::marker::PhantomData<&'a ()>,
@@ -103,6 +107,7 @@ impl<
     __AvatarKey,
     __AvatarUrl,
     __ApprovesFollowers,
+    __ShownToVisitors,
     __Suspended,
     __OriginUrl,
 > InsertAccountBuilder<
@@ -117,6 +122,7 @@ impl<
         __AvatarKey,
         __AvatarUrl,
         __ApprovesFollowers,
+        __ShownToVisitors,
         __Suspended,
         __OriginUrl,
     ),
@@ -136,6 +142,7 @@ impl<
             __AvatarKey,
             __AvatarUrl,
             __ApprovesFollowers,
+            __ShownToVisitors,
             __Suspended,
             __OriginUrl,
         ),
@@ -150,6 +157,7 @@ impl<
             avatar_key,
             avatar_url,
             approves_followers,
+            shown_to_visitors,
             suspended,
             origin_url,
         ) = self.fields;
@@ -165,6 +173,7 @@ impl<
                 avatar_key,
                 avatar_url,
                 approves_followers,
+                shown_to_visitors,
                 suspended,
                 origin_url,
             ),
@@ -182,6 +191,7 @@ impl<
     __AvatarKey,
     __AvatarUrl,
     __ApprovesFollowers,
+    __ShownToVisitors,
     __Suspended,
     __OriginUrl,
 > InsertAccountBuilder<
@@ -196,6 +206,7 @@ impl<
         __AvatarKey,
         __AvatarUrl,
         __ApprovesFollowers,
+        __ShownToVisitors,
         __Suspended,
         __OriginUrl,
     ),
@@ -215,6 +226,7 @@ impl<
             __AvatarKey,
             __AvatarUrl,
             __ApprovesFollowers,
+            __ShownToVisitors,
             __Suspended,
             __OriginUrl,
         ),
@@ -229,6 +241,7 @@ impl<
             avatar_key,
             avatar_url,
             approves_followers,
+            shown_to_visitors,
             suspended,
             origin_url,
         ) = self.fields;
@@ -244,6 +257,7 @@ impl<
                 avatar_key,
                 avatar_url,
                 approves_followers,
+                shown_to_visitors,
                 suspended,
                 origin_url,
             ),
@@ -261,6 +275,7 @@ impl<
     __AvatarKey,
     __AvatarUrl,
     __ApprovesFollowers,
+    __ShownToVisitors,
     __Suspended,
     __OriginUrl,
 > InsertAccountBuilder<
@@ -275,6 +290,7 @@ impl<
         __AvatarKey,
         __AvatarUrl,
         __ApprovesFollowers,
+        __ShownToVisitors,
         __Suspended,
         __OriginUrl,
     ),
@@ -294,6 +310,7 @@ impl<
             __AvatarKey,
             __AvatarUrl,
             __ApprovesFollowers,
+            __ShownToVisitors,
             __Suspended,
             __OriginUrl,
         ),
@@ -308,6 +325,7 @@ impl<
             avatar_key,
             avatar_url,
             approves_followers,
+            shown_to_visitors,
             suspended,
             origin_url,
         ) = self.fields;
@@ -323,6 +341,7 @@ impl<
                 avatar_key,
                 avatar_url,
                 approves_followers,
+                shown_to_visitors,
                 suspended,
                 origin_url,
             ),
@@ -340,6 +359,7 @@ impl<
     __AvatarKey,
     __AvatarUrl,
     __ApprovesFollowers,
+    __ShownToVisitors,
     __Suspended,
     __OriginUrl,
 > InsertAccountBuilder<
@@ -354,6 +374,7 @@ impl<
         __AvatarKey,
         __AvatarUrl,
         __ApprovesFollowers,
+        __ShownToVisitors,
         __Suspended,
         __OriginUrl,
     ),
@@ -373,6 +394,7 @@ impl<
             __AvatarKey,
             __AvatarUrl,
             __ApprovesFollowers,
+            __ShownToVisitors,
             __Suspended,
             __OriginUrl,
         ),
@@ -387,6 +409,7 @@ impl<
             avatar_key,
             avatar_url,
             approves_followers,
+            shown_to_visitors,
             suspended,
             origin_url,
         ) = self.fields;
@@ -402,6 +425,7 @@ impl<
                 avatar_key,
                 avatar_url,
                 approves_followers,
+                shown_to_visitors,
                 suspended,
                 origin_url,
             ),
@@ -419,6 +443,7 @@ impl<
     __AvatarKey,
     __AvatarUrl,
     __ApprovesFollowers,
+    __ShownToVisitors,
     __Suspended,
     __OriginUrl,
 > InsertAccountBuilder<
@@ -433,6 +458,7 @@ impl<
         __AvatarKey,
         __AvatarUrl,
         __ApprovesFollowers,
+        __ShownToVisitors,
         __Suspended,
         __OriginUrl,
     ),
@@ -452,6 +478,7 @@ impl<
             __AvatarKey,
             __AvatarUrl,
             __ApprovesFollowers,
+            __ShownToVisitors,
             __Suspended,
             __OriginUrl,
         ),
@@ -466,6 +493,7 @@ impl<
             avatar_key,
             avatar_url,
             approves_followers,
+            shown_to_visitors,
             suspended,
             origin_url,
         ) = self.fields;
@@ -481,6 +509,7 @@ impl<
                 avatar_key,
                 avatar_url,
                 approves_followers,
+                shown_to_visitors,
                 suspended,
                 origin_url,
             ),
@@ -498,6 +527,7 @@ impl<
     __AvatarKey,
     __AvatarUrl,
     __ApprovesFollowers,
+    __ShownToVisitors,
     __Suspended,
     __OriginUrl,
 > InsertAccountBuilder<
@@ -512,6 +542,7 @@ impl<
         __AvatarKey,
         __AvatarUrl,
         __ApprovesFollowers,
+        __ShownToVisitors,
         __Suspended,
         __OriginUrl,
     ),
@@ -531,6 +562,7 @@ impl<
             __AvatarKey,
             __AvatarUrl,
             __ApprovesFollowers,
+            __ShownToVisitors,
             __Suspended,
             __OriginUrl,
         ),
@@ -545,6 +577,7 @@ impl<
             avatar_key,
             avatar_url,
             approves_followers,
+            shown_to_visitors,
             suspended,
             origin_url,
         ) = self.fields;
@@ -560,6 +593,7 @@ impl<
                 avatar_key,
                 avatar_url,
                 approves_followers,
+                shown_to_visitors,
                 suspended,
                 origin_url,
             ),
@@ -577,6 +611,7 @@ impl<
     __BioSpans,
     __AvatarUrl,
     __ApprovesFollowers,
+    __ShownToVisitors,
     __Suspended,
     __OriginUrl,
 > InsertAccountBuilder<
@@ -591,6 +626,7 @@ impl<
         (),
         __AvatarUrl,
         __ApprovesFollowers,
+        __ShownToVisitors,
         __Suspended,
         __OriginUrl,
     ),
@@ -610,6 +646,7 @@ impl<
             Option<&'a str>,
             __AvatarUrl,
             __ApprovesFollowers,
+            __ShownToVisitors,
             __Suspended,
             __OriginUrl,
         ),
@@ -624,6 +661,7 @@ impl<
             (),
             avatar_url,
             approves_followers,
+            shown_to_visitors,
             suspended,
             origin_url,
         ) = self.fields;
@@ -639,6 +677,7 @@ impl<
                 avatar_key,
                 avatar_url,
                 approves_followers,
+                shown_to_visitors,
                 suspended,
                 origin_url,
             ),
@@ -656,6 +695,7 @@ impl<
     __BioSpans,
     __AvatarKey,
     __ApprovesFollowers,
+    __ShownToVisitors,
     __Suspended,
     __OriginUrl,
 > InsertAccountBuilder<
@@ -670,6 +710,7 @@ impl<
         __AvatarKey,
         (),
         __ApprovesFollowers,
+        __ShownToVisitors,
         __Suspended,
         __OriginUrl,
     ),
@@ -689,6 +730,7 @@ impl<
             __AvatarKey,
             Option<&'a str>,
             __ApprovesFollowers,
+            __ShownToVisitors,
             __Suspended,
             __OriginUrl,
         ),
@@ -703,6 +745,7 @@ impl<
             avatar_key,
             (),
             approves_followers,
+            shown_to_visitors,
             suspended,
             origin_url,
         ) = self.fields;
@@ -718,6 +761,7 @@ impl<
                 avatar_key,
                 avatar_url,
                 approves_followers,
+                shown_to_visitors,
                 suspended,
                 origin_url,
             ),
@@ -735,6 +779,7 @@ impl<
     __BioSpans,
     __AvatarKey,
     __AvatarUrl,
+    __ShownToVisitors,
     __Suspended,
     __OriginUrl,
 > InsertAccountBuilder<
@@ -749,6 +794,7 @@ impl<
         __AvatarKey,
         __AvatarUrl,
         (),
+        __ShownToVisitors,
         __Suspended,
         __OriginUrl,
     ),
@@ -768,6 +814,7 @@ impl<
             __AvatarKey,
             __AvatarUrl,
             i64,
+            __ShownToVisitors,
             __Suspended,
             __OriginUrl,
         ),
@@ -782,6 +829,7 @@ impl<
             avatar_key,
             avatar_url,
             (),
+            shown_to_visitors,
             suspended,
             origin_url,
         ) = self.fields;
@@ -797,85 +845,7 @@ impl<
                 avatar_key,
                 avatar_url,
                 approves_followers,
-                suspended,
-                origin_url,
-            ),
-            _phantom,
-        }
-    }
-}
-impl<
-    'a,
-    __Id,
-    __Username,
-    __Host,
-    __DisplayName,
-    __Bio,
-    __BioSpans,
-    __AvatarKey,
-    __AvatarUrl,
-    __ApprovesFollowers,
-    __OriginUrl,
-> InsertAccountBuilder<
-    'a,
-    (
-        __Id,
-        __Username,
-        __Host,
-        __DisplayName,
-        __Bio,
-        __BioSpans,
-        __AvatarKey,
-        __AvatarUrl,
-        __ApprovesFollowers,
-        (),
-        __OriginUrl,
-    ),
-> {
-    pub fn suspended(
-        self,
-        suspended: i64,
-    ) -> InsertAccountBuilder<
-        'a,
-        (
-            __Id,
-            __Username,
-            __Host,
-            __DisplayName,
-            __Bio,
-            __BioSpans,
-            __AvatarKey,
-            __AvatarUrl,
-            __ApprovesFollowers,
-            i64,
-            __OriginUrl,
-        ),
-    > {
-        let (
-            id,
-            username,
-            host,
-            display_name,
-            bio,
-            bio_spans,
-            avatar_key,
-            avatar_url,
-            approves_followers,
-            (),
-            origin_url,
-        ) = self.fields;
-        let _phantom = self._phantom;
-        InsertAccountBuilder {
-            fields: (
-                id,
-                username,
-                host,
-                display_name,
-                bio,
-                bio_spans,
-                avatar_key,
-                avatar_url,
-                approves_followers,
+                shown_to_visitors,
                 suspended,
                 origin_url,
             ),
@@ -895,6 +865,7 @@ impl<
     __AvatarUrl,
     __ApprovesFollowers,
     __Suspended,
+    __OriginUrl,
 > InsertAccountBuilder<
     'a,
     (
@@ -907,6 +878,175 @@ impl<
         __AvatarKey,
         __AvatarUrl,
         __ApprovesFollowers,
+        (),
+        __Suspended,
+        __OriginUrl,
+    ),
+> {
+    pub fn shown_to_visitors(
+        self,
+        shown_to_visitors: &'a str,
+    ) -> InsertAccountBuilder<
+        'a,
+        (
+            __Id,
+            __Username,
+            __Host,
+            __DisplayName,
+            __Bio,
+            __BioSpans,
+            __AvatarKey,
+            __AvatarUrl,
+            __ApprovesFollowers,
+            &'a str,
+            __Suspended,
+            __OriginUrl,
+        ),
+    > {
+        let (
+            id,
+            username,
+            host,
+            display_name,
+            bio,
+            bio_spans,
+            avatar_key,
+            avatar_url,
+            approves_followers,
+            (),
+            suspended,
+            origin_url,
+        ) = self.fields;
+        let _phantom = self._phantom;
+        InsertAccountBuilder {
+            fields: (
+                id,
+                username,
+                host,
+                display_name,
+                bio,
+                bio_spans,
+                avatar_key,
+                avatar_url,
+                approves_followers,
+                shown_to_visitors,
+                suspended,
+                origin_url,
+            ),
+            _phantom,
+        }
+    }
+}
+impl<
+    'a,
+    __Id,
+    __Username,
+    __Host,
+    __DisplayName,
+    __Bio,
+    __BioSpans,
+    __AvatarKey,
+    __AvatarUrl,
+    __ApprovesFollowers,
+    __ShownToVisitors,
+    __OriginUrl,
+> InsertAccountBuilder<
+    'a,
+    (
+        __Id,
+        __Username,
+        __Host,
+        __DisplayName,
+        __Bio,
+        __BioSpans,
+        __AvatarKey,
+        __AvatarUrl,
+        __ApprovesFollowers,
+        __ShownToVisitors,
+        (),
+        __OriginUrl,
+    ),
+> {
+    pub fn suspended(
+        self,
+        suspended: i64,
+    ) -> InsertAccountBuilder<
+        'a,
+        (
+            __Id,
+            __Username,
+            __Host,
+            __DisplayName,
+            __Bio,
+            __BioSpans,
+            __AvatarKey,
+            __AvatarUrl,
+            __ApprovesFollowers,
+            __ShownToVisitors,
+            i64,
+            __OriginUrl,
+        ),
+    > {
+        let (
+            id,
+            username,
+            host,
+            display_name,
+            bio,
+            bio_spans,
+            avatar_key,
+            avatar_url,
+            approves_followers,
+            shown_to_visitors,
+            (),
+            origin_url,
+        ) = self.fields;
+        let _phantom = self._phantom;
+        InsertAccountBuilder {
+            fields: (
+                id,
+                username,
+                host,
+                display_name,
+                bio,
+                bio_spans,
+                avatar_key,
+                avatar_url,
+                approves_followers,
+                shown_to_visitors,
+                suspended,
+                origin_url,
+            ),
+            _phantom,
+        }
+    }
+}
+impl<
+    'a,
+    __Id,
+    __Username,
+    __Host,
+    __DisplayName,
+    __Bio,
+    __BioSpans,
+    __AvatarKey,
+    __AvatarUrl,
+    __ApprovesFollowers,
+    __ShownToVisitors,
+    __Suspended,
+> InsertAccountBuilder<
+    'a,
+    (
+        __Id,
+        __Username,
+        __Host,
+        __DisplayName,
+        __Bio,
+        __BioSpans,
+        __AvatarKey,
+        __AvatarUrl,
+        __ApprovesFollowers,
+        __ShownToVisitors,
         __Suspended,
         (),
     ),
@@ -926,6 +1066,7 @@ impl<
             __AvatarKey,
             __AvatarUrl,
             __ApprovesFollowers,
+            __ShownToVisitors,
             __Suspended,
             Option<&'a str>,
         ),
@@ -940,6 +1081,7 @@ impl<
             avatar_key,
             avatar_url,
             approves_followers,
+            shown_to_visitors,
             suspended,
             (),
         ) = self.fields;
@@ -955,6 +1097,7 @@ impl<
                 avatar_key,
                 avatar_url,
                 approves_followers,
+                shown_to_visitors,
                 suspended,
                 origin_url,
             ),
@@ -976,6 +1119,7 @@ impl<
         Option<&'a str>,
         Option<&'a str>,
         i64,
+        &'a str,
         i64,
         Option<&'a str>,
     ),
@@ -991,6 +1135,7 @@ impl<
             avatar_key,
             avatar_url,
             approves_followers,
+            shown_to_visitors,
             suspended,
             origin_url,
         ) = self.fields;
@@ -1004,6 +1149,7 @@ impl<
             avatar_key,
             avatar_url,
             approves_followers,
+            shown_to_visitors,
             suspended,
             origin_url,
         }
@@ -1020,6 +1166,7 @@ pub struct FindAccountsRow {
     pub avatar_format: Option<String>,
     pub avatar_url: Option<String>,
     pub approves_followers: i64,
+    pub shown_to_visitors: String,
     pub suspended: i64,
     pub origin_url: Option<String>,
 }
@@ -1036,8 +1183,9 @@ impl FindAccountsRow {
             avatar_format: row.get(7)?,
             avatar_url: row.get(8)?,
             approves_followers: row.get(9)?,
-            suspended: row.get(10)?,
-            origin_url: row.get(11)?,
+            shown_to_visitors: row.get(10)?,
+            suspended: row.get(11)?,
+            origin_url: row.get(12)?,
         })
     }
 }
@@ -1056,6 +1204,7 @@ impl<'a> FindAccounts<'a> {
     avatar.format AS avatar_format,
     account.avatar_url,
     account.approves_followers,
+    account.shown_to_visitors,
     account.suspended,
     account.origin_url
 FROM accounts AS account
@@ -1212,28 +1361,32 @@ impl<'a> FindAccountIdByHandleBuilder<'a, (&'a str, Option<&'a str>)> {
         }
     }
 }
-pub struct LocalAccountIDsRow {
-    pub id: i64,
+pub struct ListUsersRow {
+    pub account_id: i64,
+    pub role: String,
 }
-impl LocalAccountIDsRow {
+impl ListUsersRow {
     pub fn from_row(row: &rusqlite::Row) -> rusqlite::Result<Self> {
-        Ok(Self { id: row.get(0)? })
+        Ok(Self {
+            account_id: row.get(0)?,
+            role: row.get(1)?,
+        })
     }
 }
-pub struct LocalAccountIDs;
-impl LocalAccountIDs {
-    pub const QUERY: &'static str = r"SELECT id FROM accounts WHERE host IS NULL";
+pub struct ListUsers;
+impl ListUsers {
+    pub const QUERY: &'static str = r"SELECT account_id, role FROM users";
     pub fn query_str(&self) -> &str {
         Self::QUERY
     }
 }
-impl LocalAccountIDs {
+impl ListUsers {
     pub fn query_many(
         &self,
         client: &rusqlite::Connection,
-    ) -> rusqlite::Result<Vec<LocalAccountIDsRow>> {
+    ) -> rusqlite::Result<Vec<ListUsersRow>> {
         self.prepare(client)?
-            .query_map(self.as_params(), LocalAccountIDsRow::from_row)?
+            .query_map(self.as_params(), ListUsersRow::from_row)?
             .collect()
     }
     pub fn prepare<'conn>(
@@ -1246,22 +1399,22 @@ impl LocalAccountIDs {
         ()
     }
 }
-impl LocalAccountIDs {
-    pub const fn builder() -> LocalAccountIDsBuilder<'static, ()> {
-        LocalAccountIDsBuilder {
+impl ListUsers {
+    pub const fn builder() -> ListUsersBuilder<'static, ()> {
+        ListUsersBuilder {
             fields: (),
             _phantom: std::marker::PhantomData,
         }
     }
 }
-pub struct LocalAccountIDsBuilder<'a, Fields = ()> {
+pub struct ListUsersBuilder<'a, Fields = ()> {
     fields: Fields,
     _phantom: std::marker::PhantomData<&'a ()>,
 }
-impl<'a> LocalAccountIDsBuilder<'a, ()> {
-    pub fn build(self) -> LocalAccountIDs {
+impl<'a> ListUsersBuilder<'a, ()> {
+    pub fn build(self) -> ListUsers {
         let () = self.fields;
-        LocalAccountIDs {}
+        ListUsers {}
     }
 }
 pub struct CountForAccountRow {
@@ -1283,7 +1436,10 @@ pub struct CountForAccount {
 }
 impl CountForAccount {
     pub const QUERY: &'static str = r"SELECT
-    (SELECT count(*) FROM posts WHERE posts.author_id = ?1) AS posts,
+    (
+        SELECT count(*) FROM posts
+        WHERE posts.author_id = ?1 AND posts.visibility <> 'direct'
+    ) AS posts,
     (
         SELECT count(*) FROM follows
         WHERE follows.followee_id = ?1 AND follows.state = 'accepted'
@@ -1357,6 +1513,7 @@ pub struct UpdateProfile<'a> {
     avatar_key: Option<&'a str>,
     avatar_url: Option<&'a str>,
     approves_followers: i64,
+    shown_to_visitors: &'a str,
     id: i64,
 }
 impl<'a> UpdateProfile<'a> {
@@ -1366,8 +1523,9 @@ impl<'a> UpdateProfile<'a> {
     bio_spans = ?3,
     avatar_key = ?4,
     avatar_url = ?5,
-    approves_followers = ?6
-WHERE id = ?7 AND NOT deleted";
+    approves_followers = ?6,
+    shown_to_visitors = ?7
+WHERE id = ?8 AND NOT deleted";
     pub fn query_str(&self) -> &str {
         Self::QUERY
     }
@@ -1390,19 +1548,23 @@ impl<'a> UpdateProfile<'a> {
             self.avatar_key,
             self.avatar_url,
             self.approves_followers,
+            self.shown_to_visitors,
             self.id,
         )
     }
 }
 impl<'a> UpdateProfile<'a> {
-    pub const fn builder() -> UpdateProfileBuilder<'a, ((), (), (), (), (), (), ())> {
+    pub const fn builder() -> UpdateProfileBuilder<
+        'a,
+        ((), (), (), (), (), (), (), ()),
+    > {
         UpdateProfileBuilder {
-            fields: ((), (), (), (), (), (), ()),
+            fields: ((), (), (), (), (), (), (), ()),
             _phantom: std::marker::PhantomData,
         }
     }
 }
-pub struct UpdateProfileBuilder<'a, Fields = ((), (), (), (), (), (), ())> {
+pub struct UpdateProfileBuilder<'a, Fields = ((), (), (), (), (), (), (), ())> {
     fields: Fields,
     _phantom: std::marker::PhantomData<&'a ()>,
 }
@@ -1413,20 +1575,47 @@ impl<
     __AvatarKey,
     __AvatarUrl,
     __ApprovesFollowers,
+    __ShownToVisitors,
     __Id,
 > UpdateProfileBuilder<
     'a,
-    ((), __Bio, __BioSpans, __AvatarKey, __AvatarUrl, __ApprovesFollowers, __Id),
+    (
+        (),
+        __Bio,
+        __BioSpans,
+        __AvatarKey,
+        __AvatarUrl,
+        __ApprovesFollowers,
+        __ShownToVisitors,
+        __Id,
+    ),
 > {
     pub fn display_name(
         self,
         display_name: &'a str,
     ) -> UpdateProfileBuilder<
         'a,
-        (&'a str, __Bio, __BioSpans, __AvatarKey, __AvatarUrl, __ApprovesFollowers, __Id),
+        (
+            &'a str,
+            __Bio,
+            __BioSpans,
+            __AvatarKey,
+            __AvatarUrl,
+            __ApprovesFollowers,
+            __ShownToVisitors,
+            __Id,
+        ),
     > {
-        let ((), bio, bio_spans, avatar_key, avatar_url, approves_followers, id) = self
-            .fields;
+        let (
+            (),
+            bio,
+            bio_spans,
+            avatar_key,
+            avatar_url,
+            approves_followers,
+            shown_to_visitors,
+            id,
+        ) = self.fields;
         let _phantom = self._phantom;
         UpdateProfileBuilder {
             fields: (
@@ -1436,6 +1625,7 @@ impl<
                 avatar_key,
                 avatar_url,
                 approves_followers,
+                shown_to_visitors,
                 id,
             ),
             _phantom,
@@ -1449,10 +1639,20 @@ impl<
     __AvatarKey,
     __AvatarUrl,
     __ApprovesFollowers,
+    __ShownToVisitors,
     __Id,
 > UpdateProfileBuilder<
     'a,
-    (__DisplayName, (), __BioSpans, __AvatarKey, __AvatarUrl, __ApprovesFollowers, __Id),
+    (
+        __DisplayName,
+        (),
+        __BioSpans,
+        __AvatarKey,
+        __AvatarUrl,
+        __ApprovesFollowers,
+        __ShownToVisitors,
+        __Id,
+    ),
 > {
     pub fn bio(
         self,
@@ -1466,6 +1666,7 @@ impl<
             __AvatarKey,
             __AvatarUrl,
             __ApprovesFollowers,
+            __ShownToVisitors,
             __Id,
         ),
     > {
@@ -1476,6 +1677,7 @@ impl<
             avatar_key,
             avatar_url,
             approves_followers,
+            shown_to_visitors,
             id,
         ) = self.fields;
         let _phantom = self._phantom;
@@ -1487,6 +1689,7 @@ impl<
                 avatar_key,
                 avatar_url,
                 approves_followers,
+                shown_to_visitors,
                 id,
             ),
             _phantom,
@@ -1500,10 +1703,20 @@ impl<
     __AvatarKey,
     __AvatarUrl,
     __ApprovesFollowers,
+    __ShownToVisitors,
     __Id,
 > UpdateProfileBuilder<
     'a,
-    (__DisplayName, __Bio, (), __AvatarKey, __AvatarUrl, __ApprovesFollowers, __Id),
+    (
+        __DisplayName,
+        __Bio,
+        (),
+        __AvatarKey,
+        __AvatarUrl,
+        __ApprovesFollowers,
+        __ShownToVisitors,
+        __Id,
+    ),
 > {
     pub fn bio_spans(
         self,
@@ -1517,11 +1730,20 @@ impl<
             __AvatarKey,
             __AvatarUrl,
             __ApprovesFollowers,
+            __ShownToVisitors,
             __Id,
         ),
     > {
-        let (display_name, bio, (), avatar_key, avatar_url, approves_followers, id) = self
-            .fields;
+        let (
+            display_name,
+            bio,
+            (),
+            avatar_key,
+            avatar_url,
+            approves_followers,
+            shown_to_visitors,
+            id,
+        ) = self.fields;
         let _phantom = self._phantom;
         UpdateProfileBuilder {
             fields: (
@@ -1531,6 +1753,7 @@ impl<
                 avatar_key,
                 avatar_url,
                 approves_followers,
+                shown_to_visitors,
                 id,
             ),
             _phantom,
@@ -1544,10 +1767,20 @@ impl<
     __BioSpans,
     __AvatarUrl,
     __ApprovesFollowers,
+    __ShownToVisitors,
     __Id,
 > UpdateProfileBuilder<
     'a,
-    (__DisplayName, __Bio, __BioSpans, (), __AvatarUrl, __ApprovesFollowers, __Id),
+    (
+        __DisplayName,
+        __Bio,
+        __BioSpans,
+        (),
+        __AvatarUrl,
+        __ApprovesFollowers,
+        __ShownToVisitors,
+        __Id,
+    ),
 > {
     pub fn avatar_key(
         self,
@@ -1561,11 +1794,20 @@ impl<
             Option<&'a str>,
             __AvatarUrl,
             __ApprovesFollowers,
+            __ShownToVisitors,
             __Id,
         ),
     > {
-        let (display_name, bio, bio_spans, (), avatar_url, approves_followers, id) = self
-            .fields;
+        let (
+            display_name,
+            bio,
+            bio_spans,
+            (),
+            avatar_url,
+            approves_followers,
+            shown_to_visitors,
+            id,
+        ) = self.fields;
         let _phantom = self._phantom;
         UpdateProfileBuilder {
             fields: (
@@ -1575,6 +1817,7 @@ impl<
                 avatar_key,
                 avatar_url,
                 approves_followers,
+                shown_to_visitors,
                 id,
             ),
             _phantom,
@@ -1588,10 +1831,20 @@ impl<
     __BioSpans,
     __AvatarKey,
     __ApprovesFollowers,
+    __ShownToVisitors,
     __Id,
 > UpdateProfileBuilder<
     'a,
-    (__DisplayName, __Bio, __BioSpans, __AvatarKey, (), __ApprovesFollowers, __Id),
+    (
+        __DisplayName,
+        __Bio,
+        __BioSpans,
+        __AvatarKey,
+        (),
+        __ApprovesFollowers,
+        __ShownToVisitors,
+        __Id,
+    ),
 > {
     pub fn avatar_url(
         self,
@@ -1605,11 +1858,20 @@ impl<
             __AvatarKey,
             Option<&'a str>,
             __ApprovesFollowers,
+            __ShownToVisitors,
             __Id,
         ),
     > {
-        let (display_name, bio, bio_spans, avatar_key, (), approves_followers, id) = self
-            .fields;
+        let (
+            display_name,
+            bio,
+            bio_spans,
+            avatar_key,
+            (),
+            approves_followers,
+            shown_to_visitors,
+            id,
+        ) = self.fields;
         let _phantom = self._phantom;
         UpdateProfileBuilder {
             fields: (
@@ -1619,6 +1881,7 @@ impl<
                 avatar_key,
                 avatar_url,
                 approves_followers,
+                shown_to_visitors,
                 id,
             ),
             _phantom,
@@ -1632,19 +1895,47 @@ impl<
     __BioSpans,
     __AvatarKey,
     __AvatarUrl,
+    __ShownToVisitors,
     __Id,
 > UpdateProfileBuilder<
     'a,
-    (__DisplayName, __Bio, __BioSpans, __AvatarKey, __AvatarUrl, (), __Id),
+    (
+        __DisplayName,
+        __Bio,
+        __BioSpans,
+        __AvatarKey,
+        __AvatarUrl,
+        (),
+        __ShownToVisitors,
+        __Id,
+    ),
 > {
     pub fn approves_followers(
         self,
         approves_followers: i64,
     ) -> UpdateProfileBuilder<
         'a,
-        (__DisplayName, __Bio, __BioSpans, __AvatarKey, __AvatarUrl, i64, __Id),
+        (
+            __DisplayName,
+            __Bio,
+            __BioSpans,
+            __AvatarKey,
+            __AvatarUrl,
+            i64,
+            __ShownToVisitors,
+            __Id,
+        ),
     > {
-        let (display_name, bio, bio_spans, avatar_key, avatar_url, (), id) = self.fields;
+        let (
+            display_name,
+            bio,
+            bio_spans,
+            avatar_key,
+            avatar_url,
+            (),
+            shown_to_visitors,
+            id,
+        ) = self.fields;
         let _phantom = self._phantom;
         UpdateProfileBuilder {
             fields: (
@@ -1654,6 +1945,7 @@ impl<
                 avatar_key,
                 avatar_url,
                 approves_followers,
+                shown_to_visitors,
                 id,
             ),
             _phantom,
@@ -1668,9 +1960,83 @@ impl<
     __AvatarKey,
     __AvatarUrl,
     __ApprovesFollowers,
+    __Id,
 > UpdateProfileBuilder<
     'a,
-    (__DisplayName, __Bio, __BioSpans, __AvatarKey, __AvatarUrl, __ApprovesFollowers, ()),
+    (
+        __DisplayName,
+        __Bio,
+        __BioSpans,
+        __AvatarKey,
+        __AvatarUrl,
+        __ApprovesFollowers,
+        (),
+        __Id,
+    ),
+> {
+    pub fn shown_to_visitors(
+        self,
+        shown_to_visitors: &'a str,
+    ) -> UpdateProfileBuilder<
+        'a,
+        (
+            __DisplayName,
+            __Bio,
+            __BioSpans,
+            __AvatarKey,
+            __AvatarUrl,
+            __ApprovesFollowers,
+            &'a str,
+            __Id,
+        ),
+    > {
+        let (
+            display_name,
+            bio,
+            bio_spans,
+            avatar_key,
+            avatar_url,
+            approves_followers,
+            (),
+            id,
+        ) = self.fields;
+        let _phantom = self._phantom;
+        UpdateProfileBuilder {
+            fields: (
+                display_name,
+                bio,
+                bio_spans,
+                avatar_key,
+                avatar_url,
+                approves_followers,
+                shown_to_visitors,
+                id,
+            ),
+            _phantom,
+        }
+    }
+}
+impl<
+    'a,
+    __DisplayName,
+    __Bio,
+    __BioSpans,
+    __AvatarKey,
+    __AvatarUrl,
+    __ApprovesFollowers,
+    __ShownToVisitors,
+> UpdateProfileBuilder<
+    'a,
+    (
+        __DisplayName,
+        __Bio,
+        __BioSpans,
+        __AvatarKey,
+        __AvatarUrl,
+        __ApprovesFollowers,
+        __ShownToVisitors,
+        (),
+    ),
 > {
     pub fn id(
         self,
@@ -1684,6 +2050,7 @@ impl<
             __AvatarKey,
             __AvatarUrl,
             __ApprovesFollowers,
+            __ShownToVisitors,
             i64,
         ),
     > {
@@ -1694,6 +2061,7 @@ impl<
             avatar_key,
             avatar_url,
             approves_followers,
+            shown_to_visitors,
             (),
         ) = self.fields;
         let _phantom = self._phantom;
@@ -1705,6 +2073,7 @@ impl<
                 avatar_key,
                 avatar_url,
                 approves_followers,
+                shown_to_visitors,
                 id,
             ),
             _phantom,
@@ -1715,7 +2084,7 @@ impl<
     'a,
 > UpdateProfileBuilder<
     'a,
-    (&'a str, &'a str, &'a str, Option<&'a str>, Option<&'a str>, i64, i64),
+    (&'a str, &'a str, &'a str, Option<&'a str>, Option<&'a str>, i64, &'a str, i64),
 > {
     pub fn build(self) -> UpdateProfile<'a> {
         let (
@@ -1725,6 +2094,7 @@ impl<
             avatar_key,
             avatar_url,
             approves_followers,
+            shown_to_visitors,
             id,
         ) = self.fields;
         UpdateProfile {
@@ -1734,6 +2104,7 @@ impl<
             avatar_key,
             avatar_url,
             approves_followers,
+            shown_to_visitors,
             id,
         }
     }
@@ -2287,6 +2658,108 @@ impl<'a> PurgeFollowUrIsBuilder<'a, (i64,)> {
         PurgeFollowUrIs { account_id }
     }
 }
+pub struct PurgeBookmarks {
+    account_id: i64,
+}
+impl PurgeBookmarks {
+    pub const QUERY: &'static str = r"DELETE FROM bookmarks WHERE account_id = ?1";
+    pub fn query_str(&self) -> &str {
+        Self::QUERY
+    }
+}
+impl PurgeBookmarks {
+    pub fn execute(&self, client: &rusqlite::Connection) -> rusqlite::Result<usize> {
+        self.prepare(client)?.execute(self.as_params())
+    }
+    pub fn prepare<'conn>(
+        &self,
+        client: &'conn rusqlite::Connection,
+    ) -> rusqlite::Result<rusqlite::Statement<'conn>> {
+        client.prepare(self.query_str())
+    }
+    pub fn as_params(&self) -> impl rusqlite::Params {
+        (self.account_id,)
+    }
+}
+impl PurgeBookmarks {
+    pub const fn builder() -> PurgeBookmarksBuilder<'static, ((),)> {
+        PurgeBookmarksBuilder {
+            fields: ((),),
+            _phantom: std::marker::PhantomData,
+        }
+    }
+}
+pub struct PurgeBookmarksBuilder<'a, Fields = ((),)> {
+    fields: Fields,
+    _phantom: std::marker::PhantomData<&'a ()>,
+}
+impl<'a> PurgeBookmarksBuilder<'a, ((),)> {
+    pub fn account_id(self, account_id: i64) -> PurgeBookmarksBuilder<'a, (i64,)> {
+        let ((),) = self.fields;
+        let _phantom = self._phantom;
+        PurgeBookmarksBuilder {
+            fields: (account_id,),
+            _phantom,
+        }
+    }
+}
+impl<'a> PurgeBookmarksBuilder<'a, (i64,)> {
+    pub fn build(self) -> PurgeBookmarks {
+        let (account_id,) = self.fields;
+        PurgeBookmarks { account_id }
+    }
+}
+pub struct PurgeMutedWords {
+    account_id: i64,
+}
+impl PurgeMutedWords {
+    pub const QUERY: &'static str = r"DELETE FROM muted_words WHERE account_id = ?1";
+    pub fn query_str(&self) -> &str {
+        Self::QUERY
+    }
+}
+impl PurgeMutedWords {
+    pub fn execute(&self, client: &rusqlite::Connection) -> rusqlite::Result<usize> {
+        self.prepare(client)?.execute(self.as_params())
+    }
+    pub fn prepare<'conn>(
+        &self,
+        client: &'conn rusqlite::Connection,
+    ) -> rusqlite::Result<rusqlite::Statement<'conn>> {
+        client.prepare(self.query_str())
+    }
+    pub fn as_params(&self) -> impl rusqlite::Params {
+        (self.account_id,)
+    }
+}
+impl PurgeMutedWords {
+    pub const fn builder() -> PurgeMutedWordsBuilder<'static, ((),)> {
+        PurgeMutedWordsBuilder {
+            fields: ((),),
+            _phantom: std::marker::PhantomData,
+        }
+    }
+}
+pub struct PurgeMutedWordsBuilder<'a, Fields = ((),)> {
+    fields: Fields,
+    _phantom: std::marker::PhantomData<&'a ()>,
+}
+impl<'a> PurgeMutedWordsBuilder<'a, ((),)> {
+    pub fn account_id(self, account_id: i64) -> PurgeMutedWordsBuilder<'a, (i64,)> {
+        let ((),) = self.fields;
+        let _phantom = self._phantom;
+        PurgeMutedWordsBuilder {
+            fields: (account_id,),
+            _phantom,
+        }
+    }
+}
+impl<'a> PurgeMutedWordsBuilder<'a, (i64,)> {
+    pub fn build(self) -> PurgeMutedWords {
+        let (account_id,) = self.fields;
+        PurgeMutedWords { account_id }
+    }
+}
 pub struct PurgeAccountRestrictions {
     account_id: i64,
 }
@@ -2462,8 +2935,8 @@ pub struct InsertUser<'a> {
     password_hash: &'a str,
 }
 impl<'a> InsertUser<'a> {
-    pub const QUERY: &'static str = r"INSERT INTO users (account_id, role, password_hash)
-VALUES (?1, ?2, ?3)";
+    pub const QUERY: &'static str = r"INSERT INTO users (account_id, role, password_hash, failed_logins)
+VALUES (?1, ?2, ?3, 0)";
     pub fn query_str(&self) -> &str {
         Self::QUERY
     }
@@ -2551,6 +3024,9 @@ pub struct FindUserRow {
     pub account_id: i64,
     pub role: String,
     pub password_hash: String,
+    pub failed_logins: i64,
+    pub last_login_at: Option<i64>,
+    pub read_notification_id: Option<i64>,
 }
 impl FindUserRow {
     pub fn from_row(row: &rusqlite::Row) -> rusqlite::Result<Self> {
@@ -2558,6 +3034,9 @@ impl FindUserRow {
             account_id: row.get(0)?,
             role: row.get(1)?,
             password_hash: row.get(2)?,
+            failed_logins: row.get(3)?,
+            last_login_at: row.get(4)?,
+            read_notification_id: row.get(5)?,
         })
     }
 }
@@ -2565,7 +3044,7 @@ pub struct FindUser {
     account_id: i64,
 }
 impl FindUser {
-    pub const QUERY: &'static str = r"SELECT account_id, role, password_hash FROM users WHERE account_id = ?1";
+    pub const QUERY: &'static str = r"SELECT account_id, role, password_hash, failed_logins, last_login_at, read_notification_id FROM users WHERE account_id = ?1";
     pub fn query_str(&self) -> &str {
         Self::QUERY
     }
@@ -2691,7 +3170,8 @@ pub struct SetPasswordHash<'a> {
     account_id: i64,
 }
 impl<'a> SetPasswordHash<'a> {
-    pub const QUERY: &'static str = r"UPDATE users SET password_hash = ?1 WHERE account_id = ?2";
+    pub const QUERY: &'static str = r"UPDATE users SET password_hash = ?1, failed_logins = 0
+WHERE account_id = ?2";
     pub fn query_str(&self) -> &str {
         Self::QUERY
     }
@@ -2754,6 +3234,840 @@ impl<'a> SetPasswordHashBuilder<'a, (&'a str, i64)> {
         SetPasswordHash {
             password_hash,
             account_id,
+        }
+    }
+}
+pub struct CountFailedLogin {
+    now: i64,
+    account_id: i64,
+    failed_logins: i64,
+}
+impl CountFailedLogin {
+    pub const QUERY: &'static str = r"UPDATE users SET failed_logins = failed_logins + 1, last_login_at = CAST(?1 AS INTEGER)
+WHERE account_id = ?2 AND failed_logins = ?3";
+    pub fn query_str(&self) -> &str {
+        Self::QUERY
+    }
+}
+impl CountFailedLogin {
+    pub fn execute(&self, client: &rusqlite::Connection) -> rusqlite::Result<usize> {
+        self.prepare(client)?.execute(self.as_params())
+    }
+    pub fn prepare<'conn>(
+        &self,
+        client: &'conn rusqlite::Connection,
+    ) -> rusqlite::Result<rusqlite::Statement<'conn>> {
+        client.prepare(self.query_str())
+    }
+    pub fn as_params(&self) -> impl rusqlite::Params {
+        (self.now, self.account_id, self.failed_logins)
+    }
+}
+impl CountFailedLogin {
+    pub const fn builder() -> CountFailedLoginBuilder<'static, ((), (), ())> {
+        CountFailedLoginBuilder {
+            fields: ((), (), ()),
+            _phantom: std::marker::PhantomData,
+        }
+    }
+}
+pub struct CountFailedLoginBuilder<'a, Fields = ((), (), ())> {
+    fields: Fields,
+    _phantom: std::marker::PhantomData<&'a ()>,
+}
+impl<
+    'a,
+    __AccountId,
+    __FailedLogins,
+> CountFailedLoginBuilder<'a, ((), __AccountId, __FailedLogins)> {
+    pub fn now(
+        self,
+        now: i64,
+    ) -> CountFailedLoginBuilder<'a, (i64, __AccountId, __FailedLogins)> {
+        let ((), account_id, failed_logins) = self.fields;
+        let _phantom = self._phantom;
+        CountFailedLoginBuilder {
+            fields: (now, account_id, failed_logins),
+            _phantom,
+        }
+    }
+}
+impl<
+    'a,
+    __Now,
+    __FailedLogins,
+> CountFailedLoginBuilder<'a, (__Now, (), __FailedLogins)> {
+    pub fn account_id(
+        self,
+        account_id: i64,
+    ) -> CountFailedLoginBuilder<'a, (__Now, i64, __FailedLogins)> {
+        let (now, (), failed_logins) = self.fields;
+        let _phantom = self._phantom;
+        CountFailedLoginBuilder {
+            fields: (now, account_id, failed_logins),
+            _phantom,
+        }
+    }
+}
+impl<'a, __Now, __AccountId> CountFailedLoginBuilder<'a, (__Now, __AccountId, ())> {
+    pub fn failed_logins(
+        self,
+        failed_logins: i64,
+    ) -> CountFailedLoginBuilder<'a, (__Now, __AccountId, i64)> {
+        let (now, account_id, ()) = self.fields;
+        let _phantom = self._phantom;
+        CountFailedLoginBuilder {
+            fields: (now, account_id, failed_logins),
+            _phantom,
+        }
+    }
+}
+impl<'a> CountFailedLoginBuilder<'a, (i64, i64, i64)> {
+    pub fn build(self) -> CountFailedLogin {
+        let (now, account_id, failed_logins) = self.fields;
+        CountFailedLogin {
+            now,
+            account_id,
+            failed_logins,
+        }
+    }
+}
+pub struct ClearFailedLogins {
+    account_id: i64,
+}
+impl ClearFailedLogins {
+    pub const QUERY: &'static str = r"UPDATE users SET failed_logins = 0 WHERE account_id = ?1";
+    pub fn query_str(&self) -> &str {
+        Self::QUERY
+    }
+}
+impl ClearFailedLogins {
+    pub fn execute(&self, client: &rusqlite::Connection) -> rusqlite::Result<usize> {
+        self.prepare(client)?.execute(self.as_params())
+    }
+    pub fn prepare<'conn>(
+        &self,
+        client: &'conn rusqlite::Connection,
+    ) -> rusqlite::Result<rusqlite::Statement<'conn>> {
+        client.prepare(self.query_str())
+    }
+    pub fn as_params(&self) -> impl rusqlite::Params {
+        (self.account_id,)
+    }
+}
+impl ClearFailedLogins {
+    pub const fn builder() -> ClearFailedLoginsBuilder<'static, ((),)> {
+        ClearFailedLoginsBuilder {
+            fields: ((),),
+            _phantom: std::marker::PhantomData,
+        }
+    }
+}
+pub struct ClearFailedLoginsBuilder<'a, Fields = ((),)> {
+    fields: Fields,
+    _phantom: std::marker::PhantomData<&'a ()>,
+}
+impl<'a> ClearFailedLoginsBuilder<'a, ((),)> {
+    pub fn account_id(self, account_id: i64) -> ClearFailedLoginsBuilder<'a, (i64,)> {
+        let ((),) = self.fields;
+        let _phantom = self._phantom;
+        ClearFailedLoginsBuilder {
+            fields: (account_id,),
+            _phantom,
+        }
+    }
+}
+impl<'a> ClearFailedLoginsBuilder<'a, (i64,)> {
+    pub fn build(self) -> ClearFailedLogins {
+        let (account_id,) = self.fields;
+        ClearFailedLogins { account_id }
+    }
+}
+pub struct MarkNotificationsRead {
+    latest: i64,
+    account_id: i64,
+}
+impl MarkNotificationsRead {
+    pub const QUERY: &'static str = r"UPDATE users SET read_notification_id = CAST(?1 AS INTEGER)
+WHERE account_id = ?2
+    AND coalesce(read_notification_id, 0) < CAST(?1 AS INTEGER)";
+    pub fn query_str(&self) -> &str {
+        Self::QUERY
+    }
+}
+impl MarkNotificationsRead {
+    pub fn execute(&self, client: &rusqlite::Connection) -> rusqlite::Result<usize> {
+        self.prepare(client)?.execute(self.as_params())
+    }
+    pub fn prepare<'conn>(
+        &self,
+        client: &'conn rusqlite::Connection,
+    ) -> rusqlite::Result<rusqlite::Statement<'conn>> {
+        client.prepare(self.query_str())
+    }
+    pub fn as_params(&self) -> impl rusqlite::Params {
+        (self.latest, self.account_id)
+    }
+}
+impl MarkNotificationsRead {
+    pub const fn builder() -> MarkNotificationsReadBuilder<'static, ((), ())> {
+        MarkNotificationsReadBuilder {
+            fields: ((), ()),
+            _phantom: std::marker::PhantomData,
+        }
+    }
+}
+pub struct MarkNotificationsReadBuilder<'a, Fields = ((), ())> {
+    fields: Fields,
+    _phantom: std::marker::PhantomData<&'a ()>,
+}
+impl<'a, __AccountId> MarkNotificationsReadBuilder<'a, ((), __AccountId)> {
+    pub fn latest(
+        self,
+        latest: i64,
+    ) -> MarkNotificationsReadBuilder<'a, (i64, __AccountId)> {
+        let ((), account_id) = self.fields;
+        let _phantom = self._phantom;
+        MarkNotificationsReadBuilder {
+            fields: (latest, account_id),
+            _phantom,
+        }
+    }
+}
+impl<'a, __Latest> MarkNotificationsReadBuilder<'a, (__Latest, ())> {
+    pub fn account_id(
+        self,
+        account_id: i64,
+    ) -> MarkNotificationsReadBuilder<'a, (__Latest, i64)> {
+        let (latest, ()) = self.fields;
+        let _phantom = self._phantom;
+        MarkNotificationsReadBuilder {
+            fields: (latest, account_id),
+            _phantom,
+        }
+    }
+}
+impl<'a> MarkNotificationsReadBuilder<'a, (i64, i64)> {
+    pub fn build(self) -> MarkNotificationsRead {
+        let (latest, account_id) = self.fields;
+        MarkNotificationsRead {
+            latest,
+            account_id,
+        }
+    }
+}
+pub struct IsUsernameUsedRow {
+    pub is_used: i64,
+}
+impl IsUsernameUsedRow {
+    pub fn from_row(row: &rusqlite::Row) -> rusqlite::Result<Self> {
+        Ok(Self { is_used: row.get(0)? })
+    }
+}
+pub struct IsUsernameUsed<'a> {
+    username: &'a str,
+}
+impl<'a> IsUsernameUsed<'a> {
+    pub const QUERY: &'static str = r"SELECT CAST((
+    EXISTS (
+        SELECT 1 FROM accounts
+        WHERE lower(accounts.username) = lower(?1) AND accounts.host IS NULL
+    )
+    OR EXISTS (
+        SELECT 1 FROM applications
+        WHERE lower(applications.username) = lower(?1) AND applications.confirmed
+    )
+) AS INTEGER) AS is_used";
+    pub fn query_str(&self) -> &str {
+        Self::QUERY
+    }
+}
+impl<'a> IsUsernameUsed<'a> {
+    pub fn query_one(
+        &self,
+        client: &rusqlite::Connection,
+    ) -> rusqlite::Result<IsUsernameUsedRow> {
+        self.prepare(client)?.query_row(self.as_params(), IsUsernameUsedRow::from_row)
+    }
+    pub fn query_opt(
+        &self,
+        client: &rusqlite::Connection,
+    ) -> rusqlite::Result<Option<IsUsernameUsedRow>> {
+        self.prepare(client)?
+            .query_map(self.as_params(), IsUsernameUsedRow::from_row)?
+            .next()
+            .transpose()
+    }
+    pub fn prepare<'conn>(
+        &self,
+        client: &'conn rusqlite::Connection,
+    ) -> rusqlite::Result<rusqlite::Statement<'conn>> {
+        client.prepare(self.query_str())
+    }
+    pub fn as_params(&self) -> impl rusqlite::Params {
+        (self.username,)
+    }
+}
+impl<'a> IsUsernameUsed<'a> {
+    pub const fn builder() -> IsUsernameUsedBuilder<'a, ((),)> {
+        IsUsernameUsedBuilder {
+            fields: ((),),
+            _phantom: std::marker::PhantomData,
+        }
+    }
+}
+pub struct IsUsernameUsedBuilder<'a, Fields = ((),)> {
+    fields: Fields,
+    _phantom: std::marker::PhantomData<&'a ()>,
+}
+impl<'a> IsUsernameUsedBuilder<'a, ((),)> {
+    pub fn username(self, username: &'a str) -> IsUsernameUsedBuilder<'a, (&'a str,)> {
+        let ((),) = self.fields;
+        let _phantom = self._phantom;
+        IsUsernameUsedBuilder {
+            fields: (username,),
+            _phantom,
+        }
+    }
+}
+impl<'a> IsUsernameUsedBuilder<'a, (&'a str,)> {
+    pub fn build(self) -> IsUsernameUsed<'a> {
+        let (username,) = self.fields;
+        IsUsernameUsed { username }
+    }
+}
+pub struct InsertApplication<'a> {
+    id: i64,
+    username: &'a str,
+    email: &'a str,
+    message: &'a str,
+    password_hash: &'a str,
+    token_hash: &'a [u8],
+}
+impl<'a> InsertApplication<'a> {
+    pub const QUERY: &'static str = r"INSERT INTO applications (id, username, email, message, password_hash, token_hash, confirmed)
+VALUES (
+    ?1,
+    ?2,
+    ?3,
+    ?4,
+    ?5,
+    ?6,
+    FALSE
+)
+ON CONFLICT DO NOTHING";
+    pub fn query_str(&self) -> &str {
+        Self::QUERY
+    }
+}
+impl<'a> InsertApplication<'a> {
+    pub fn execute(&self, client: &rusqlite::Connection) -> rusqlite::Result<usize> {
+        self.prepare(client)?.execute(self.as_params())
+    }
+    pub fn prepare<'conn>(
+        &self,
+        client: &'conn rusqlite::Connection,
+    ) -> rusqlite::Result<rusqlite::Statement<'conn>> {
+        client.prepare(self.query_str())
+    }
+    pub fn as_params(&self) -> impl rusqlite::Params {
+        (
+            self.id,
+            self.username,
+            self.email,
+            self.message,
+            self.password_hash,
+            self.token_hash,
+        )
+    }
+}
+impl<'a> InsertApplication<'a> {
+    pub const fn builder() -> InsertApplicationBuilder<'a, ((), (), (), (), (), ())> {
+        InsertApplicationBuilder {
+            fields: ((), (), (), (), (), ()),
+            _phantom: std::marker::PhantomData,
+        }
+    }
+}
+pub struct InsertApplicationBuilder<'a, Fields = ((), (), (), (), (), ())> {
+    fields: Fields,
+    _phantom: std::marker::PhantomData<&'a ()>,
+}
+impl<
+    'a,
+    __Username,
+    __Email,
+    __Message,
+    __PasswordHash,
+    __TokenHash,
+> InsertApplicationBuilder<
+    'a,
+    ((), __Username, __Email, __Message, __PasswordHash, __TokenHash),
+> {
+    pub fn id(
+        self,
+        id: i64,
+    ) -> InsertApplicationBuilder<
+        'a,
+        (i64, __Username, __Email, __Message, __PasswordHash, __TokenHash),
+    > {
+        let ((), username, email, message, password_hash, token_hash) = self.fields;
+        let _phantom = self._phantom;
+        InsertApplicationBuilder {
+            fields: (id, username, email, message, password_hash, token_hash),
+            _phantom,
+        }
+    }
+}
+impl<
+    'a,
+    __Id,
+    __Email,
+    __Message,
+    __PasswordHash,
+    __TokenHash,
+> InsertApplicationBuilder<
+    'a,
+    (__Id, (), __Email, __Message, __PasswordHash, __TokenHash),
+> {
+    pub fn username(
+        self,
+        username: &'a str,
+    ) -> InsertApplicationBuilder<
+        'a,
+        (__Id, &'a str, __Email, __Message, __PasswordHash, __TokenHash),
+    > {
+        let (id, (), email, message, password_hash, token_hash) = self.fields;
+        let _phantom = self._phantom;
+        InsertApplicationBuilder {
+            fields: (id, username, email, message, password_hash, token_hash),
+            _phantom,
+        }
+    }
+}
+impl<
+    'a,
+    __Id,
+    __Username,
+    __Message,
+    __PasswordHash,
+    __TokenHash,
+> InsertApplicationBuilder<
+    'a,
+    (__Id, __Username, (), __Message, __PasswordHash, __TokenHash),
+> {
+    pub fn email(
+        self,
+        email: &'a str,
+    ) -> InsertApplicationBuilder<
+        'a,
+        (__Id, __Username, &'a str, __Message, __PasswordHash, __TokenHash),
+    > {
+        let (id, username, (), message, password_hash, token_hash) = self.fields;
+        let _phantom = self._phantom;
+        InsertApplicationBuilder {
+            fields: (id, username, email, message, password_hash, token_hash),
+            _phantom,
+        }
+    }
+}
+impl<
+    'a,
+    __Id,
+    __Username,
+    __Email,
+    __PasswordHash,
+    __TokenHash,
+> InsertApplicationBuilder<
+    'a,
+    (__Id, __Username, __Email, (), __PasswordHash, __TokenHash),
+> {
+    pub fn message(
+        self,
+        message: &'a str,
+    ) -> InsertApplicationBuilder<
+        'a,
+        (__Id, __Username, __Email, &'a str, __PasswordHash, __TokenHash),
+    > {
+        let (id, username, email, (), password_hash, token_hash) = self.fields;
+        let _phantom = self._phantom;
+        InsertApplicationBuilder {
+            fields: (id, username, email, message, password_hash, token_hash),
+            _phantom,
+        }
+    }
+}
+impl<
+    'a,
+    __Id,
+    __Username,
+    __Email,
+    __Message,
+    __TokenHash,
+> InsertApplicationBuilder<'a, (__Id, __Username, __Email, __Message, (), __TokenHash)> {
+    pub fn password_hash(
+        self,
+        password_hash: &'a str,
+    ) -> InsertApplicationBuilder<
+        'a,
+        (__Id, __Username, __Email, __Message, &'a str, __TokenHash),
+    > {
+        let (id, username, email, message, (), token_hash) = self.fields;
+        let _phantom = self._phantom;
+        InsertApplicationBuilder {
+            fields: (id, username, email, message, password_hash, token_hash),
+            _phantom,
+        }
+    }
+}
+impl<
+    'a,
+    __Id,
+    __Username,
+    __Email,
+    __Message,
+    __PasswordHash,
+> InsertApplicationBuilder<
+    'a,
+    (__Id, __Username, __Email, __Message, __PasswordHash, ()),
+> {
+    pub fn token_hash(
+        self,
+        token_hash: &'a [u8],
+    ) -> InsertApplicationBuilder<
+        'a,
+        (__Id, __Username, __Email, __Message, __PasswordHash, &'a [u8]),
+    > {
+        let (id, username, email, message, password_hash, ()) = self.fields;
+        let _phantom = self._phantom;
+        InsertApplicationBuilder {
+            fields: (id, username, email, message, password_hash, token_hash),
+            _phantom,
+        }
+    }
+}
+impl<
+    'a,
+> InsertApplicationBuilder<'a, (i64, &'a str, &'a str, &'a str, &'a str, &'a [u8])> {
+    pub fn build(self) -> InsertApplication<'a> {
+        let (id, username, email, message, password_hash, token_hash) = self.fields;
+        InsertApplication {
+            id,
+            username,
+            email,
+            message,
+            password_hash,
+            token_hash,
+        }
+    }
+}
+pub struct FindApplicationByTokenRow {
+    pub id: i64,
+    pub username: String,
+    pub email: String,
+    pub message: String,
+    pub password_hash: String,
+}
+impl FindApplicationByTokenRow {
+    pub fn from_row(row: &rusqlite::Row) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: row.get(0)?,
+            username: row.get(1)?,
+            email: row.get(2)?,
+            message: row.get(3)?,
+            password_hash: row.get(4)?,
+        })
+    }
+}
+pub struct FindApplicationByToken<'a> {
+    token_hash: &'a [u8],
+}
+impl<'a> FindApplicationByToken<'a> {
+    pub const QUERY: &'static str = r"SELECT id, username, email, message, password_hash FROM applications
+WHERE token_hash = ?1";
+    pub fn query_str(&self) -> &str {
+        Self::QUERY
+    }
+}
+impl<'a> FindApplicationByToken<'a> {
+    pub fn query_one(
+        &self,
+        client: &rusqlite::Connection,
+    ) -> rusqlite::Result<FindApplicationByTokenRow> {
+        self.prepare(client)?
+            .query_row(self.as_params(), FindApplicationByTokenRow::from_row)
+    }
+    pub fn query_opt(
+        &self,
+        client: &rusqlite::Connection,
+    ) -> rusqlite::Result<Option<FindApplicationByTokenRow>> {
+        self.prepare(client)?
+            .query_map(self.as_params(), FindApplicationByTokenRow::from_row)?
+            .next()
+            .transpose()
+    }
+    pub fn prepare<'conn>(
+        &self,
+        client: &'conn rusqlite::Connection,
+    ) -> rusqlite::Result<rusqlite::Statement<'conn>> {
+        client.prepare(self.query_str())
+    }
+    pub fn as_params(&self) -> impl rusqlite::Params {
+        (self.token_hash,)
+    }
+}
+impl<'a> FindApplicationByToken<'a> {
+    pub const fn builder() -> FindApplicationByTokenBuilder<'a, ((),)> {
+        FindApplicationByTokenBuilder {
+            fields: ((),),
+            _phantom: std::marker::PhantomData,
+        }
+    }
+}
+pub struct FindApplicationByTokenBuilder<'a, Fields = ((),)> {
+    fields: Fields,
+    _phantom: std::marker::PhantomData<&'a ()>,
+}
+impl<'a> FindApplicationByTokenBuilder<'a, ((),)> {
+    pub fn token_hash(
+        self,
+        token_hash: &'a [u8],
+    ) -> FindApplicationByTokenBuilder<'a, (&'a [u8],)> {
+        let ((),) = self.fields;
+        let _phantom = self._phantom;
+        FindApplicationByTokenBuilder {
+            fields: (token_hash,),
+            _phantom,
+        }
+    }
+}
+impl<'a> FindApplicationByTokenBuilder<'a, (&'a [u8],)> {
+    pub fn build(self) -> FindApplicationByToken<'a> {
+        let (token_hash,) = self.fields;
+        FindApplicationByToken {
+            token_hash,
+        }
+    }
+}
+pub struct ConfirmApplication {
+    id: i64,
+}
+impl ConfirmApplication {
+    pub const QUERY: &'static str = r"UPDATE applications SET confirmed = TRUE WHERE id = ?1";
+    pub fn query_str(&self) -> &str {
+        Self::QUERY
+    }
+}
+impl ConfirmApplication {
+    pub fn execute(&self, client: &rusqlite::Connection) -> rusqlite::Result<usize> {
+        self.prepare(client)?.execute(self.as_params())
+    }
+    pub fn prepare<'conn>(
+        &self,
+        client: &'conn rusqlite::Connection,
+    ) -> rusqlite::Result<rusqlite::Statement<'conn>> {
+        client.prepare(self.query_str())
+    }
+    pub fn as_params(&self) -> impl rusqlite::Params {
+        (self.id,)
+    }
+}
+impl ConfirmApplication {
+    pub const fn builder() -> ConfirmApplicationBuilder<'static, ((),)> {
+        ConfirmApplicationBuilder {
+            fields: ((),),
+            _phantom: std::marker::PhantomData,
+        }
+    }
+}
+pub struct ConfirmApplicationBuilder<'a, Fields = ((),)> {
+    fields: Fields,
+    _phantom: std::marker::PhantomData<&'a ()>,
+}
+impl<'a> ConfirmApplicationBuilder<'a, ((),)> {
+    pub fn id(self, id: i64) -> ConfirmApplicationBuilder<'a, (i64,)> {
+        let ((),) = self.fields;
+        let _phantom = self._phantom;
+        ConfirmApplicationBuilder {
+            fields: (id,),
+            _phantom,
+        }
+    }
+}
+impl<'a> ConfirmApplicationBuilder<'a, (i64,)> {
+    pub fn build(self) -> ConfirmApplication {
+        let (id,) = self.fields;
+        ConfirmApplication { id }
+    }
+}
+pub struct ListApplicationsRow {
+    pub id: i64,
+    pub username: String,
+    pub email: String,
+    pub message: String,
+    pub password_hash: String,
+}
+impl ListApplicationsRow {
+    pub fn from_row(row: &rusqlite::Row) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: row.get(0)?,
+            username: row.get(1)?,
+            email: row.get(2)?,
+            message: row.get(3)?,
+            password_hash: row.get(4)?,
+        })
+    }
+}
+pub struct ListApplications;
+impl ListApplications {
+    pub const QUERY: &'static str = r"SELECT id, username, email, message, password_hash FROM applications
+WHERE confirmed
+ORDER BY id";
+    pub fn query_str(&self) -> &str {
+        Self::QUERY
+    }
+}
+impl ListApplications {
+    pub fn query_many(
+        &self,
+        client: &rusqlite::Connection,
+    ) -> rusqlite::Result<Vec<ListApplicationsRow>> {
+        self.prepare(client)?
+            .query_map(self.as_params(), ListApplicationsRow::from_row)?
+            .collect()
+    }
+    pub fn prepare<'conn>(
+        &self,
+        client: &'conn rusqlite::Connection,
+    ) -> rusqlite::Result<rusqlite::Statement<'conn>> {
+        client.prepare(self.query_str())
+    }
+    pub fn as_params(&self) -> impl rusqlite::Params {
+        ()
+    }
+}
+impl ListApplications {
+    pub const fn builder() -> ListApplicationsBuilder<'static, ()> {
+        ListApplicationsBuilder {
+            fields: (),
+            _phantom: std::marker::PhantomData,
+        }
+    }
+}
+pub struct ListApplicationsBuilder<'a, Fields = ()> {
+    fields: Fields,
+    _phantom: std::marker::PhantomData<&'a ()>,
+}
+impl<'a> ListApplicationsBuilder<'a, ()> {
+    pub fn build(self) -> ListApplications {
+        let () = self.fields;
+        ListApplications {}
+    }
+}
+pub struct DeleteApplication {
+    id: i64,
+}
+impl DeleteApplication {
+    pub const QUERY: &'static str = r"DELETE FROM applications WHERE id = ?1";
+    pub fn query_str(&self) -> &str {
+        Self::QUERY
+    }
+}
+impl DeleteApplication {
+    pub fn execute(&self, client: &rusqlite::Connection) -> rusqlite::Result<usize> {
+        self.prepare(client)?.execute(self.as_params())
+    }
+    pub fn prepare<'conn>(
+        &self,
+        client: &'conn rusqlite::Connection,
+    ) -> rusqlite::Result<rusqlite::Statement<'conn>> {
+        client.prepare(self.query_str())
+    }
+    pub fn as_params(&self) -> impl rusqlite::Params {
+        (self.id,)
+    }
+}
+impl DeleteApplication {
+    pub const fn builder() -> DeleteApplicationBuilder<'static, ((),)> {
+        DeleteApplicationBuilder {
+            fields: ((),),
+            _phantom: std::marker::PhantomData,
+        }
+    }
+}
+pub struct DeleteApplicationBuilder<'a, Fields = ((),)> {
+    fields: Fields,
+    _phantom: std::marker::PhantomData<&'a ()>,
+}
+impl<'a> DeleteApplicationBuilder<'a, ((),)> {
+    pub fn id(self, id: i64) -> DeleteApplicationBuilder<'a, (i64,)> {
+        let ((),) = self.fields;
+        let _phantom = self._phantom;
+        DeleteApplicationBuilder {
+            fields: (id,),
+            _phantom,
+        }
+    }
+}
+impl<'a> DeleteApplicationBuilder<'a, (i64,)> {
+    pub fn build(self) -> DeleteApplication {
+        let (id,) = self.fields;
+        DeleteApplication { id }
+    }
+}
+pub struct DeleteUnconfirmedApplications {
+    before: i64,
+}
+impl DeleteUnconfirmedApplications {
+    pub const QUERY: &'static str = r"DELETE FROM applications WHERE id < ?1 AND NOT confirmed";
+    pub fn query_str(&self) -> &str {
+        Self::QUERY
+    }
+}
+impl DeleteUnconfirmedApplications {
+    pub fn execute(&self, client: &rusqlite::Connection) -> rusqlite::Result<usize> {
+        self.prepare(client)?.execute(self.as_params())
+    }
+    pub fn prepare<'conn>(
+        &self,
+        client: &'conn rusqlite::Connection,
+    ) -> rusqlite::Result<rusqlite::Statement<'conn>> {
+        client.prepare(self.query_str())
+    }
+    pub fn as_params(&self) -> impl rusqlite::Params {
+        (self.before,)
+    }
+}
+impl DeleteUnconfirmedApplications {
+    pub const fn builder() -> DeleteUnconfirmedApplicationsBuilder<'static, ((),)> {
+        DeleteUnconfirmedApplicationsBuilder {
+            fields: ((),),
+            _phantom: std::marker::PhantomData,
+        }
+    }
+}
+pub struct DeleteUnconfirmedApplicationsBuilder<'a, Fields = ((),)> {
+    fields: Fields,
+    _phantom: std::marker::PhantomData<&'a ()>,
+}
+impl<'a> DeleteUnconfirmedApplicationsBuilder<'a, ((),)> {
+    pub fn before(
+        self,
+        before: i64,
+    ) -> DeleteUnconfirmedApplicationsBuilder<'a, (i64,)> {
+        let ((),) = self.fields;
+        let _phantom = self._phantom;
+        DeleteUnconfirmedApplicationsBuilder {
+            fields: (before,),
+            _phantom,
+        }
+    }
+}
+impl<'a> DeleteUnconfirmedApplicationsBuilder<'a, (i64,)> {
+    pub fn build(self) -> DeleteUnconfirmedApplications {
+        let (before,) = self.fields;
+        DeleteUnconfirmedApplications {
+            before,
         }
     }
 }
@@ -4231,7 +5545,7 @@ pub struct AcceptFollow {
     id: i64,
 }
 impl AcceptFollow {
-    pub const QUERY: &'static str = r"UPDATE follows SET state = 'accepted' WHERE id = ?1";
+    pub const QUERY: &'static str = r"UPDATE follows SET state = 'accepted' WHERE id = ?1 AND state = 'pending'";
     pub fn query_str(&self) -> &str {
         Self::QUERY
     }
@@ -4276,6 +5590,343 @@ impl<'a> AcceptFollowBuilder<'a, (i64,)> {
     pub fn build(self) -> AcceptFollow {
         let (id,) = self.fields;
         AcceptFollow { id }
+    }
+}
+pub struct ListFollowRequestsRow {
+    pub id: i64,
+    pub account_id: i64,
+}
+impl ListFollowRequestsRow {
+    pub fn from_row(row: &rusqlite::Row) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: row.get(0)?,
+            account_id: row.get(1)?,
+        })
+    }
+}
+pub struct ListFollowRequests {
+    account_id: i64,
+    max_entries: i64,
+}
+impl ListFollowRequests {
+    pub const QUERY: &'static str = r"SELECT follows.id, follows.follower_id AS account_id FROM follows
+INNER JOIN accounts AS account ON account.id = follows.follower_id
+WHERE follows.followee_id = ?1
+    AND follows.state = 'pending'
+    AND NOT account.suspended
+    AND NOT account.deleted
+    AND NOT EXISTS (
+        SELECT 1 FROM blocked_hosts AS blocked
+        WHERE instr('.' || account.host || ':', '.' || blocked.host || ':') > 0
+    )
+ORDER BY follows.id
+LIMIT ?2";
+    pub fn query_str(&self) -> &str {
+        Self::QUERY
+    }
+}
+impl ListFollowRequests {
+    pub fn query_many(
+        &self,
+        client: &rusqlite::Connection,
+    ) -> rusqlite::Result<Vec<ListFollowRequestsRow>> {
+        self.prepare(client)?
+            .query_map(self.as_params(), ListFollowRequestsRow::from_row)?
+            .collect()
+    }
+    pub fn prepare<'conn>(
+        &self,
+        client: &'conn rusqlite::Connection,
+    ) -> rusqlite::Result<rusqlite::Statement<'conn>> {
+        client.prepare(self.query_str())
+    }
+    pub fn as_params(&self) -> impl rusqlite::Params {
+        (self.account_id, self.max_entries)
+    }
+}
+impl ListFollowRequests {
+    pub const fn builder() -> ListFollowRequestsBuilder<'static, ((), ())> {
+        ListFollowRequestsBuilder {
+            fields: ((), ()),
+            _phantom: std::marker::PhantomData,
+        }
+    }
+}
+pub struct ListFollowRequestsBuilder<'a, Fields = ((), ())> {
+    fields: Fields,
+    _phantom: std::marker::PhantomData<&'a ()>,
+}
+impl<'a, __MaxEntries> ListFollowRequestsBuilder<'a, ((), __MaxEntries)> {
+    pub fn account_id(
+        self,
+        account_id: i64,
+    ) -> ListFollowRequestsBuilder<'a, (i64, __MaxEntries)> {
+        let ((), max_entries) = self.fields;
+        let _phantom = self._phantom;
+        ListFollowRequestsBuilder {
+            fields: (account_id, max_entries),
+            _phantom,
+        }
+    }
+}
+impl<'a, __AccountId> ListFollowRequestsBuilder<'a, (__AccountId, ())> {
+    pub fn max_entries(
+        self,
+        max_entries: i64,
+    ) -> ListFollowRequestsBuilder<'a, (__AccountId, i64)> {
+        let (account_id, ()) = self.fields;
+        let _phantom = self._phantom;
+        ListFollowRequestsBuilder {
+            fields: (account_id, max_entries),
+            _phantom,
+        }
+    }
+}
+impl<'a> ListFollowRequestsBuilder<'a, (i64, i64)> {
+    pub fn build(self) -> ListFollowRequests {
+        let (account_id, max_entries) = self.fields;
+        ListFollowRequests {
+            account_id,
+            max_entries,
+        }
+    }
+}
+pub struct ListFollowersRow {
+    pub id: i64,
+    pub account_id: i64,
+}
+impl ListFollowersRow {
+    pub fn from_row(row: &rusqlite::Row) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: row.get(0)?,
+            account_id: row.get(1)?,
+        })
+    }
+}
+pub struct ListFollowers {
+    account_id: i64,
+    before: i64,
+    max_entries: i64,
+}
+impl ListFollowers {
+    pub const QUERY: &'static str = r"SELECT follows.id, follows.follower_id AS account_id FROM follows
+INNER JOIN accounts AS account ON account.id = follows.follower_id
+WHERE follows.followee_id = ?1
+    AND follows.state = 'accepted'
+    AND follows.id < ?2
+    AND NOT account.suspended
+    AND NOT account.deleted
+    AND NOT EXISTS (
+        SELECT 1 FROM blocked_hosts AS blocked
+        WHERE instr('.' || account.host || ':', '.' || blocked.host || ':') > 0
+    )
+ORDER BY follows.id DESC
+LIMIT ?3";
+    pub fn query_str(&self) -> &str {
+        Self::QUERY
+    }
+}
+impl ListFollowers {
+    pub fn query_many(
+        &self,
+        client: &rusqlite::Connection,
+    ) -> rusqlite::Result<Vec<ListFollowersRow>> {
+        self.prepare(client)?
+            .query_map(self.as_params(), ListFollowersRow::from_row)?
+            .collect()
+    }
+    pub fn prepare<'conn>(
+        &self,
+        client: &'conn rusqlite::Connection,
+    ) -> rusqlite::Result<rusqlite::Statement<'conn>> {
+        client.prepare(self.query_str())
+    }
+    pub fn as_params(&self) -> impl rusqlite::Params {
+        (self.account_id, self.before, self.max_entries)
+    }
+}
+impl ListFollowers {
+    pub const fn builder() -> ListFollowersBuilder<'static, ((), (), ())> {
+        ListFollowersBuilder {
+            fields: ((), (), ()),
+            _phantom: std::marker::PhantomData,
+        }
+    }
+}
+pub struct ListFollowersBuilder<'a, Fields = ((), (), ())> {
+    fields: Fields,
+    _phantom: std::marker::PhantomData<&'a ()>,
+}
+impl<'a, __Before, __MaxEntries> ListFollowersBuilder<'a, ((), __Before, __MaxEntries)> {
+    pub fn account_id(
+        self,
+        account_id: i64,
+    ) -> ListFollowersBuilder<'a, (i64, __Before, __MaxEntries)> {
+        let ((), before, max_entries) = self.fields;
+        let _phantom = self._phantom;
+        ListFollowersBuilder {
+            fields: (account_id, before, max_entries),
+            _phantom,
+        }
+    }
+}
+impl<
+    'a,
+    __AccountId,
+    __MaxEntries,
+> ListFollowersBuilder<'a, (__AccountId, (), __MaxEntries)> {
+    pub fn before(
+        self,
+        before: i64,
+    ) -> ListFollowersBuilder<'a, (__AccountId, i64, __MaxEntries)> {
+        let (account_id, (), max_entries) = self.fields;
+        let _phantom = self._phantom;
+        ListFollowersBuilder {
+            fields: (account_id, before, max_entries),
+            _phantom,
+        }
+    }
+}
+impl<'a, __AccountId, __Before> ListFollowersBuilder<'a, (__AccountId, __Before, ())> {
+    pub fn max_entries(
+        self,
+        max_entries: i64,
+    ) -> ListFollowersBuilder<'a, (__AccountId, __Before, i64)> {
+        let (account_id, before, ()) = self.fields;
+        let _phantom = self._phantom;
+        ListFollowersBuilder {
+            fields: (account_id, before, max_entries),
+            _phantom,
+        }
+    }
+}
+impl<'a> ListFollowersBuilder<'a, (i64, i64, i64)> {
+    pub fn build(self) -> ListFollowers {
+        let (account_id, before, max_entries) = self.fields;
+        ListFollowers {
+            account_id,
+            before,
+            max_entries,
+        }
+    }
+}
+pub struct ListFollowingRow {
+    pub id: i64,
+    pub account_id: i64,
+}
+impl ListFollowingRow {
+    pub fn from_row(row: &rusqlite::Row) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: row.get(0)?,
+            account_id: row.get(1)?,
+        })
+    }
+}
+pub struct ListFollowing {
+    account_id: i64,
+    before: i64,
+    max_entries: i64,
+}
+impl ListFollowing {
+    pub const QUERY: &'static str = r"SELECT follows.id, follows.followee_id AS account_id FROM follows
+INNER JOIN accounts AS account ON account.id = follows.followee_id
+WHERE follows.follower_id = ?1
+    AND follows.state = 'accepted'
+    AND follows.id < ?2
+    AND NOT account.suspended
+    AND NOT account.deleted
+    AND NOT EXISTS (
+        SELECT 1 FROM blocked_hosts AS blocked
+        WHERE instr('.' || account.host || ':', '.' || blocked.host || ':') > 0
+    )
+ORDER BY follows.id DESC
+LIMIT ?3";
+    pub fn query_str(&self) -> &str {
+        Self::QUERY
+    }
+}
+impl ListFollowing {
+    pub fn query_many(
+        &self,
+        client: &rusqlite::Connection,
+    ) -> rusqlite::Result<Vec<ListFollowingRow>> {
+        self.prepare(client)?
+            .query_map(self.as_params(), ListFollowingRow::from_row)?
+            .collect()
+    }
+    pub fn prepare<'conn>(
+        &self,
+        client: &'conn rusqlite::Connection,
+    ) -> rusqlite::Result<rusqlite::Statement<'conn>> {
+        client.prepare(self.query_str())
+    }
+    pub fn as_params(&self) -> impl rusqlite::Params {
+        (self.account_id, self.before, self.max_entries)
+    }
+}
+impl ListFollowing {
+    pub const fn builder() -> ListFollowingBuilder<'static, ((), (), ())> {
+        ListFollowingBuilder {
+            fields: ((), (), ()),
+            _phantom: std::marker::PhantomData,
+        }
+    }
+}
+pub struct ListFollowingBuilder<'a, Fields = ((), (), ())> {
+    fields: Fields,
+    _phantom: std::marker::PhantomData<&'a ()>,
+}
+impl<'a, __Before, __MaxEntries> ListFollowingBuilder<'a, ((), __Before, __MaxEntries)> {
+    pub fn account_id(
+        self,
+        account_id: i64,
+    ) -> ListFollowingBuilder<'a, (i64, __Before, __MaxEntries)> {
+        let ((), before, max_entries) = self.fields;
+        let _phantom = self._phantom;
+        ListFollowingBuilder {
+            fields: (account_id, before, max_entries),
+            _phantom,
+        }
+    }
+}
+impl<
+    'a,
+    __AccountId,
+    __MaxEntries,
+> ListFollowingBuilder<'a, (__AccountId, (), __MaxEntries)> {
+    pub fn before(
+        self,
+        before: i64,
+    ) -> ListFollowingBuilder<'a, (__AccountId, i64, __MaxEntries)> {
+        let (account_id, (), max_entries) = self.fields;
+        let _phantom = self._phantom;
+        ListFollowingBuilder {
+            fields: (account_id, before, max_entries),
+            _phantom,
+        }
+    }
+}
+impl<'a, __AccountId, __Before> ListFollowingBuilder<'a, (__AccountId, __Before, ())> {
+    pub fn max_entries(
+        self,
+        max_entries: i64,
+    ) -> ListFollowingBuilder<'a, (__AccountId, __Before, i64)> {
+        let (account_id, before, ()) = self.fields;
+        let _phantom = self._phantom;
+        ListFollowingBuilder {
+            fields: (account_id, before, max_entries),
+            _phantom,
+        }
+    }
+}
+impl<'a> ListFollowingBuilder<'a, (i64, i64, i64)> {
+    pub fn build(self) -> ListFollowing {
+        let (account_id, before, max_entries) = self.fields;
+        ListFollowing {
+            account_id,
+            before,
+            max_entries,
+        }
     }
 }
 pub struct DeleteFollowNotifications<'a> {
@@ -4396,24 +6047,28 @@ impl<'a> DeleteFollowsBuilder<'a, (&'a str,)> {
 pub struct InsertPost<'a> {
     id: i64,
     author_id: i64,
+    warning: Option<&'a str>,
     body: &'a str,
     body_spans: &'a str,
     visibility: &'a str,
     in_reply_to: Option<i64>,
     is_partial: i64,
     published_at: i64,
+    edited_at: Option<i64>,
     origin_url: Option<&'a str>,
 }
 impl<'a> InsertPost<'a> {
     pub const QUERY: &'static str = r"INSERT INTO posts (
     id,
     author_id,
+    warning,
     body,
     body_spans,
     visibility,
     in_reply_to,
     is_partial,
     published_at,
+    edited_at,
     origin_url
 )
 SELECT
@@ -4422,10 +6077,12 @@ SELECT
     CAST(?3 AS TEXT),
     CAST(?4 AS TEXT),
     CAST(?5 AS TEXT),
-    CAST(?6 AS INTEGER),
+    CAST(?6 AS TEXT),
     CAST(?7 AS INTEGER),
     CAST(?8 AS INTEGER),
-    CAST(?9 AS TEXT)
+    CAST(?9 AS INTEGER),
+    CAST(?10 AS INTEGER),
+    CAST(?11 AS TEXT)
 WHERE NOT EXISTS (
     SELECT 1 FROM deleted_posts
     WHERE deleted_posts.post_id = ?1 AND deleted_posts.author_id = ?2
@@ -4449,12 +6106,14 @@ impl<'a> InsertPost<'a> {
         (
             self.id,
             self.author_id,
+            self.warning,
             self.body,
             self.body_spans,
             self.visibility,
             self.in_reply_to,
             self.is_partial,
             self.published_at,
+            self.edited_at,
             self.origin_url,
         )
     }
@@ -4462,39 +6121,43 @@ impl<'a> InsertPost<'a> {
 impl<'a> InsertPost<'a> {
     pub const fn builder() -> InsertPostBuilder<
         'a,
-        ((), (), (), (), (), (), (), (), ()),
+        ((), (), (), (), (), (), (), (), (), (), ()),
     > {
         InsertPostBuilder {
-            fields: ((), (), (), (), (), (), (), (), ()),
+            fields: ((), (), (), (), (), (), (), (), (), (), ()),
             _phantom: std::marker::PhantomData,
         }
     }
 }
-pub struct InsertPostBuilder<'a, Fields = ((), (), (), (), (), (), (), (), ())> {
+pub struct InsertPostBuilder<'a, Fields = ((), (), (), (), (), (), (), (), (), (), ())> {
     fields: Fields,
     _phantom: std::marker::PhantomData<&'a ()>,
 }
 impl<
     'a,
     __AuthorId,
+    __Warning,
     __Body,
     __BodySpans,
     __Visibility,
     __InReplyTo,
     __IsPartial,
     __PublishedAt,
+    __EditedAt,
     __OriginUrl,
 > InsertPostBuilder<
     'a,
     (
         (),
         __AuthorId,
+        __Warning,
         __Body,
         __BodySpans,
         __Visibility,
         __InReplyTo,
         __IsPartial,
         __PublishedAt,
+        __EditedAt,
         __OriginUrl,
     ),
 > {
@@ -4506,24 +6169,28 @@ impl<
         (
             i64,
             __AuthorId,
+            __Warning,
             __Body,
             __BodySpans,
             __Visibility,
             __InReplyTo,
             __IsPartial,
             __PublishedAt,
+            __EditedAt,
             __OriginUrl,
         ),
     > {
         let (
             (),
             author_id,
+            warning,
             body,
             body_spans,
             visibility,
             in_reply_to,
             is_partial,
             published_at,
+            edited_at,
             origin_url,
         ) = self.fields;
         let _phantom = self._phantom;
@@ -4531,12 +6198,14 @@ impl<
             fields: (
                 id,
                 author_id,
+                warning,
                 body,
                 body_spans,
                 visibility,
                 in_reply_to,
                 is_partial,
                 published_at,
+                edited_at,
                 origin_url,
             ),
             _phantom,
@@ -4546,24 +6215,28 @@ impl<
 impl<
     'a,
     __Id,
+    __Warning,
     __Body,
     __BodySpans,
     __Visibility,
     __InReplyTo,
     __IsPartial,
     __PublishedAt,
+    __EditedAt,
     __OriginUrl,
 > InsertPostBuilder<
     'a,
     (
         __Id,
         (),
+        __Warning,
         __Body,
         __BodySpans,
         __Visibility,
         __InReplyTo,
         __IsPartial,
         __PublishedAt,
+        __EditedAt,
         __OriginUrl,
     ),
 > {
@@ -4575,24 +6248,28 @@ impl<
         (
             __Id,
             i64,
+            __Warning,
             __Body,
             __BodySpans,
             __Visibility,
             __InReplyTo,
             __IsPartial,
             __PublishedAt,
+            __EditedAt,
             __OriginUrl,
         ),
     > {
         let (
             id,
             (),
+            warning,
             body,
             body_spans,
             visibility,
             in_reply_to,
             is_partial,
             published_at,
+            edited_at,
             origin_url,
         ) = self.fields;
         let _phantom = self._phantom;
@@ -4600,12 +6277,14 @@ impl<
             fields: (
                 id,
                 author_id,
+                warning,
                 body,
                 body_spans,
                 visibility,
                 in_reply_to,
                 is_partial,
                 published_at,
+                edited_at,
                 origin_url,
             ),
             _phantom,
@@ -4616,11 +6295,13 @@ impl<
     'a,
     __Id,
     __AuthorId,
+    __Body,
     __BodySpans,
     __Visibility,
     __InReplyTo,
     __IsPartial,
     __PublishedAt,
+    __EditedAt,
     __OriginUrl,
 > InsertPostBuilder<
     'a,
@@ -4628,11 +6309,92 @@ impl<
         __Id,
         __AuthorId,
         (),
+        __Body,
         __BodySpans,
         __Visibility,
         __InReplyTo,
         __IsPartial,
         __PublishedAt,
+        __EditedAt,
+        __OriginUrl,
+    ),
+> {
+    pub fn warning(
+        self,
+        warning: Option<&'a str>,
+    ) -> InsertPostBuilder<
+        'a,
+        (
+            __Id,
+            __AuthorId,
+            Option<&'a str>,
+            __Body,
+            __BodySpans,
+            __Visibility,
+            __InReplyTo,
+            __IsPartial,
+            __PublishedAt,
+            __EditedAt,
+            __OriginUrl,
+        ),
+    > {
+        let (
+            id,
+            author_id,
+            (),
+            body,
+            body_spans,
+            visibility,
+            in_reply_to,
+            is_partial,
+            published_at,
+            edited_at,
+            origin_url,
+        ) = self.fields;
+        let _phantom = self._phantom;
+        InsertPostBuilder {
+            fields: (
+                id,
+                author_id,
+                warning,
+                body,
+                body_spans,
+                visibility,
+                in_reply_to,
+                is_partial,
+                published_at,
+                edited_at,
+                origin_url,
+            ),
+            _phantom,
+        }
+    }
+}
+impl<
+    'a,
+    __Id,
+    __AuthorId,
+    __Warning,
+    __BodySpans,
+    __Visibility,
+    __InReplyTo,
+    __IsPartial,
+    __PublishedAt,
+    __EditedAt,
+    __OriginUrl,
+> InsertPostBuilder<
+    'a,
+    (
+        __Id,
+        __AuthorId,
+        __Warning,
+        (),
+        __BodySpans,
+        __Visibility,
+        __InReplyTo,
+        __IsPartial,
+        __PublishedAt,
+        __EditedAt,
         __OriginUrl,
     ),
 > {
@@ -4644,24 +6406,28 @@ impl<
         (
             __Id,
             __AuthorId,
+            __Warning,
             &'a str,
             __BodySpans,
             __Visibility,
             __InReplyTo,
             __IsPartial,
             __PublishedAt,
+            __EditedAt,
             __OriginUrl,
         ),
     > {
         let (
             id,
             author_id,
+            warning,
             (),
             body_spans,
             visibility,
             in_reply_to,
             is_partial,
             published_at,
+            edited_at,
             origin_url,
         ) = self.fields;
         let _phantom = self._phantom;
@@ -4669,12 +6435,14 @@ impl<
             fields: (
                 id,
                 author_id,
+                warning,
                 body,
                 body_spans,
                 visibility,
                 in_reply_to,
                 is_partial,
                 published_at,
+                edited_at,
                 origin_url,
             ),
             _phantom,
@@ -4685,23 +6453,27 @@ impl<
     'a,
     __Id,
     __AuthorId,
+    __Warning,
     __Body,
     __Visibility,
     __InReplyTo,
     __IsPartial,
     __PublishedAt,
+    __EditedAt,
     __OriginUrl,
 > InsertPostBuilder<
     'a,
     (
         __Id,
         __AuthorId,
+        __Warning,
         __Body,
         (),
         __Visibility,
         __InReplyTo,
         __IsPartial,
         __PublishedAt,
+        __EditedAt,
         __OriginUrl,
     ),
 > {
@@ -4713,24 +6485,28 @@ impl<
         (
             __Id,
             __AuthorId,
+            __Warning,
             __Body,
             &'a str,
             __Visibility,
             __InReplyTo,
             __IsPartial,
             __PublishedAt,
+            __EditedAt,
             __OriginUrl,
         ),
     > {
         let (
             id,
             author_id,
+            warning,
             body,
             (),
             visibility,
             in_reply_to,
             is_partial,
             published_at,
+            edited_at,
             origin_url,
         ) = self.fields;
         let _phantom = self._phantom;
@@ -4738,12 +6514,14 @@ impl<
             fields: (
                 id,
                 author_id,
+                warning,
                 body,
                 body_spans,
                 visibility,
                 in_reply_to,
                 is_partial,
                 published_at,
+                edited_at,
                 origin_url,
             ),
             _phantom,
@@ -4754,23 +6532,27 @@ impl<
     'a,
     __Id,
     __AuthorId,
+    __Warning,
     __Body,
     __BodySpans,
     __InReplyTo,
     __IsPartial,
     __PublishedAt,
+    __EditedAt,
     __OriginUrl,
 > InsertPostBuilder<
     'a,
     (
         __Id,
         __AuthorId,
+        __Warning,
         __Body,
         __BodySpans,
         (),
         __InReplyTo,
         __IsPartial,
         __PublishedAt,
+        __EditedAt,
         __OriginUrl,
     ),
 > {
@@ -4782,24 +6564,28 @@ impl<
         (
             __Id,
             __AuthorId,
+            __Warning,
             __Body,
             __BodySpans,
             &'a str,
             __InReplyTo,
             __IsPartial,
             __PublishedAt,
+            __EditedAt,
             __OriginUrl,
         ),
     > {
         let (
             id,
             author_id,
+            warning,
             body,
             body_spans,
             (),
             in_reply_to,
             is_partial,
             published_at,
+            edited_at,
             origin_url,
         ) = self.fields;
         let _phantom = self._phantom;
@@ -4807,12 +6593,14 @@ impl<
             fields: (
                 id,
                 author_id,
+                warning,
                 body,
                 body_spans,
                 visibility,
                 in_reply_to,
                 is_partial,
                 published_at,
+                edited_at,
                 origin_url,
             ),
             _phantom,
@@ -4823,23 +6611,27 @@ impl<
     'a,
     __Id,
     __AuthorId,
+    __Warning,
     __Body,
     __BodySpans,
     __Visibility,
     __IsPartial,
     __PublishedAt,
+    __EditedAt,
     __OriginUrl,
 > InsertPostBuilder<
     'a,
     (
         __Id,
         __AuthorId,
+        __Warning,
         __Body,
         __BodySpans,
         __Visibility,
         (),
         __IsPartial,
         __PublishedAt,
+        __EditedAt,
         __OriginUrl,
     ),
 > {
@@ -4851,24 +6643,28 @@ impl<
         (
             __Id,
             __AuthorId,
+            __Warning,
             __Body,
             __BodySpans,
             __Visibility,
             Option<i64>,
             __IsPartial,
             __PublishedAt,
+            __EditedAt,
             __OriginUrl,
         ),
     > {
         let (
             id,
             author_id,
+            warning,
             body,
             body_spans,
             visibility,
             (),
             is_partial,
             published_at,
+            edited_at,
             origin_url,
         ) = self.fields;
         let _phantom = self._phantom;
@@ -4876,12 +6672,14 @@ impl<
             fields: (
                 id,
                 author_id,
+                warning,
                 body,
                 body_spans,
                 visibility,
                 in_reply_to,
                 is_partial,
                 published_at,
+                edited_at,
                 origin_url,
             ),
             _phantom,
@@ -4892,23 +6690,27 @@ impl<
     'a,
     __Id,
     __AuthorId,
+    __Warning,
     __Body,
     __BodySpans,
     __Visibility,
     __InReplyTo,
     __PublishedAt,
+    __EditedAt,
     __OriginUrl,
 > InsertPostBuilder<
     'a,
     (
         __Id,
         __AuthorId,
+        __Warning,
         __Body,
         __BodySpans,
         __Visibility,
         __InReplyTo,
         (),
         __PublishedAt,
+        __EditedAt,
         __OriginUrl,
     ),
 > {
@@ -4920,24 +6722,28 @@ impl<
         (
             __Id,
             __AuthorId,
+            __Warning,
             __Body,
             __BodySpans,
             __Visibility,
             __InReplyTo,
             i64,
             __PublishedAt,
+            __EditedAt,
             __OriginUrl,
         ),
     > {
         let (
             id,
             author_id,
+            warning,
             body,
             body_spans,
             visibility,
             in_reply_to,
             (),
             published_at,
+            edited_at,
             origin_url,
         ) = self.fields;
         let _phantom = self._phantom;
@@ -4945,12 +6751,14 @@ impl<
             fields: (
                 id,
                 author_id,
+                warning,
                 body,
                 body_spans,
                 visibility,
                 in_reply_to,
                 is_partial,
                 published_at,
+                edited_at,
                 origin_url,
             ),
             _phantom,
@@ -4961,23 +6769,27 @@ impl<
     'a,
     __Id,
     __AuthorId,
+    __Warning,
     __Body,
     __BodySpans,
     __Visibility,
     __InReplyTo,
     __IsPartial,
+    __EditedAt,
     __OriginUrl,
 > InsertPostBuilder<
     'a,
     (
         __Id,
         __AuthorId,
+        __Warning,
         __Body,
         __BodySpans,
         __Visibility,
         __InReplyTo,
         __IsPartial,
         (),
+        __EditedAt,
         __OriginUrl,
     ),
 > {
@@ -4989,24 +6801,28 @@ impl<
         (
             __Id,
             __AuthorId,
+            __Warning,
             __Body,
             __BodySpans,
             __Visibility,
             __InReplyTo,
             __IsPartial,
             i64,
+            __EditedAt,
             __OriginUrl,
         ),
     > {
         let (
             id,
             author_id,
+            warning,
             body,
             body_spans,
             visibility,
             in_reply_to,
             is_partial,
             (),
+            edited_at,
             origin_url,
         ) = self.fields;
         let _phantom = self._phantom;
@@ -5014,12 +6830,14 @@ impl<
             fields: (
                 id,
                 author_id,
+                warning,
                 body,
                 body_spans,
                 visibility,
                 in_reply_to,
                 is_partial,
                 published_at,
+                edited_at,
                 origin_url,
             ),
             _phantom,
@@ -5030,23 +6848,106 @@ impl<
     'a,
     __Id,
     __AuthorId,
+    __Warning,
     __Body,
     __BodySpans,
     __Visibility,
     __InReplyTo,
     __IsPartial,
     __PublishedAt,
+    __OriginUrl,
 > InsertPostBuilder<
     'a,
     (
         __Id,
         __AuthorId,
+        __Warning,
         __Body,
         __BodySpans,
         __Visibility,
         __InReplyTo,
         __IsPartial,
         __PublishedAt,
+        (),
+        __OriginUrl,
+    ),
+> {
+    pub fn edited_at(
+        self,
+        edited_at: Option<i64>,
+    ) -> InsertPostBuilder<
+        'a,
+        (
+            __Id,
+            __AuthorId,
+            __Warning,
+            __Body,
+            __BodySpans,
+            __Visibility,
+            __InReplyTo,
+            __IsPartial,
+            __PublishedAt,
+            Option<i64>,
+            __OriginUrl,
+        ),
+    > {
+        let (
+            id,
+            author_id,
+            warning,
+            body,
+            body_spans,
+            visibility,
+            in_reply_to,
+            is_partial,
+            published_at,
+            (),
+            origin_url,
+        ) = self.fields;
+        let _phantom = self._phantom;
+        InsertPostBuilder {
+            fields: (
+                id,
+                author_id,
+                warning,
+                body,
+                body_spans,
+                visibility,
+                in_reply_to,
+                is_partial,
+                published_at,
+                edited_at,
+                origin_url,
+            ),
+            _phantom,
+        }
+    }
+}
+impl<
+    'a,
+    __Id,
+    __AuthorId,
+    __Warning,
+    __Body,
+    __BodySpans,
+    __Visibility,
+    __InReplyTo,
+    __IsPartial,
+    __PublishedAt,
+    __EditedAt,
+> InsertPostBuilder<
+    'a,
+    (
+        __Id,
+        __AuthorId,
+        __Warning,
+        __Body,
+        __BodySpans,
+        __Visibility,
+        __InReplyTo,
+        __IsPartial,
+        __PublishedAt,
+        __EditedAt,
         (),
     ),
 > {
@@ -5058,24 +6959,28 @@ impl<
         (
             __Id,
             __AuthorId,
+            __Warning,
             __Body,
             __BodySpans,
             __Visibility,
             __InReplyTo,
             __IsPartial,
             __PublishedAt,
+            __EditedAt,
             Option<&'a str>,
         ),
     > {
         let (
             id,
             author_id,
+            warning,
             body,
             body_spans,
             visibility,
             in_reply_to,
             is_partial,
             published_at,
+            edited_at,
             (),
         ) = self.fields;
         let _phantom = self._phantom;
@@ -5083,12 +6988,14 @@ impl<
             fields: (
                 id,
                 author_id,
+                warning,
                 body,
                 body_spans,
                 visibility,
                 in_reply_to,
                 is_partial,
                 published_at,
+                edited_at,
                 origin_url,
             ),
             _phantom,
@@ -5099,29 +7006,45 @@ impl<
     'a,
 > InsertPostBuilder<
     'a,
-    (i64, i64, &'a str, &'a str, &'a str, Option<i64>, i64, i64, Option<&'a str>),
+    (
+        i64,
+        i64,
+        Option<&'a str>,
+        &'a str,
+        &'a str,
+        &'a str,
+        Option<i64>,
+        i64,
+        i64,
+        Option<i64>,
+        Option<&'a str>,
+    ),
 > {
     pub fn build(self) -> InsertPost<'a> {
         let (
             id,
             author_id,
+            warning,
             body,
             body_spans,
             visibility,
             in_reply_to,
             is_partial,
             published_at,
+            edited_at,
             origin_url,
         ) = self.fields;
         InsertPost {
             id,
             author_id,
+            warning,
             body,
             body_spans,
             visibility,
             in_reply_to,
             is_partial,
             published_at,
+            edited_at,
             origin_url,
         }
     }
@@ -5414,6 +7337,309 @@ impl<
             kind,
             description,
         }
+    }
+}
+pub struct UpdatePost<'a> {
+    warning: Option<&'a str>,
+    body: &'a str,
+    body_spans: &'a str,
+    is_partial: i64,
+    edited_at: i64,
+    id: i64,
+}
+impl<'a> UpdatePost<'a> {
+    pub const QUERY: &'static str = r"UPDATE posts SET
+    warning = ?1,
+    body = ?2,
+    body_spans = ?3,
+    is_partial = ?4,
+    edited_at = CAST(?5 AS INTEGER)
+WHERE id = ?6 AND (edited_at IS NULL OR edited_at < CAST(?5 AS INTEGER))";
+    pub fn query_str(&self) -> &str {
+        Self::QUERY
+    }
+}
+impl<'a> UpdatePost<'a> {
+    pub fn execute(&self, client: &rusqlite::Connection) -> rusqlite::Result<usize> {
+        self.prepare(client)?.execute(self.as_params())
+    }
+    pub fn prepare<'conn>(
+        &self,
+        client: &'conn rusqlite::Connection,
+    ) -> rusqlite::Result<rusqlite::Statement<'conn>> {
+        client.prepare(self.query_str())
+    }
+    pub fn as_params(&self) -> impl rusqlite::Params {
+        (
+            self.warning,
+            self.body,
+            self.body_spans,
+            self.is_partial,
+            self.edited_at,
+            self.id,
+        )
+    }
+}
+impl<'a> UpdatePost<'a> {
+    pub const fn builder() -> UpdatePostBuilder<'a, ((), (), (), (), (), ())> {
+        UpdatePostBuilder {
+            fields: ((), (), (), (), (), ()),
+            _phantom: std::marker::PhantomData,
+        }
+    }
+}
+pub struct UpdatePostBuilder<'a, Fields = ((), (), (), (), (), ())> {
+    fields: Fields,
+    _phantom: std::marker::PhantomData<&'a ()>,
+}
+impl<
+    'a,
+    __Body,
+    __BodySpans,
+    __IsPartial,
+    __EditedAt,
+    __Id,
+> UpdatePostBuilder<'a, ((), __Body, __BodySpans, __IsPartial, __EditedAt, __Id)> {
+    pub fn warning(
+        self,
+        warning: Option<&'a str>,
+    ) -> UpdatePostBuilder<
+        'a,
+        (Option<&'a str>, __Body, __BodySpans, __IsPartial, __EditedAt, __Id),
+    > {
+        let ((), body, body_spans, is_partial, edited_at, id) = self.fields;
+        let _phantom = self._phantom;
+        UpdatePostBuilder {
+            fields: (warning, body, body_spans, is_partial, edited_at, id),
+            _phantom,
+        }
+    }
+}
+impl<
+    'a,
+    __Warning,
+    __BodySpans,
+    __IsPartial,
+    __EditedAt,
+    __Id,
+> UpdatePostBuilder<'a, (__Warning, (), __BodySpans, __IsPartial, __EditedAt, __Id)> {
+    pub fn body(
+        self,
+        body: &'a str,
+    ) -> UpdatePostBuilder<
+        'a,
+        (__Warning, &'a str, __BodySpans, __IsPartial, __EditedAt, __Id),
+    > {
+        let (warning, (), body_spans, is_partial, edited_at, id) = self.fields;
+        let _phantom = self._phantom;
+        UpdatePostBuilder {
+            fields: (warning, body, body_spans, is_partial, edited_at, id),
+            _phantom,
+        }
+    }
+}
+impl<
+    'a,
+    __Warning,
+    __Body,
+    __IsPartial,
+    __EditedAt,
+    __Id,
+> UpdatePostBuilder<'a, (__Warning, __Body, (), __IsPartial, __EditedAt, __Id)> {
+    pub fn body_spans(
+        self,
+        body_spans: &'a str,
+    ) -> UpdatePostBuilder<
+        'a,
+        (__Warning, __Body, &'a str, __IsPartial, __EditedAt, __Id),
+    > {
+        let (warning, body, (), is_partial, edited_at, id) = self.fields;
+        let _phantom = self._phantom;
+        UpdatePostBuilder {
+            fields: (warning, body, body_spans, is_partial, edited_at, id),
+            _phantom,
+        }
+    }
+}
+impl<
+    'a,
+    __Warning,
+    __Body,
+    __BodySpans,
+    __EditedAt,
+    __Id,
+> UpdatePostBuilder<'a, (__Warning, __Body, __BodySpans, (), __EditedAt, __Id)> {
+    pub fn is_partial(
+        self,
+        is_partial: i64,
+    ) -> UpdatePostBuilder<'a, (__Warning, __Body, __BodySpans, i64, __EditedAt, __Id)> {
+        let (warning, body, body_spans, (), edited_at, id) = self.fields;
+        let _phantom = self._phantom;
+        UpdatePostBuilder {
+            fields: (warning, body, body_spans, is_partial, edited_at, id),
+            _phantom,
+        }
+    }
+}
+impl<
+    'a,
+    __Warning,
+    __Body,
+    __BodySpans,
+    __IsPartial,
+    __Id,
+> UpdatePostBuilder<'a, (__Warning, __Body, __BodySpans, __IsPartial, (), __Id)> {
+    pub fn edited_at(
+        self,
+        edited_at: i64,
+    ) -> UpdatePostBuilder<
+        'a,
+        (__Warning, __Body, __BodySpans, __IsPartial, i64, __Id),
+    > {
+        let (warning, body, body_spans, is_partial, (), id) = self.fields;
+        let _phantom = self._phantom;
+        UpdatePostBuilder {
+            fields: (warning, body, body_spans, is_partial, edited_at, id),
+            _phantom,
+        }
+    }
+}
+impl<
+    'a,
+    __Warning,
+    __Body,
+    __BodySpans,
+    __IsPartial,
+    __EditedAt,
+> UpdatePostBuilder<'a, (__Warning, __Body, __BodySpans, __IsPartial, __EditedAt, ())> {
+    pub fn id(
+        self,
+        id: i64,
+    ) -> UpdatePostBuilder<
+        'a,
+        (__Warning, __Body, __BodySpans, __IsPartial, __EditedAt, i64),
+    > {
+        let (warning, body, body_spans, is_partial, edited_at, ()) = self.fields;
+        let _phantom = self._phantom;
+        UpdatePostBuilder {
+            fields: (warning, body, body_spans, is_partial, edited_at, id),
+            _phantom,
+        }
+    }
+}
+impl<'a> UpdatePostBuilder<'a, (Option<&'a str>, &'a str, &'a str, i64, i64, i64)> {
+    pub fn build(self) -> UpdatePost<'a> {
+        let (warning, body, body_spans, is_partial, edited_at, id) = self.fields;
+        UpdatePost {
+            warning,
+            body,
+            body_spans,
+            is_partial,
+            edited_at,
+            id,
+        }
+    }
+}
+pub struct DeleteMentions {
+    post_id: i64,
+}
+impl DeleteMentions {
+    pub const QUERY: &'static str = r"DELETE FROM post_mentions WHERE post_id = ?1";
+    pub fn query_str(&self) -> &str {
+        Self::QUERY
+    }
+}
+impl DeleteMentions {
+    pub fn execute(&self, client: &rusqlite::Connection) -> rusqlite::Result<usize> {
+        self.prepare(client)?.execute(self.as_params())
+    }
+    pub fn prepare<'conn>(
+        &self,
+        client: &'conn rusqlite::Connection,
+    ) -> rusqlite::Result<rusqlite::Statement<'conn>> {
+        client.prepare(self.query_str())
+    }
+    pub fn as_params(&self) -> impl rusqlite::Params {
+        (self.post_id,)
+    }
+}
+impl DeleteMentions {
+    pub const fn builder() -> DeleteMentionsBuilder<'static, ((),)> {
+        DeleteMentionsBuilder {
+            fields: ((),),
+            _phantom: std::marker::PhantomData,
+        }
+    }
+}
+pub struct DeleteMentionsBuilder<'a, Fields = ((),)> {
+    fields: Fields,
+    _phantom: std::marker::PhantomData<&'a ()>,
+}
+impl<'a> DeleteMentionsBuilder<'a, ((),)> {
+    pub fn post_id(self, post_id: i64) -> DeleteMentionsBuilder<'a, (i64,)> {
+        let ((),) = self.fields;
+        let _phantom = self._phantom;
+        DeleteMentionsBuilder {
+            fields: (post_id,),
+            _phantom,
+        }
+    }
+}
+impl<'a> DeleteMentionsBuilder<'a, (i64,)> {
+    pub fn build(self) -> DeleteMentions {
+        let (post_id,) = self.fields;
+        DeleteMentions { post_id }
+    }
+}
+pub struct DeleteAttachments {
+    post_id: i64,
+}
+impl DeleteAttachments {
+    pub const QUERY: &'static str = r"DELETE FROM post_attachments WHERE post_id = ?1";
+    pub fn query_str(&self) -> &str {
+        Self::QUERY
+    }
+}
+impl DeleteAttachments {
+    pub fn execute(&self, client: &rusqlite::Connection) -> rusqlite::Result<usize> {
+        self.prepare(client)?.execute(self.as_params())
+    }
+    pub fn prepare<'conn>(
+        &self,
+        client: &'conn rusqlite::Connection,
+    ) -> rusqlite::Result<rusqlite::Statement<'conn>> {
+        client.prepare(self.query_str())
+    }
+    pub fn as_params(&self) -> impl rusqlite::Params {
+        (self.post_id,)
+    }
+}
+impl DeleteAttachments {
+    pub const fn builder() -> DeleteAttachmentsBuilder<'static, ((),)> {
+        DeleteAttachmentsBuilder {
+            fields: ((),),
+            _phantom: std::marker::PhantomData,
+        }
+    }
+}
+pub struct DeleteAttachmentsBuilder<'a, Fields = ((),)> {
+    fields: Fields,
+    _phantom: std::marker::PhantomData<&'a ()>,
+}
+impl<'a> DeleteAttachmentsBuilder<'a, ((),)> {
+    pub fn post_id(self, post_id: i64) -> DeleteAttachmentsBuilder<'a, (i64,)> {
+        let ((),) = self.fields;
+        let _phantom = self._phantom;
+        DeleteAttachmentsBuilder {
+            fields: (post_id,),
+            _phantom,
+        }
+    }
+}
+impl<'a> DeleteAttachmentsBuilder<'a, (i64,)> {
+    pub fn build(self) -> DeleteAttachments {
+        let (post_id,) = self.fields;
+        DeleteAttachments { post_id }
     }
 }
 pub struct DeletePost {
@@ -5842,12 +8068,14 @@ impl<'a> IsRelevantBuilder<'a, (i64, Option<i64>, Option<i64>, &'a str)> {
 pub struct FindPostsRow {
     pub id: i64,
     pub author_id: i64,
+    pub warning: Option<String>,
     pub body: String,
     pub body_spans: String,
     pub visibility: String,
     pub in_reply_to: Option<i64>,
     pub is_partial: i64,
     pub published_at: i64,
+    pub edited_at: Option<i64>,
     pub origin_url: Option<String>,
     pub mentions: String,
     pub viewer_follows_author: i64,
@@ -5855,25 +8083,29 @@ pub struct FindPostsRow {
     pub viewer_hides_author: i64,
     pub boosts: i64,
     pub boosted_by_viewer: i64,
+    pub bookmarked_by_viewer: i64,
 }
 impl FindPostsRow {
     pub fn from_row(row: &rusqlite::Row) -> rusqlite::Result<Self> {
         Ok(Self {
             id: row.get(0)?,
             author_id: row.get(1)?,
-            body: row.get(2)?,
-            body_spans: row.get(3)?,
-            visibility: row.get(4)?,
-            in_reply_to: row.get(5)?,
-            is_partial: row.get(6)?,
-            published_at: row.get(7)?,
-            origin_url: row.get(8)?,
-            mentions: row.get(9)?,
-            viewer_follows_author: row.get(10)?,
-            author_blocks_viewer: row.get(11)?,
-            viewer_hides_author: row.get(12)?,
-            boosts: row.get(13)?,
-            boosted_by_viewer: row.get(14)?,
+            warning: row.get(2)?,
+            body: row.get(3)?,
+            body_spans: row.get(4)?,
+            visibility: row.get(5)?,
+            in_reply_to: row.get(6)?,
+            is_partial: row.get(7)?,
+            published_at: row.get(8)?,
+            edited_at: row.get(9)?,
+            origin_url: row.get(10)?,
+            mentions: row.get(11)?,
+            viewer_follows_author: row.get(12)?,
+            author_blocks_viewer: row.get(13)?,
+            viewer_hides_author: row.get(14)?,
+            boosts: row.get(15)?,
+            boosted_by_viewer: row.get(16)?,
+            bookmarked_by_viewer: row.get(17)?,
         })
     }
 }
@@ -5885,12 +8117,14 @@ impl<'a> FindPosts<'a> {
     pub const QUERY: &'static str = r"SELECT
     post.id,
     post.author_id,
+    post.warning,
     post.body,
     post.body_spans,
     post.visibility,
     post.in_reply_to,
     post.is_partial,
     post.published_at,
+    post.edited_at,
     post.origin_url,
     CAST((
         SELECT json_group_array(post_mentions.account_id) FROM post_mentions
@@ -5934,7 +8168,11 @@ impl<'a> FindPosts<'a> {
     CAST(EXISTS (
         SELECT 1 FROM boosts
         WHERE boosts.post_id = post.id AND boosts.account_id = CAST(?1 AS INTEGER)
-    ) AS INTEGER) AS boosted_by_viewer
+    ) AS INTEGER) AS boosted_by_viewer,
+    CAST(EXISTS (
+        SELECT 1 FROM bookmarks
+        WHERE bookmarks.post_id = post.id AND bookmarks.account_id = CAST(?1 AS INTEGER)
+    ) AS INTEGER) AS bookmarked_by_viewer
 FROM posts AS post
 INNER JOIN accounts AS author ON author.id = post.author_id
 WHERE post.id IN (
@@ -6381,30 +8619,35 @@ impl TimelineEntriesRow {
         })
     }
 }
-/// Returns the home timeline of viewer_id when account_id is NULL.\
+/// When account_id is NULL, returns the public posts of local accounts if is_local, or else the home\
+/// timeline of viewer_id.\
 /// ORDER BY makes the recursion a merge that yields the newest position first and reads only as many\
 /// rows as LIMIT needs. Another ORDER BY at the end would read everything.
 pub struct TimelineEntries {
     viewer_id: Option<i64>,
+    is_local: i64,
     max_entries: i64,
     account_id: Option<i64>,
     before: i64,
 }
 impl TimelineEntries {
     pub const QUERY: &'static str = r"WITH RECURSIVE candidates AS (
-    SELECT CAST(?3 AS INTEGER) AS id
+    SELECT CAST(?4 AS INTEGER) AS id
     UNION ALL
-    SELECT CAST(?1 AS INTEGER) WHERE CAST(?3 AS INTEGER) IS NULL
+    SELECT CAST(?1 AS INTEGER) WHERE CAST(?4 AS INTEGER) IS NULL AND NOT CAST(?2 AS INTEGER)
     UNION ALL
     SELECT follows.followee_id FROM follows
-    WHERE CAST(?3 AS INTEGER) IS NULL
+    WHERE CAST(?4 AS INTEGER) IS NULL
+        AND NOT CAST(?2 AS INTEGER)
         AND follows.follower_id = CAST(?1 AS INTEGER)
         AND follows.state = 'accepted'
+    UNION ALL
+    SELECT accounts.id FROM accounts WHERE CAST(?2 AS INTEGER) AND accounts.host IS NULL
 ),
 
 hidden_accounts AS (
     SELECT restriction.target_id AS id FROM account_restrictions AS restriction
-    WHERE CAST(?3 AS INTEGER) IS NULL
+    WHERE CAST(?4 AS INTEGER) IS NULL
         AND restriction.account_id = CAST(?1 AS INTEGER)
 ),
 
@@ -6412,7 +8655,7 @@ hidden_hosts AS (
     SELECT blocked_hosts.host FROM blocked_hosts
     UNION
     SELECT restriction.host FROM host_restrictions AS restriction
-    WHERE CAST(?3 AS INTEGER) IS NULL
+    WHERE CAST(?4 AS INTEGER) IS NULL
         AND restriction.account_id = CAST(?1 AS INTEGER)
 ),
 
@@ -6434,12 +8677,12 @@ items AS (
             WHEN 0 THEN (
                 SELECT max(posts.id) FROM posts
                 WHERE posts.author_id = sources.id
-                    AND posts.id < CAST(?4 AS INTEGER)
+                    AND posts.id < CAST(?5 AS INTEGER)
             )
             ELSE (
                 SELECT max(boosts.id) FROM boosts
                 WHERE boosts.account_id = sources.id
-                    AND boosts.id < CAST(?4 AS INTEGER)
+                    AND boosts.id < CAST(?5 AS INTEGER)
             )
         END AS position,
         sources.id AS source_id,
@@ -6447,8 +8690,8 @@ items AS (
     FROM sources
     CROSS JOIN (SELECT 0 AS is_boost UNION ALL SELECT 1 AS is_boost) AS kinds
     WHERE kinds.is_boost = 0
-        OR CAST(?3 AS INTEGER) IS NOT NULL
-        OR sources.id <> CAST(?1 AS INTEGER)
+        OR CAST(?4 AS INTEGER) IS NOT NULL
+        OR (NOT CAST(?2 AS INTEGER) AND sources.id <> CAST(?1 AS INTEGER))
     UNION ALL
     SELECT
         CASE items.is_boost
@@ -6502,13 +8745,16 @@ WHERE NOT author.suspended
             AND restriction.kind = 'block'
     )
     AND (
-        post.visibility <> 'followers'
+        post.visibility IN ('public', 'unlisted')
         OR author.id = CAST(?1 AS INTEGER)
-        OR EXISTS (
-            SELECT 1 FROM follows
-            WHERE follows.follower_id = CAST(?1 AS INTEGER)
-                AND follows.followee_id = author.id
-                AND follows.state = 'accepted'
+        OR (
+            post.visibility = 'followers'
+            AND EXISTS (
+                SELECT 1 FROM follows
+                WHERE follows.follower_id = CAST(?1 AS INTEGER)
+                    AND follows.followee_id = author.id
+                    AND follows.state = 'accepted'
+            )
         )
         OR EXISTS (
             SELECT 1 FROM post_mentions
@@ -6516,7 +8762,8 @@ WHERE NOT author.suspended
                 AND post_mentions.account_id = CAST(?1 AS INTEGER)
         )
     )
-LIMIT ?2";
+    AND (post.visibility = 'public' OR NOT CAST(?2 AS INTEGER))
+LIMIT ?3";
     pub fn query_str(&self) -> &str {
         Self::QUERY
     }
@@ -6537,35 +8784,39 @@ impl TimelineEntries {
         client.prepare(self.query_str())
     }
     pub fn as_params(&self) -> impl rusqlite::Params {
-        (self.viewer_id, self.max_entries, self.account_id, self.before)
+        (self.viewer_id, self.is_local, self.max_entries, self.account_id, self.before)
     }
 }
 impl TimelineEntries {
-    pub const fn builder() -> TimelineEntriesBuilder<'static, ((), (), (), ())> {
+    pub const fn builder() -> TimelineEntriesBuilder<'static, ((), (), (), (), ())> {
         TimelineEntriesBuilder {
-            fields: ((), (), (), ()),
+            fields: ((), (), (), (), ()),
             _phantom: std::marker::PhantomData,
         }
     }
 }
-pub struct TimelineEntriesBuilder<'a, Fields = ((), (), (), ())> {
+pub struct TimelineEntriesBuilder<'a, Fields = ((), (), (), (), ())> {
     fields: Fields,
     _phantom: std::marker::PhantomData<&'a ()>,
 }
 impl<
     'a,
+    __IsLocal,
     __MaxEntries,
     __AccountId,
     __Before,
-> TimelineEntriesBuilder<'a, ((), __MaxEntries, __AccountId, __Before)> {
+> TimelineEntriesBuilder<'a, ((), __IsLocal, __MaxEntries, __AccountId, __Before)> {
     pub fn viewer_id(
         self,
         viewer_id: Option<i64>,
-    ) -> TimelineEntriesBuilder<'a, (Option<i64>, __MaxEntries, __AccountId, __Before)> {
-        let ((), max_entries, account_id, before) = self.fields;
+    ) -> TimelineEntriesBuilder<
+        'a,
+        (Option<i64>, __IsLocal, __MaxEntries, __AccountId, __Before),
+    > {
+        let ((), is_local, max_entries, account_id, before) = self.fields;
         let _phantom = self._phantom;
         TimelineEntriesBuilder {
-            fields: (viewer_id, max_entries, account_id, before),
+            fields: (viewer_id, is_local, max_entries, account_id, before),
             _phantom,
         }
     }
@@ -6573,17 +8824,43 @@ impl<
 impl<
     'a,
     __ViewerId,
+    __MaxEntries,
     __AccountId,
     __Before,
-> TimelineEntriesBuilder<'a, (__ViewerId, (), __AccountId, __Before)> {
+> TimelineEntriesBuilder<'a, (__ViewerId, (), __MaxEntries, __AccountId, __Before)> {
+    pub fn is_local(
+        self,
+        is_local: i64,
+    ) -> TimelineEntriesBuilder<
+        'a,
+        (__ViewerId, i64, __MaxEntries, __AccountId, __Before),
+    > {
+        let (viewer_id, (), max_entries, account_id, before) = self.fields;
+        let _phantom = self._phantom;
+        TimelineEntriesBuilder {
+            fields: (viewer_id, is_local, max_entries, account_id, before),
+            _phantom,
+        }
+    }
+}
+impl<
+    'a,
+    __ViewerId,
+    __IsLocal,
+    __AccountId,
+    __Before,
+> TimelineEntriesBuilder<'a, (__ViewerId, __IsLocal, (), __AccountId, __Before)> {
     pub fn max_entries(
         self,
         max_entries: i64,
-    ) -> TimelineEntriesBuilder<'a, (__ViewerId, i64, __AccountId, __Before)> {
-        let (viewer_id, (), account_id, before) = self.fields;
+    ) -> TimelineEntriesBuilder<
+        'a,
+        (__ViewerId, __IsLocal, i64, __AccountId, __Before),
+    > {
+        let (viewer_id, is_local, (), account_id, before) = self.fields;
         let _phantom = self._phantom;
         TimelineEntriesBuilder {
-            fields: (viewer_id, max_entries, account_id, before),
+            fields: (viewer_id, is_local, max_entries, account_id, before),
             _phantom,
         }
     }
@@ -6591,17 +8868,21 @@ impl<
 impl<
     'a,
     __ViewerId,
+    __IsLocal,
     __MaxEntries,
     __Before,
-> TimelineEntriesBuilder<'a, (__ViewerId, __MaxEntries, (), __Before)> {
+> TimelineEntriesBuilder<'a, (__ViewerId, __IsLocal, __MaxEntries, (), __Before)> {
     pub fn account_id(
         self,
         account_id: Option<i64>,
-    ) -> TimelineEntriesBuilder<'a, (__ViewerId, __MaxEntries, Option<i64>, __Before)> {
-        let (viewer_id, max_entries, (), before) = self.fields;
+    ) -> TimelineEntriesBuilder<
+        'a,
+        (__ViewerId, __IsLocal, __MaxEntries, Option<i64>, __Before),
+    > {
+        let (viewer_id, is_local, max_entries, (), before) = self.fields;
         let _phantom = self._phantom;
         TimelineEntriesBuilder {
-            fields: (viewer_id, max_entries, account_id, before),
+            fields: (viewer_id, is_local, max_entries, account_id, before),
             _phantom,
         }
     }
@@ -6609,29 +8890,331 @@ impl<
 impl<
     'a,
     __ViewerId,
+    __IsLocal,
     __MaxEntries,
     __AccountId,
-> TimelineEntriesBuilder<'a, (__ViewerId, __MaxEntries, __AccountId, ())> {
+> TimelineEntriesBuilder<'a, (__ViewerId, __IsLocal, __MaxEntries, __AccountId, ())> {
     pub fn before(
         self,
         before: i64,
-    ) -> TimelineEntriesBuilder<'a, (__ViewerId, __MaxEntries, __AccountId, i64)> {
-        let (viewer_id, max_entries, account_id, ()) = self.fields;
+    ) -> TimelineEntriesBuilder<
+        'a,
+        (__ViewerId, __IsLocal, __MaxEntries, __AccountId, i64),
+    > {
+        let (viewer_id, is_local, max_entries, account_id, ()) = self.fields;
         let _phantom = self._phantom;
         TimelineEntriesBuilder {
-            fields: (viewer_id, max_entries, account_id, before),
+            fields: (viewer_id, is_local, max_entries, account_id, before),
             _phantom,
         }
     }
 }
-impl<'a> TimelineEntriesBuilder<'a, (Option<i64>, i64, Option<i64>, i64)> {
+impl<'a> TimelineEntriesBuilder<'a, (Option<i64>, i64, i64, Option<i64>, i64)> {
     pub fn build(self) -> TimelineEntries {
-        let (viewer_id, max_entries, account_id, before) = self.fields;
+        let (viewer_id, is_local, max_entries, account_id, before) = self.fields;
         TimelineEntries {
             viewer_id,
+            is_local,
             max_entries,
             account_id,
             before,
+        }
+    }
+}
+pub struct InsertBookmark {
+    id: i64,
+    account_id: i64,
+    post_id: i64,
+}
+impl InsertBookmark {
+    pub const QUERY: &'static str = r"INSERT INTO bookmarks (id, account_id, post_id)
+SELECT CAST(?1 AS INTEGER), CAST(?2 AS INTEGER), posts.id FROM posts
+WHERE posts.id = ?3
+ON CONFLICT (post_id, account_id) DO NOTHING";
+    pub fn query_str(&self) -> &str {
+        Self::QUERY
+    }
+}
+impl InsertBookmark {
+    pub fn execute(&self, client: &rusqlite::Connection) -> rusqlite::Result<usize> {
+        self.prepare(client)?.execute(self.as_params())
+    }
+    pub fn prepare<'conn>(
+        &self,
+        client: &'conn rusqlite::Connection,
+    ) -> rusqlite::Result<rusqlite::Statement<'conn>> {
+        client.prepare(self.query_str())
+    }
+    pub fn as_params(&self) -> impl rusqlite::Params {
+        (self.id, self.account_id, self.post_id)
+    }
+}
+impl InsertBookmark {
+    pub const fn builder() -> InsertBookmarkBuilder<'static, ((), (), ())> {
+        InsertBookmarkBuilder {
+            fields: ((), (), ()),
+            _phantom: std::marker::PhantomData,
+        }
+    }
+}
+pub struct InsertBookmarkBuilder<'a, Fields = ((), (), ())> {
+    fields: Fields,
+    _phantom: std::marker::PhantomData<&'a ()>,
+}
+impl<'a, __AccountId, __PostId> InsertBookmarkBuilder<'a, ((), __AccountId, __PostId)> {
+    pub fn id(self, id: i64) -> InsertBookmarkBuilder<'a, (i64, __AccountId, __PostId)> {
+        let ((), account_id, post_id) = self.fields;
+        let _phantom = self._phantom;
+        InsertBookmarkBuilder {
+            fields: (id, account_id, post_id),
+            _phantom,
+        }
+    }
+}
+impl<'a, __Id, __PostId> InsertBookmarkBuilder<'a, (__Id, (), __PostId)> {
+    pub fn account_id(
+        self,
+        account_id: i64,
+    ) -> InsertBookmarkBuilder<'a, (__Id, i64, __PostId)> {
+        let (id, (), post_id) = self.fields;
+        let _phantom = self._phantom;
+        InsertBookmarkBuilder {
+            fields: (id, account_id, post_id),
+            _phantom,
+        }
+    }
+}
+impl<'a, __Id, __AccountId> InsertBookmarkBuilder<'a, (__Id, __AccountId, ())> {
+    pub fn post_id(
+        self,
+        post_id: i64,
+    ) -> InsertBookmarkBuilder<'a, (__Id, __AccountId, i64)> {
+        let (id, account_id, ()) = self.fields;
+        let _phantom = self._phantom;
+        InsertBookmarkBuilder {
+            fields: (id, account_id, post_id),
+            _phantom,
+        }
+    }
+}
+impl<'a> InsertBookmarkBuilder<'a, (i64, i64, i64)> {
+    pub fn build(self) -> InsertBookmark {
+        let (id, account_id, post_id) = self.fields;
+        InsertBookmark {
+            id,
+            account_id,
+            post_id,
+        }
+    }
+}
+pub struct DeleteBookmark {
+    post_id: i64,
+    account_id: i64,
+}
+impl DeleteBookmark {
+    pub const QUERY: &'static str = r"DELETE FROM bookmarks
+WHERE post_id = ?1 AND account_id = ?2";
+    pub fn query_str(&self) -> &str {
+        Self::QUERY
+    }
+}
+impl DeleteBookmark {
+    pub fn execute(&self, client: &rusqlite::Connection) -> rusqlite::Result<usize> {
+        self.prepare(client)?.execute(self.as_params())
+    }
+    pub fn prepare<'conn>(
+        &self,
+        client: &'conn rusqlite::Connection,
+    ) -> rusqlite::Result<rusqlite::Statement<'conn>> {
+        client.prepare(self.query_str())
+    }
+    pub fn as_params(&self) -> impl rusqlite::Params {
+        (self.post_id, self.account_id)
+    }
+}
+impl DeleteBookmark {
+    pub const fn builder() -> DeleteBookmarkBuilder<'static, ((), ())> {
+        DeleteBookmarkBuilder {
+            fields: ((), ()),
+            _phantom: std::marker::PhantomData,
+        }
+    }
+}
+pub struct DeleteBookmarkBuilder<'a, Fields = ((), ())> {
+    fields: Fields,
+    _phantom: std::marker::PhantomData<&'a ()>,
+}
+impl<'a, __AccountId> DeleteBookmarkBuilder<'a, ((), __AccountId)> {
+    pub fn post_id(self, post_id: i64) -> DeleteBookmarkBuilder<'a, (i64, __AccountId)> {
+        let ((), account_id) = self.fields;
+        let _phantom = self._phantom;
+        DeleteBookmarkBuilder {
+            fields: (post_id, account_id),
+            _phantom,
+        }
+    }
+}
+impl<'a, __PostId> DeleteBookmarkBuilder<'a, (__PostId, ())> {
+    pub fn account_id(
+        self,
+        account_id: i64,
+    ) -> DeleteBookmarkBuilder<'a, (__PostId, i64)> {
+        let (post_id, ()) = self.fields;
+        let _phantom = self._phantom;
+        DeleteBookmarkBuilder {
+            fields: (post_id, account_id),
+            _phantom,
+        }
+    }
+}
+impl<'a> DeleteBookmarkBuilder<'a, (i64, i64)> {
+    pub fn build(self) -> DeleteBookmark {
+        let (post_id, account_id) = self.fields;
+        DeleteBookmark {
+            post_id,
+            account_id,
+        }
+    }
+}
+pub struct ListBookmarksRow {
+    pub id: i64,
+    pub post_id: i64,
+}
+impl ListBookmarksRow {
+    pub fn from_row(row: &rusqlite::Row) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: row.get(0)?,
+            post_id: row.get(1)?,
+        })
+    }
+}
+pub struct ListBookmarks {
+    account_id: i64,
+    before: i64,
+    max_entries: i64,
+}
+impl ListBookmarks {
+    pub const QUERY: &'static str = r"SELECT bookmarks.id, bookmarks.post_id FROM bookmarks
+INNER JOIN posts AS post ON post.id = bookmarks.post_id
+INNER JOIN accounts AS author ON author.id = post.author_id
+WHERE bookmarks.account_id = ?1
+    AND bookmarks.id < ?2
+    AND NOT author.suspended
+    AND NOT author.deleted
+    AND NOT EXISTS (
+        SELECT 1 FROM blocked_hosts AS blocked
+        WHERE instr('.' || author.host || ':', '.' || blocked.host || ':') > 0
+    )
+    AND NOT EXISTS (
+        SELECT 1 FROM account_restrictions AS restriction
+        WHERE restriction.account_id = author.id
+            AND restriction.target_id = ?1
+            AND restriction.kind = 'block'
+    )
+    AND (
+        post.visibility IN ('public', 'unlisted')
+        OR author.id = ?1
+        OR (
+            post.visibility = 'followers'
+            AND EXISTS (
+                SELECT 1 FROM follows
+                WHERE follows.follower_id = ?1
+                    AND follows.followee_id = author.id
+                    AND follows.state = 'accepted'
+            )
+        )
+        OR EXISTS (
+            SELECT 1 FROM post_mentions
+            WHERE post_mentions.post_id = post.id AND post_mentions.account_id = ?1
+        )
+    )
+ORDER BY bookmarks.id DESC
+LIMIT ?3";
+    pub fn query_str(&self) -> &str {
+        Self::QUERY
+    }
+}
+impl ListBookmarks {
+    pub fn query_many(
+        &self,
+        client: &rusqlite::Connection,
+    ) -> rusqlite::Result<Vec<ListBookmarksRow>> {
+        self.prepare(client)?
+            .query_map(self.as_params(), ListBookmarksRow::from_row)?
+            .collect()
+    }
+    pub fn prepare<'conn>(
+        &self,
+        client: &'conn rusqlite::Connection,
+    ) -> rusqlite::Result<rusqlite::Statement<'conn>> {
+        client.prepare(self.query_str())
+    }
+    pub fn as_params(&self) -> impl rusqlite::Params {
+        (self.account_id, self.before, self.max_entries)
+    }
+}
+impl ListBookmarks {
+    pub const fn builder() -> ListBookmarksBuilder<'static, ((), (), ())> {
+        ListBookmarksBuilder {
+            fields: ((), (), ()),
+            _phantom: std::marker::PhantomData,
+        }
+    }
+}
+pub struct ListBookmarksBuilder<'a, Fields = ((), (), ())> {
+    fields: Fields,
+    _phantom: std::marker::PhantomData<&'a ()>,
+}
+impl<'a, __Before, __MaxEntries> ListBookmarksBuilder<'a, ((), __Before, __MaxEntries)> {
+    pub fn account_id(
+        self,
+        account_id: i64,
+    ) -> ListBookmarksBuilder<'a, (i64, __Before, __MaxEntries)> {
+        let ((), before, max_entries) = self.fields;
+        let _phantom = self._phantom;
+        ListBookmarksBuilder {
+            fields: (account_id, before, max_entries),
+            _phantom,
+        }
+    }
+}
+impl<
+    'a,
+    __AccountId,
+    __MaxEntries,
+> ListBookmarksBuilder<'a, (__AccountId, (), __MaxEntries)> {
+    pub fn before(
+        self,
+        before: i64,
+    ) -> ListBookmarksBuilder<'a, (__AccountId, i64, __MaxEntries)> {
+        let (account_id, (), max_entries) = self.fields;
+        let _phantom = self._phantom;
+        ListBookmarksBuilder {
+            fields: (account_id, before, max_entries),
+            _phantom,
+        }
+    }
+}
+impl<'a, __AccountId, __Before> ListBookmarksBuilder<'a, (__AccountId, __Before, ())> {
+    pub fn max_entries(
+        self,
+        max_entries: i64,
+    ) -> ListBookmarksBuilder<'a, (__AccountId, __Before, i64)> {
+        let (account_id, before, ()) = self.fields;
+        let _phantom = self._phantom;
+        ListBookmarksBuilder {
+            fields: (account_id, before, max_entries),
+            _phantom,
+        }
+    }
+}
+impl<'a> ListBookmarksBuilder<'a, (i64, i64, i64)> {
+    pub fn build(self) -> ListBookmarks {
+        let (account_id, before, max_entries) = self.fields;
+        ListBookmarks {
+            account_id,
+            before,
+            max_entries,
         }
     }
 }
@@ -7611,13 +10194,16 @@ WHERE notification.recipient_id = ?1
                     AND restriction.kind = 'block'
             )
             AND (
-                post.visibility <> 'followers'
+                post.visibility IN ('public', 'unlisted')
                 OR author.id = ?1
-                OR EXISTS (
-                    SELECT 1 FROM follows
-                    WHERE follows.follower_id = ?1
-                        AND follows.followee_id = author.id
-                        AND follows.state = 'accepted'
+                OR (
+                    post.visibility = 'followers'
+                    AND EXISTS (
+                        SELECT 1 FROM follows
+                        WHERE follows.follower_id = ?1
+                            AND follows.followee_id = author.id
+                            AND follows.state = 'accepted'
+                    )
                 )
                 OR EXISTS (
                     SELECT 1 FROM post_mentions
@@ -8264,6 +10850,213 @@ impl<'a> ListHostRestrictionsBuilder<'a, (i64,)> {
         ListHostRestrictions { account_id }
     }
 }
+pub struct InsertMutedWord<'a> {
+    account_id: i64,
+    word: &'a str,
+}
+impl<'a> InsertMutedWord<'a> {
+    pub const QUERY: &'static str = r"INSERT INTO muted_words (account_id, word) VALUES (?1, ?2)
+ON CONFLICT DO NOTHING";
+    pub fn query_str(&self) -> &str {
+        Self::QUERY
+    }
+}
+impl<'a> InsertMutedWord<'a> {
+    pub fn execute(&self, client: &rusqlite::Connection) -> rusqlite::Result<usize> {
+        self.prepare(client)?.execute(self.as_params())
+    }
+    pub fn prepare<'conn>(
+        &self,
+        client: &'conn rusqlite::Connection,
+    ) -> rusqlite::Result<rusqlite::Statement<'conn>> {
+        client.prepare(self.query_str())
+    }
+    pub fn as_params(&self) -> impl rusqlite::Params {
+        (self.account_id, self.word)
+    }
+}
+impl<'a> InsertMutedWord<'a> {
+    pub const fn builder() -> InsertMutedWordBuilder<'a, ((), ())> {
+        InsertMutedWordBuilder {
+            fields: ((), ()),
+            _phantom: std::marker::PhantomData,
+        }
+    }
+}
+pub struct InsertMutedWordBuilder<'a, Fields = ((), ())> {
+    fields: Fields,
+    _phantom: std::marker::PhantomData<&'a ()>,
+}
+impl<'a, __Word> InsertMutedWordBuilder<'a, ((), __Word)> {
+    pub fn account_id(
+        self,
+        account_id: i64,
+    ) -> InsertMutedWordBuilder<'a, (i64, __Word)> {
+        let ((), word) = self.fields;
+        let _phantom = self._phantom;
+        InsertMutedWordBuilder {
+            fields: (account_id, word),
+            _phantom,
+        }
+    }
+}
+impl<'a, __AccountId> InsertMutedWordBuilder<'a, (__AccountId, ())> {
+    pub fn word(
+        self,
+        word: &'a str,
+    ) -> InsertMutedWordBuilder<'a, (__AccountId, &'a str)> {
+        let (account_id, ()) = self.fields;
+        let _phantom = self._phantom;
+        InsertMutedWordBuilder {
+            fields: (account_id, word),
+            _phantom,
+        }
+    }
+}
+impl<'a> InsertMutedWordBuilder<'a, (i64, &'a str)> {
+    pub fn build(self) -> InsertMutedWord<'a> {
+        let (account_id, word) = self.fields;
+        InsertMutedWord {
+            account_id,
+            word,
+        }
+    }
+}
+pub struct DeleteMutedWord<'a> {
+    account_id: i64,
+    word: &'a str,
+}
+impl<'a> DeleteMutedWord<'a> {
+    pub const QUERY: &'static str = r"DELETE FROM muted_words WHERE account_id = ?1 AND word = ?2";
+    pub fn query_str(&self) -> &str {
+        Self::QUERY
+    }
+}
+impl<'a> DeleteMutedWord<'a> {
+    pub fn execute(&self, client: &rusqlite::Connection) -> rusqlite::Result<usize> {
+        self.prepare(client)?.execute(self.as_params())
+    }
+    pub fn prepare<'conn>(
+        &self,
+        client: &'conn rusqlite::Connection,
+    ) -> rusqlite::Result<rusqlite::Statement<'conn>> {
+        client.prepare(self.query_str())
+    }
+    pub fn as_params(&self) -> impl rusqlite::Params {
+        (self.account_id, self.word)
+    }
+}
+impl<'a> DeleteMutedWord<'a> {
+    pub const fn builder() -> DeleteMutedWordBuilder<'a, ((), ())> {
+        DeleteMutedWordBuilder {
+            fields: ((), ()),
+            _phantom: std::marker::PhantomData,
+        }
+    }
+}
+pub struct DeleteMutedWordBuilder<'a, Fields = ((), ())> {
+    fields: Fields,
+    _phantom: std::marker::PhantomData<&'a ()>,
+}
+impl<'a, __Word> DeleteMutedWordBuilder<'a, ((), __Word)> {
+    pub fn account_id(
+        self,
+        account_id: i64,
+    ) -> DeleteMutedWordBuilder<'a, (i64, __Word)> {
+        let ((), word) = self.fields;
+        let _phantom = self._phantom;
+        DeleteMutedWordBuilder {
+            fields: (account_id, word),
+            _phantom,
+        }
+    }
+}
+impl<'a, __AccountId> DeleteMutedWordBuilder<'a, (__AccountId, ())> {
+    pub fn word(
+        self,
+        word: &'a str,
+    ) -> DeleteMutedWordBuilder<'a, (__AccountId, &'a str)> {
+        let (account_id, ()) = self.fields;
+        let _phantom = self._phantom;
+        DeleteMutedWordBuilder {
+            fields: (account_id, word),
+            _phantom,
+        }
+    }
+}
+impl<'a> DeleteMutedWordBuilder<'a, (i64, &'a str)> {
+    pub fn build(self) -> DeleteMutedWord<'a> {
+        let (account_id, word) = self.fields;
+        DeleteMutedWord {
+            account_id,
+            word,
+        }
+    }
+}
+pub struct ListMutedWordsRow {
+    pub word: String,
+}
+impl ListMutedWordsRow {
+    pub fn from_row(row: &rusqlite::Row) -> rusqlite::Result<Self> {
+        Ok(Self { word: row.get(0)? })
+    }
+}
+pub struct ListMutedWords {
+    account_id: i64,
+}
+impl ListMutedWords {
+    pub const QUERY: &'static str = r"SELECT word FROM muted_words WHERE account_id = ?1 ORDER BY word";
+    pub fn query_str(&self) -> &str {
+        Self::QUERY
+    }
+}
+impl ListMutedWords {
+    pub fn query_many(
+        &self,
+        client: &rusqlite::Connection,
+    ) -> rusqlite::Result<Vec<ListMutedWordsRow>> {
+        self.prepare(client)?
+            .query_map(self.as_params(), ListMutedWordsRow::from_row)?
+            .collect()
+    }
+    pub fn prepare<'conn>(
+        &self,
+        client: &'conn rusqlite::Connection,
+    ) -> rusqlite::Result<rusqlite::Statement<'conn>> {
+        client.prepare(self.query_str())
+    }
+    pub fn as_params(&self) -> impl rusqlite::Params {
+        (self.account_id,)
+    }
+}
+impl ListMutedWords {
+    pub const fn builder() -> ListMutedWordsBuilder<'static, ((),)> {
+        ListMutedWordsBuilder {
+            fields: ((),),
+            _phantom: std::marker::PhantomData,
+        }
+    }
+}
+pub struct ListMutedWordsBuilder<'a, Fields = ((),)> {
+    fields: Fields,
+    _phantom: std::marker::PhantomData<&'a ()>,
+}
+impl<'a> ListMutedWordsBuilder<'a, ((),)> {
+    pub fn account_id(self, account_id: i64) -> ListMutedWordsBuilder<'a, (i64,)> {
+        let ((),) = self.fields;
+        let _phantom = self._phantom;
+        ListMutedWordsBuilder {
+            fields: (account_id,),
+            _phantom,
+        }
+    }
+}
+impl<'a> ListMutedWordsBuilder<'a, (i64,)> {
+    pub fn build(self) -> ListMutedWords {
+        let (account_id,) = self.fields;
+        ListMutedWords { account_id }
+    }
+}
 pub struct FindRestrictionsBetweenRow {
     pub mutes: i64,
     pub blocks: i64,
@@ -8378,16 +11171,21 @@ pub struct InsertMedia<'a> {
     format: &'a str,
     size: i64,
     uploaded_at: i64,
+    max_total: Option<i64>,
 }
 impl<'a> InsertMedia<'a> {
     pub const QUERY: &'static str = r"INSERT INTO media (key, owner_id, format, size, uploaded_at)
-VALUES (
-    ?1,
-    ?2,
-    ?3,
-    ?4,
-    ?5
-)";
+SELECT
+    CAST(?1 AS TEXT),
+    CAST(?2 AS INTEGER),
+    CAST(?3 AS TEXT),
+    CAST(?4 AS INTEGER),
+    CAST(?5 AS INTEGER)
+FROM (
+    SELECT CAST(coalesce(sum(media.size), 0) AS INTEGER) AS total FROM media
+    WHERE media.owner_id = CAST(?2 AS INTEGER)
+) AS uploaded
+WHERE CAST(?6 AS INTEGER) IS NULL OR uploaded.total + CAST(?4 AS INTEGER) <= CAST(?6 AS INTEGER)";
     pub fn query_str(&self) -> &str {
         Self::QUERY
     }
@@ -8403,18 +11201,25 @@ impl<'a> InsertMedia<'a> {
         client.prepare(self.query_str())
     }
     pub fn as_params(&self) -> impl rusqlite::Params {
-        (self.key, self.owner_id, self.format, self.size, self.uploaded_at)
+        (
+            self.key,
+            self.owner_id,
+            self.format,
+            self.size,
+            self.uploaded_at,
+            self.max_total,
+        )
     }
 }
 impl<'a> InsertMedia<'a> {
-    pub const fn builder() -> InsertMediaBuilder<'a, ((), (), (), (), ())> {
+    pub const fn builder() -> InsertMediaBuilder<'a, ((), (), (), (), (), ())> {
         InsertMediaBuilder {
-            fields: ((), (), (), (), ()),
+            fields: ((), (), (), (), (), ()),
             _phantom: std::marker::PhantomData,
         }
     }
 }
-pub struct InsertMediaBuilder<'a, Fields = ((), (), (), (), ())> {
+pub struct InsertMediaBuilder<'a, Fields = ((), (), (), (), (), ())> {
     fields: Fields,
     _phantom: std::marker::PhantomData<&'a ()>,
 }
@@ -8424,15 +11229,19 @@ impl<
     __Format,
     __Size,
     __UploadedAt,
-> InsertMediaBuilder<'a, ((), __OwnerId, __Format, __Size, __UploadedAt)> {
+    __MaxTotal,
+> InsertMediaBuilder<'a, ((), __OwnerId, __Format, __Size, __UploadedAt, __MaxTotal)> {
     pub fn key(
         self,
         key: &'a str,
-    ) -> InsertMediaBuilder<'a, (&'a str, __OwnerId, __Format, __Size, __UploadedAt)> {
-        let ((), owner_id, format, size, uploaded_at) = self.fields;
+    ) -> InsertMediaBuilder<
+        'a,
+        (&'a str, __OwnerId, __Format, __Size, __UploadedAt, __MaxTotal),
+    > {
+        let ((), owner_id, format, size, uploaded_at, max_total) = self.fields;
         let _phantom = self._phantom;
         InsertMediaBuilder {
-            fields: (key, owner_id, format, size, uploaded_at),
+            fields: (key, owner_id, format, size, uploaded_at, max_total),
             _phantom,
         }
     }
@@ -8443,15 +11252,19 @@ impl<
     __Format,
     __Size,
     __UploadedAt,
-> InsertMediaBuilder<'a, (__Key, (), __Format, __Size, __UploadedAt)> {
+    __MaxTotal,
+> InsertMediaBuilder<'a, (__Key, (), __Format, __Size, __UploadedAt, __MaxTotal)> {
     pub fn owner_id(
         self,
         owner_id: i64,
-    ) -> InsertMediaBuilder<'a, (__Key, i64, __Format, __Size, __UploadedAt)> {
-        let (key, (), format, size, uploaded_at) = self.fields;
+    ) -> InsertMediaBuilder<
+        'a,
+        (__Key, i64, __Format, __Size, __UploadedAt, __MaxTotal),
+    > {
+        let (key, (), format, size, uploaded_at, max_total) = self.fields;
         let _phantom = self._phantom;
         InsertMediaBuilder {
-            fields: (key, owner_id, format, size, uploaded_at),
+            fields: (key, owner_id, format, size, uploaded_at, max_total),
             _phantom,
         }
     }
@@ -8462,15 +11275,19 @@ impl<
     __OwnerId,
     __Size,
     __UploadedAt,
-> InsertMediaBuilder<'a, (__Key, __OwnerId, (), __Size, __UploadedAt)> {
+    __MaxTotal,
+> InsertMediaBuilder<'a, (__Key, __OwnerId, (), __Size, __UploadedAt, __MaxTotal)> {
     pub fn format(
         self,
         format: &'a str,
-    ) -> InsertMediaBuilder<'a, (__Key, __OwnerId, &'a str, __Size, __UploadedAt)> {
-        let (key, owner_id, (), size, uploaded_at) = self.fields;
+    ) -> InsertMediaBuilder<
+        'a,
+        (__Key, __OwnerId, &'a str, __Size, __UploadedAt, __MaxTotal),
+    > {
+        let (key, owner_id, (), size, uploaded_at, max_total) = self.fields;
         let _phantom = self._phantom;
         InsertMediaBuilder {
-            fields: (key, owner_id, format, size, uploaded_at),
+            fields: (key, owner_id, format, size, uploaded_at, max_total),
             _phantom,
         }
     }
@@ -8481,15 +11298,19 @@ impl<
     __OwnerId,
     __Format,
     __UploadedAt,
-> InsertMediaBuilder<'a, (__Key, __OwnerId, __Format, (), __UploadedAt)> {
+    __MaxTotal,
+> InsertMediaBuilder<'a, (__Key, __OwnerId, __Format, (), __UploadedAt, __MaxTotal)> {
     pub fn size(
         self,
         size: i64,
-    ) -> InsertMediaBuilder<'a, (__Key, __OwnerId, __Format, i64, __UploadedAt)> {
-        let (key, owner_id, format, (), uploaded_at) = self.fields;
+    ) -> InsertMediaBuilder<
+        'a,
+        (__Key, __OwnerId, __Format, i64, __UploadedAt, __MaxTotal),
+    > {
+        let (key, owner_id, format, (), uploaded_at, max_total) = self.fields;
         let _phantom = self._phantom;
         InsertMediaBuilder {
-            fields: (key, owner_id, format, size, uploaded_at),
+            fields: (key, owner_id, format, size, uploaded_at, max_total),
             _phantom,
         }
     }
@@ -8500,29 +11321,125 @@ impl<
     __OwnerId,
     __Format,
     __Size,
-> InsertMediaBuilder<'a, (__Key, __OwnerId, __Format, __Size, ())> {
+    __MaxTotal,
+> InsertMediaBuilder<'a, (__Key, __OwnerId, __Format, __Size, (), __MaxTotal)> {
     pub fn uploaded_at(
         self,
         uploaded_at: i64,
-    ) -> InsertMediaBuilder<'a, (__Key, __OwnerId, __Format, __Size, i64)> {
-        let (key, owner_id, format, size, ()) = self.fields;
+    ) -> InsertMediaBuilder<'a, (__Key, __OwnerId, __Format, __Size, i64, __MaxTotal)> {
+        let (key, owner_id, format, size, (), max_total) = self.fields;
         let _phantom = self._phantom;
         InsertMediaBuilder {
-            fields: (key, owner_id, format, size, uploaded_at),
+            fields: (key, owner_id, format, size, uploaded_at, max_total),
             _phantom,
         }
     }
 }
-impl<'a> InsertMediaBuilder<'a, (&'a str, i64, &'a str, i64, i64)> {
+impl<
+    'a,
+    __Key,
+    __OwnerId,
+    __Format,
+    __Size,
+    __UploadedAt,
+> InsertMediaBuilder<'a, (__Key, __OwnerId, __Format, __Size, __UploadedAt, ())> {
+    pub fn max_total(
+        self,
+        max_total: Option<i64>,
+    ) -> InsertMediaBuilder<
+        'a,
+        (__Key, __OwnerId, __Format, __Size, __UploadedAt, Option<i64>),
+    > {
+        let (key, owner_id, format, size, uploaded_at, ()) = self.fields;
+        let _phantom = self._phantom;
+        InsertMediaBuilder {
+            fields: (key, owner_id, format, size, uploaded_at, max_total),
+            _phantom,
+        }
+    }
+}
+impl<'a> InsertMediaBuilder<'a, (&'a str, i64, &'a str, i64, i64, Option<i64>)> {
     pub fn build(self) -> InsertMedia<'a> {
-        let (key, owner_id, format, size, uploaded_at) = self.fields;
+        let (key, owner_id, format, size, uploaded_at, max_total) = self.fields;
         InsertMedia {
             key,
             owner_id,
             format,
             size,
             uploaded_at,
+            max_total,
         }
+    }
+}
+pub struct TotalMediaSizeRow {
+    pub total: i64,
+}
+impl TotalMediaSizeRow {
+    pub fn from_row(row: &rusqlite::Row) -> rusqlite::Result<Self> {
+        Ok(Self { total: row.get(0)? })
+    }
+}
+pub struct TotalMediaSize {
+    owner_id: i64,
+}
+impl TotalMediaSize {
+    pub const QUERY: &'static str = r"SELECT CAST(coalesce(sum(media.size), 0) AS INTEGER) AS total FROM media WHERE media.owner_id = ?1";
+    pub fn query_str(&self) -> &str {
+        Self::QUERY
+    }
+}
+impl TotalMediaSize {
+    pub fn query_one(
+        &self,
+        client: &rusqlite::Connection,
+    ) -> rusqlite::Result<TotalMediaSizeRow> {
+        self.prepare(client)?.query_row(self.as_params(), TotalMediaSizeRow::from_row)
+    }
+    pub fn query_opt(
+        &self,
+        client: &rusqlite::Connection,
+    ) -> rusqlite::Result<Option<TotalMediaSizeRow>> {
+        self.prepare(client)?
+            .query_map(self.as_params(), TotalMediaSizeRow::from_row)?
+            .next()
+            .transpose()
+    }
+    pub fn prepare<'conn>(
+        &self,
+        client: &'conn rusqlite::Connection,
+    ) -> rusqlite::Result<rusqlite::Statement<'conn>> {
+        client.prepare(self.query_str())
+    }
+    pub fn as_params(&self) -> impl rusqlite::Params {
+        (self.owner_id,)
+    }
+}
+impl TotalMediaSize {
+    pub const fn builder() -> TotalMediaSizeBuilder<'static, ((),)> {
+        TotalMediaSizeBuilder {
+            fields: ((),),
+            _phantom: std::marker::PhantomData,
+        }
+    }
+}
+pub struct TotalMediaSizeBuilder<'a, Fields = ((),)> {
+    fields: Fields,
+    _phantom: std::marker::PhantomData<&'a ()>,
+}
+impl<'a> TotalMediaSizeBuilder<'a, ((),)> {
+    pub fn owner_id(self, owner_id: i64) -> TotalMediaSizeBuilder<'a, (i64,)> {
+        let ((),) = self.fields;
+        let _phantom = self._phantom;
+        TotalMediaSizeBuilder {
+            fields: (owner_id,),
+            _phantom,
+        }
+    }
+}
+impl<'a> TotalMediaSizeBuilder<'a, (i64,)> {
+    pub fn build(self) -> TotalMediaSize {
+        let (owner_id,) = self.fields;
+        TotalMediaSize { owner_id }
     }
 }
 pub struct FindMediaRow {
@@ -8758,18 +11675,28 @@ impl<'a> DeleteMediaBuilder<'a, (&'a str,)> {
 pub struct FindSettingsRow {
     pub id: i64,
     pub max_upload_bytes: i64,
+    pub max_total_upload_bytes: Option<i64>,
+    pub registration: String,
+    pub only_allowed_hosts: i64,
+    pub description: String,
+    pub rules: String,
 }
 impl FindSettingsRow {
     pub fn from_row(row: &rusqlite::Row) -> rusqlite::Result<Self> {
         Ok(Self {
             id: row.get(0)?,
             max_upload_bytes: row.get(1)?,
+            max_total_upload_bytes: row.get(2)?,
+            registration: row.get(3)?,
+            only_allowed_hosts: row.get(4)?,
+            description: row.get(5)?,
+            rules: row.get(6)?,
         })
     }
 }
 pub struct FindSettings;
 impl FindSettings {
-    pub const QUERY: &'static str = r"SELECT id, max_upload_bytes FROM settings";
+    pub const QUERY: &'static str = r"SELECT id, max_upload_bytes, max_total_upload_bytes, registration, only_allowed_hosts, description, rules FROM settings";
     pub fn query_str(&self) -> &str {
         Self::QUERY
     }
@@ -8818,18 +11745,45 @@ impl<'a> FindSettingsBuilder<'a, ()> {
         FindSettings {}
     }
 }
-pub struct SaveSettings {
+pub struct SaveSettings<'a> {
     max_upload_bytes: i64,
+    max_total_upload_bytes: Option<i64>,
+    registration: &'a str,
+    only_allowed_hosts: i64,
+    description: &'a str,
+    rules: &'a str,
 }
-impl SaveSettings {
-    pub const QUERY: &'static str = r"INSERT INTO settings (id, max_upload_bytes)
-VALUES (1, ?1)
-ON CONFLICT (id) DO UPDATE SET max_upload_bytes = excluded.max_upload_bytes";
+impl<'a> SaveSettings<'a> {
+    pub const QUERY: &'static str = r"INSERT INTO settings (
+    id,
+    max_upload_bytes,
+    max_total_upload_bytes,
+    registration,
+    only_allowed_hosts,
+    description,
+    rules
+)
+VALUES (
+    1,
+    ?1,
+    ?2,
+    ?3,
+    ?4,
+    ?5,
+    ?6
+)
+ON CONFLICT (id) DO UPDATE SET
+    max_upload_bytes = excluded.max_upload_bytes,
+    max_total_upload_bytes = excluded.max_total_upload_bytes,
+    registration = excluded.registration,
+    only_allowed_hosts = excluded.only_allowed_hosts,
+    description = excluded.description,
+    rules = excluded.rules";
     pub fn query_str(&self) -> &str {
         Self::QUERY
     }
 }
-impl SaveSettings {
+impl<'a> SaveSettings<'a> {
     pub fn execute(&self, client: &rusqlite::Connection) -> rusqlite::Result<usize> {
         self.prepare(client)?.execute(self.as_params())
     }
@@ -8840,38 +11794,510 @@ impl SaveSettings {
         client.prepare(self.query_str())
     }
     pub fn as_params(&self) -> impl rusqlite::Params {
-        (self.max_upload_bytes,)
+        (
+            self.max_upload_bytes,
+            self.max_total_upload_bytes,
+            self.registration,
+            self.only_allowed_hosts,
+            self.description,
+            self.rules,
+        )
     }
 }
-impl SaveSettings {
-    pub const fn builder() -> SaveSettingsBuilder<'static, ((),)> {
+impl<'a> SaveSettings<'a> {
+    pub const fn builder() -> SaveSettingsBuilder<'a, ((), (), (), (), (), ())> {
         SaveSettingsBuilder {
+            fields: ((), (), (), (), (), ()),
+            _phantom: std::marker::PhantomData,
+        }
+    }
+}
+pub struct SaveSettingsBuilder<'a, Fields = ((), (), (), (), (), ())> {
+    fields: Fields,
+    _phantom: std::marker::PhantomData<&'a ()>,
+}
+impl<
+    'a,
+    __MaxTotalUploadBytes,
+    __Registration,
+    __OnlyAllowedHosts,
+    __Description,
+    __Rules,
+> SaveSettingsBuilder<
+    'a,
+    (
+        (),
+        __MaxTotalUploadBytes,
+        __Registration,
+        __OnlyAllowedHosts,
+        __Description,
+        __Rules,
+    ),
+> {
+    pub fn max_upload_bytes(
+        self,
+        max_upload_bytes: i64,
+    ) -> SaveSettingsBuilder<
+        'a,
+        (
+            i64,
+            __MaxTotalUploadBytes,
+            __Registration,
+            __OnlyAllowedHosts,
+            __Description,
+            __Rules,
+        ),
+    > {
+        let (
+            (),
+            max_total_upload_bytes,
+            registration,
+            only_allowed_hosts,
+            description,
+            rules,
+        ) = self.fields;
+        let _phantom = self._phantom;
+        SaveSettingsBuilder {
+            fields: (
+                max_upload_bytes,
+                max_total_upload_bytes,
+                registration,
+                only_allowed_hosts,
+                description,
+                rules,
+            ),
+            _phantom,
+        }
+    }
+}
+impl<
+    'a,
+    __MaxUploadBytes,
+    __Registration,
+    __OnlyAllowedHosts,
+    __Description,
+    __Rules,
+> SaveSettingsBuilder<
+    'a,
+    (__MaxUploadBytes, (), __Registration, __OnlyAllowedHosts, __Description, __Rules),
+> {
+    pub fn max_total_upload_bytes(
+        self,
+        max_total_upload_bytes: Option<i64>,
+    ) -> SaveSettingsBuilder<
+        'a,
+        (
+            __MaxUploadBytes,
+            Option<i64>,
+            __Registration,
+            __OnlyAllowedHosts,
+            __Description,
+            __Rules,
+        ),
+    > {
+        let (
+            max_upload_bytes,
+            (),
+            registration,
+            only_allowed_hosts,
+            description,
+            rules,
+        ) = self.fields;
+        let _phantom = self._phantom;
+        SaveSettingsBuilder {
+            fields: (
+                max_upload_bytes,
+                max_total_upload_bytes,
+                registration,
+                only_allowed_hosts,
+                description,
+                rules,
+            ),
+            _phantom,
+        }
+    }
+}
+impl<
+    'a,
+    __MaxUploadBytes,
+    __MaxTotalUploadBytes,
+    __OnlyAllowedHosts,
+    __Description,
+    __Rules,
+> SaveSettingsBuilder<
+    'a,
+    (
+        __MaxUploadBytes,
+        __MaxTotalUploadBytes,
+        (),
+        __OnlyAllowedHosts,
+        __Description,
+        __Rules,
+    ),
+> {
+    pub fn registration(
+        self,
+        registration: &'a str,
+    ) -> SaveSettingsBuilder<
+        'a,
+        (
+            __MaxUploadBytes,
+            __MaxTotalUploadBytes,
+            &'a str,
+            __OnlyAllowedHosts,
+            __Description,
+            __Rules,
+        ),
+    > {
+        let (
+            max_upload_bytes,
+            max_total_upload_bytes,
+            (),
+            only_allowed_hosts,
+            description,
+            rules,
+        ) = self.fields;
+        let _phantom = self._phantom;
+        SaveSettingsBuilder {
+            fields: (
+                max_upload_bytes,
+                max_total_upload_bytes,
+                registration,
+                only_allowed_hosts,
+                description,
+                rules,
+            ),
+            _phantom,
+        }
+    }
+}
+impl<
+    'a,
+    __MaxUploadBytes,
+    __MaxTotalUploadBytes,
+    __Registration,
+    __Description,
+    __Rules,
+> SaveSettingsBuilder<
+    'a,
+    (__MaxUploadBytes, __MaxTotalUploadBytes, __Registration, (), __Description, __Rules),
+> {
+    pub fn only_allowed_hosts(
+        self,
+        only_allowed_hosts: i64,
+    ) -> SaveSettingsBuilder<
+        'a,
+        (
+            __MaxUploadBytes,
+            __MaxTotalUploadBytes,
+            __Registration,
+            i64,
+            __Description,
+            __Rules,
+        ),
+    > {
+        let (
+            max_upload_bytes,
+            max_total_upload_bytes,
+            registration,
+            (),
+            description,
+            rules,
+        ) = self.fields;
+        let _phantom = self._phantom;
+        SaveSettingsBuilder {
+            fields: (
+                max_upload_bytes,
+                max_total_upload_bytes,
+                registration,
+                only_allowed_hosts,
+                description,
+                rules,
+            ),
+            _phantom,
+        }
+    }
+}
+impl<
+    'a,
+    __MaxUploadBytes,
+    __MaxTotalUploadBytes,
+    __Registration,
+    __OnlyAllowedHosts,
+    __Rules,
+> SaveSettingsBuilder<
+    'a,
+    (
+        __MaxUploadBytes,
+        __MaxTotalUploadBytes,
+        __Registration,
+        __OnlyAllowedHosts,
+        (),
+        __Rules,
+    ),
+> {
+    pub fn description(
+        self,
+        description: &'a str,
+    ) -> SaveSettingsBuilder<
+        'a,
+        (
+            __MaxUploadBytes,
+            __MaxTotalUploadBytes,
+            __Registration,
+            __OnlyAllowedHosts,
+            &'a str,
+            __Rules,
+        ),
+    > {
+        let (
+            max_upload_bytes,
+            max_total_upload_bytes,
+            registration,
+            only_allowed_hosts,
+            (),
+            rules,
+        ) = self.fields;
+        let _phantom = self._phantom;
+        SaveSettingsBuilder {
+            fields: (
+                max_upload_bytes,
+                max_total_upload_bytes,
+                registration,
+                only_allowed_hosts,
+                description,
+                rules,
+            ),
+            _phantom,
+        }
+    }
+}
+impl<
+    'a,
+    __MaxUploadBytes,
+    __MaxTotalUploadBytes,
+    __Registration,
+    __OnlyAllowedHosts,
+    __Description,
+> SaveSettingsBuilder<
+    'a,
+    (
+        __MaxUploadBytes,
+        __MaxTotalUploadBytes,
+        __Registration,
+        __OnlyAllowedHosts,
+        __Description,
+        (),
+    ),
+> {
+    pub fn rules(
+        self,
+        rules: &'a str,
+    ) -> SaveSettingsBuilder<
+        'a,
+        (
+            __MaxUploadBytes,
+            __MaxTotalUploadBytes,
+            __Registration,
+            __OnlyAllowedHosts,
+            __Description,
+            &'a str,
+        ),
+    > {
+        let (
+            max_upload_bytes,
+            max_total_upload_bytes,
+            registration,
+            only_allowed_hosts,
+            description,
+            (),
+        ) = self.fields;
+        let _phantom = self._phantom;
+        SaveSettingsBuilder {
+            fields: (
+                max_upload_bytes,
+                max_total_upload_bytes,
+                registration,
+                only_allowed_hosts,
+                description,
+                rules,
+            ),
+            _phantom,
+        }
+    }
+}
+impl<'a> SaveSettingsBuilder<'a, (i64, Option<i64>, &'a str, i64, &'a str, &'a str)> {
+    pub fn build(self) -> SaveSettings<'a> {
+        let (
+            max_upload_bytes,
+            max_total_upload_bytes,
+            registration,
+            only_allowed_hosts,
+            description,
+            rules,
+        ) = self.fields;
+        SaveSettings {
+            max_upload_bytes,
+            max_total_upload_bytes,
+            registration,
+            only_allowed_hosts,
+            description,
+            rules,
+        }
+    }
+}
+pub struct InsertAllowedHost<'a> {
+    host: &'a str,
+}
+impl<'a> InsertAllowedHost<'a> {
+    pub const QUERY: &'static str = r"INSERT INTO allowed_hosts (host) VALUES (?1) ON CONFLICT DO NOTHING";
+    pub fn query_str(&self) -> &str {
+        Self::QUERY
+    }
+}
+impl<'a> InsertAllowedHost<'a> {
+    pub fn execute(&self, client: &rusqlite::Connection) -> rusqlite::Result<usize> {
+        self.prepare(client)?.execute(self.as_params())
+    }
+    pub fn prepare<'conn>(
+        &self,
+        client: &'conn rusqlite::Connection,
+    ) -> rusqlite::Result<rusqlite::Statement<'conn>> {
+        client.prepare(self.query_str())
+    }
+    pub fn as_params(&self) -> impl rusqlite::Params {
+        (self.host,)
+    }
+}
+impl<'a> InsertAllowedHost<'a> {
+    pub const fn builder() -> InsertAllowedHostBuilder<'a, ((),)> {
+        InsertAllowedHostBuilder {
             fields: ((),),
             _phantom: std::marker::PhantomData,
         }
     }
 }
-pub struct SaveSettingsBuilder<'a, Fields = ((),)> {
+pub struct InsertAllowedHostBuilder<'a, Fields = ((),)> {
     fields: Fields,
     _phantom: std::marker::PhantomData<&'a ()>,
 }
-impl<'a> SaveSettingsBuilder<'a, ((),)> {
-    pub fn max_upload_bytes(
-        self,
-        max_upload_bytes: i64,
-    ) -> SaveSettingsBuilder<'a, (i64,)> {
+impl<'a> InsertAllowedHostBuilder<'a, ((),)> {
+    pub fn host(self, host: &'a str) -> InsertAllowedHostBuilder<'a, (&'a str,)> {
         let ((),) = self.fields;
         let _phantom = self._phantom;
-        SaveSettingsBuilder {
-            fields: (max_upload_bytes,),
+        InsertAllowedHostBuilder {
+            fields: (host,),
             _phantom,
         }
     }
 }
-impl<'a> SaveSettingsBuilder<'a, (i64,)> {
-    pub fn build(self) -> SaveSettings {
-        let (max_upload_bytes,) = self.fields;
-        SaveSettings { max_upload_bytes }
+impl<'a> InsertAllowedHostBuilder<'a, (&'a str,)> {
+    pub fn build(self) -> InsertAllowedHost<'a> {
+        let (host,) = self.fields;
+        InsertAllowedHost { host }
+    }
+}
+pub struct DeleteAllowedHost<'a> {
+    host: &'a str,
+}
+impl<'a> DeleteAllowedHost<'a> {
+    pub const QUERY: &'static str = r"DELETE FROM allowed_hosts WHERE host = ?1";
+    pub fn query_str(&self) -> &str {
+        Self::QUERY
+    }
+}
+impl<'a> DeleteAllowedHost<'a> {
+    pub fn execute(&self, client: &rusqlite::Connection) -> rusqlite::Result<usize> {
+        self.prepare(client)?.execute(self.as_params())
+    }
+    pub fn prepare<'conn>(
+        &self,
+        client: &'conn rusqlite::Connection,
+    ) -> rusqlite::Result<rusqlite::Statement<'conn>> {
+        client.prepare(self.query_str())
+    }
+    pub fn as_params(&self) -> impl rusqlite::Params {
+        (self.host,)
+    }
+}
+impl<'a> DeleteAllowedHost<'a> {
+    pub const fn builder() -> DeleteAllowedHostBuilder<'a, ((),)> {
+        DeleteAllowedHostBuilder {
+            fields: ((),),
+            _phantom: std::marker::PhantomData,
+        }
+    }
+}
+pub struct DeleteAllowedHostBuilder<'a, Fields = ((),)> {
+    fields: Fields,
+    _phantom: std::marker::PhantomData<&'a ()>,
+}
+impl<'a> DeleteAllowedHostBuilder<'a, ((),)> {
+    pub fn host(self, host: &'a str) -> DeleteAllowedHostBuilder<'a, (&'a str,)> {
+        let ((),) = self.fields;
+        let _phantom = self._phantom;
+        DeleteAllowedHostBuilder {
+            fields: (host,),
+            _phantom,
+        }
+    }
+}
+impl<'a> DeleteAllowedHostBuilder<'a, (&'a str,)> {
+    pub fn build(self) -> DeleteAllowedHost<'a> {
+        let (host,) = self.fields;
+        DeleteAllowedHost { host }
+    }
+}
+pub struct ListAllowedHostsRow {
+    pub host: String,
+}
+impl ListAllowedHostsRow {
+    pub fn from_row(row: &rusqlite::Row) -> rusqlite::Result<Self> {
+        Ok(Self { host: row.get(0)? })
+    }
+}
+pub struct ListAllowedHosts;
+impl ListAllowedHosts {
+    pub const QUERY: &'static str = r"SELECT host FROM allowed_hosts ORDER BY host";
+    pub fn query_str(&self) -> &str {
+        Self::QUERY
+    }
+}
+impl ListAllowedHosts {
+    pub fn query_many(
+        &self,
+        client: &rusqlite::Connection,
+    ) -> rusqlite::Result<Vec<ListAllowedHostsRow>> {
+        self.prepare(client)?
+            .query_map(self.as_params(), ListAllowedHostsRow::from_row)?
+            .collect()
+    }
+    pub fn prepare<'conn>(
+        &self,
+        client: &'conn rusqlite::Connection,
+    ) -> rusqlite::Result<rusqlite::Statement<'conn>> {
+        client.prepare(self.query_str())
+    }
+    pub fn as_params(&self) -> impl rusqlite::Params {
+        ()
+    }
+}
+impl ListAllowedHosts {
+    pub const fn builder() -> ListAllowedHostsBuilder<'static, ()> {
+        ListAllowedHostsBuilder {
+            fields: (),
+            _phantom: std::marker::PhantomData,
+        }
+    }
+}
+pub struct ListAllowedHostsBuilder<'a, Fields = ()> {
+    fields: Fields,
+    _phantom: std::marker::PhantomData<&'a ()>,
+}
+impl<'a> ListAllowedHostsBuilder<'a, ()> {
+    pub fn build(self) -> ListAllowedHosts {
+        let () = self.fields;
+        ListAllowedHosts {}
     }
 }
 pub struct InsertBlockedHost<'a> {
@@ -9184,6 +12610,7 @@ pub struct UpdateAccount<'a> {
     avatar_key: Option<&'a str>,
     avatar_url: Option<&'a str>,
     approves_followers: i64,
+    shown_to_visitors: &'a str,
     origin_url: Option<&'a str>,
     id: i64,
 }
@@ -9197,8 +12624,9 @@ impl<'a> UpdateAccount<'a> {
     avatar_key = ?6,
     avatar_url = ?7,
     approves_followers = ?8,
-    origin_url = ?9
-WHERE id = ?10 AND NOT deleted";
+    shown_to_visitors = ?9,
+    origin_url = ?10
+WHERE id = ?11 AND NOT deleted";
     pub fn query_str(&self) -> &str {
         Self::QUERY
     }
@@ -9223,6 +12651,7 @@ impl<'a> UpdateAccount<'a> {
             self.avatar_key,
             self.avatar_url,
             self.approves_followers,
+            self.shown_to_visitors,
             self.origin_url,
             self.id,
         )
@@ -9231,15 +12660,18 @@ impl<'a> UpdateAccount<'a> {
 impl<'a> UpdateAccount<'a> {
     pub const fn builder() -> UpdateAccountBuilder<
         'a,
-        ((), (), (), (), (), (), (), (), (), ()),
+        ((), (), (), (), (), (), (), (), (), (), ()),
     > {
         UpdateAccountBuilder {
-            fields: ((), (), (), (), (), (), (), (), (), ()),
+            fields: ((), (), (), (), (), (), (), (), (), (), ()),
             _phantom: std::marker::PhantomData,
         }
     }
 }
-pub struct UpdateAccountBuilder<'a, Fields = ((), (), (), (), (), (), (), (), (), ())> {
+pub struct UpdateAccountBuilder<
+    'a,
+    Fields = ((), (), (), (), (), (), (), (), (), (), ()),
+> {
     fields: Fields,
     _phantom: std::marker::PhantomData<&'a ()>,
 }
@@ -9252,6 +12684,7 @@ impl<
     __AvatarKey,
     __AvatarUrl,
     __ApprovesFollowers,
+    __ShownToVisitors,
     __OriginUrl,
     __Id,
 > UpdateAccountBuilder<
@@ -9265,6 +12698,7 @@ impl<
         __AvatarKey,
         __AvatarUrl,
         __ApprovesFollowers,
+        __ShownToVisitors,
         __OriginUrl,
         __Id,
     ),
@@ -9283,6 +12717,7 @@ impl<
             __AvatarKey,
             __AvatarUrl,
             __ApprovesFollowers,
+            __ShownToVisitors,
             __OriginUrl,
             __Id,
         ),
@@ -9296,6 +12731,7 @@ impl<
             avatar_key,
             avatar_url,
             approves_followers,
+            shown_to_visitors,
             origin_url,
             id,
         ) = self.fields;
@@ -9310,6 +12746,7 @@ impl<
                 avatar_key,
                 avatar_url,
                 approves_followers,
+                shown_to_visitors,
                 origin_url,
                 id,
             ),
@@ -9326,6 +12763,7 @@ impl<
     __AvatarKey,
     __AvatarUrl,
     __ApprovesFollowers,
+    __ShownToVisitors,
     __OriginUrl,
     __Id,
 > UpdateAccountBuilder<
@@ -9339,6 +12777,7 @@ impl<
         __AvatarKey,
         __AvatarUrl,
         __ApprovesFollowers,
+        __ShownToVisitors,
         __OriginUrl,
         __Id,
     ),
@@ -9357,6 +12796,7 @@ impl<
             __AvatarKey,
             __AvatarUrl,
             __ApprovesFollowers,
+            __ShownToVisitors,
             __OriginUrl,
             __Id,
         ),
@@ -9370,6 +12810,7 @@ impl<
             avatar_key,
             avatar_url,
             approves_followers,
+            shown_to_visitors,
             origin_url,
             id,
         ) = self.fields;
@@ -9384,6 +12825,7 @@ impl<
                 avatar_key,
                 avatar_url,
                 approves_followers,
+                shown_to_visitors,
                 origin_url,
                 id,
             ),
@@ -9400,6 +12842,7 @@ impl<
     __AvatarKey,
     __AvatarUrl,
     __ApprovesFollowers,
+    __ShownToVisitors,
     __OriginUrl,
     __Id,
 > UpdateAccountBuilder<
@@ -9413,6 +12856,7 @@ impl<
         __AvatarKey,
         __AvatarUrl,
         __ApprovesFollowers,
+        __ShownToVisitors,
         __OriginUrl,
         __Id,
     ),
@@ -9431,6 +12875,7 @@ impl<
             __AvatarKey,
             __AvatarUrl,
             __ApprovesFollowers,
+            __ShownToVisitors,
             __OriginUrl,
             __Id,
         ),
@@ -9444,6 +12889,7 @@ impl<
             avatar_key,
             avatar_url,
             approves_followers,
+            shown_to_visitors,
             origin_url,
             id,
         ) = self.fields;
@@ -9458,6 +12904,7 @@ impl<
                 avatar_key,
                 avatar_url,
                 approves_followers,
+                shown_to_visitors,
                 origin_url,
                 id,
             ),
@@ -9474,6 +12921,7 @@ impl<
     __AvatarKey,
     __AvatarUrl,
     __ApprovesFollowers,
+    __ShownToVisitors,
     __OriginUrl,
     __Id,
 > UpdateAccountBuilder<
@@ -9487,6 +12935,7 @@ impl<
         __AvatarKey,
         __AvatarUrl,
         __ApprovesFollowers,
+        __ShownToVisitors,
         __OriginUrl,
         __Id,
     ),
@@ -9505,6 +12954,7 @@ impl<
             __AvatarKey,
             __AvatarUrl,
             __ApprovesFollowers,
+            __ShownToVisitors,
             __OriginUrl,
             __Id,
         ),
@@ -9518,6 +12968,7 @@ impl<
             avatar_key,
             avatar_url,
             approves_followers,
+            shown_to_visitors,
             origin_url,
             id,
         ) = self.fields;
@@ -9532,6 +12983,7 @@ impl<
                 avatar_key,
                 avatar_url,
                 approves_followers,
+                shown_to_visitors,
                 origin_url,
                 id,
             ),
@@ -9548,6 +13000,7 @@ impl<
     __AvatarKey,
     __AvatarUrl,
     __ApprovesFollowers,
+    __ShownToVisitors,
     __OriginUrl,
     __Id,
 > UpdateAccountBuilder<
@@ -9561,6 +13014,7 @@ impl<
         __AvatarKey,
         __AvatarUrl,
         __ApprovesFollowers,
+        __ShownToVisitors,
         __OriginUrl,
         __Id,
     ),
@@ -9579,6 +13033,7 @@ impl<
             __AvatarKey,
             __AvatarUrl,
             __ApprovesFollowers,
+            __ShownToVisitors,
             __OriginUrl,
             __Id,
         ),
@@ -9592,6 +13047,7 @@ impl<
             avatar_key,
             avatar_url,
             approves_followers,
+            shown_to_visitors,
             origin_url,
             id,
         ) = self.fields;
@@ -9606,6 +13062,7 @@ impl<
                 avatar_key,
                 avatar_url,
                 approves_followers,
+                shown_to_visitors,
                 origin_url,
                 id,
             ),
@@ -9622,6 +13079,7 @@ impl<
     __BioSpans,
     __AvatarUrl,
     __ApprovesFollowers,
+    __ShownToVisitors,
     __OriginUrl,
     __Id,
 > UpdateAccountBuilder<
@@ -9635,6 +13093,7 @@ impl<
         (),
         __AvatarUrl,
         __ApprovesFollowers,
+        __ShownToVisitors,
         __OriginUrl,
         __Id,
     ),
@@ -9653,6 +13112,7 @@ impl<
             Option<&'a str>,
             __AvatarUrl,
             __ApprovesFollowers,
+            __ShownToVisitors,
             __OriginUrl,
             __Id,
         ),
@@ -9666,6 +13126,7 @@ impl<
             (),
             avatar_url,
             approves_followers,
+            shown_to_visitors,
             origin_url,
             id,
         ) = self.fields;
@@ -9680,6 +13141,7 @@ impl<
                 avatar_key,
                 avatar_url,
                 approves_followers,
+                shown_to_visitors,
                 origin_url,
                 id,
             ),
@@ -9696,6 +13158,7 @@ impl<
     __BioSpans,
     __AvatarKey,
     __ApprovesFollowers,
+    __ShownToVisitors,
     __OriginUrl,
     __Id,
 > UpdateAccountBuilder<
@@ -9709,6 +13172,7 @@ impl<
         __AvatarKey,
         (),
         __ApprovesFollowers,
+        __ShownToVisitors,
         __OriginUrl,
         __Id,
     ),
@@ -9727,6 +13191,7 @@ impl<
             __AvatarKey,
             Option<&'a str>,
             __ApprovesFollowers,
+            __ShownToVisitors,
             __OriginUrl,
             __Id,
         ),
@@ -9740,6 +13205,7 @@ impl<
             avatar_key,
             (),
             approves_followers,
+            shown_to_visitors,
             origin_url,
             id,
         ) = self.fields;
@@ -9754,6 +13220,7 @@ impl<
                 avatar_key,
                 avatar_url,
                 approves_followers,
+                shown_to_visitors,
                 origin_url,
                 id,
             ),
@@ -9770,6 +13237,7 @@ impl<
     __BioSpans,
     __AvatarKey,
     __AvatarUrl,
+    __ShownToVisitors,
     __OriginUrl,
     __Id,
 > UpdateAccountBuilder<
@@ -9783,6 +13251,7 @@ impl<
         __AvatarKey,
         __AvatarUrl,
         (),
+        __ShownToVisitors,
         __OriginUrl,
         __Id,
     ),
@@ -9801,6 +13270,7 @@ impl<
             __AvatarKey,
             __AvatarUrl,
             i64,
+            __ShownToVisitors,
             __OriginUrl,
             __Id,
         ),
@@ -9814,6 +13284,7 @@ impl<
             avatar_key,
             avatar_url,
             (),
+            shown_to_visitors,
             origin_url,
             id,
         ) = self.fields;
@@ -9828,80 +13299,7 @@ impl<
                 avatar_key,
                 avatar_url,
                 approves_followers,
-                origin_url,
-                id,
-            ),
-            _phantom,
-        }
-    }
-}
-impl<
-    'a,
-    __Username,
-    __Host,
-    __DisplayName,
-    __Bio,
-    __BioSpans,
-    __AvatarKey,
-    __AvatarUrl,
-    __ApprovesFollowers,
-    __Id,
-> UpdateAccountBuilder<
-    'a,
-    (
-        __Username,
-        __Host,
-        __DisplayName,
-        __Bio,
-        __BioSpans,
-        __AvatarKey,
-        __AvatarUrl,
-        __ApprovesFollowers,
-        (),
-        __Id,
-    ),
-> {
-    pub fn origin_url(
-        self,
-        origin_url: Option<&'a str>,
-    ) -> UpdateAccountBuilder<
-        'a,
-        (
-            __Username,
-            __Host,
-            __DisplayName,
-            __Bio,
-            __BioSpans,
-            __AvatarKey,
-            __AvatarUrl,
-            __ApprovesFollowers,
-            Option<&'a str>,
-            __Id,
-        ),
-    > {
-        let (
-            username,
-            host,
-            display_name,
-            bio,
-            bio_spans,
-            avatar_key,
-            avatar_url,
-            approves_followers,
-            (),
-            id,
-        ) = self.fields;
-        let _phantom = self._phantom;
-        UpdateAccountBuilder {
-            fields: (
-                username,
-                host,
-                display_name,
-                bio,
-                bio_spans,
-                avatar_key,
-                avatar_url,
-                approves_followers,
+                shown_to_visitors,
                 origin_url,
                 id,
             ),
@@ -9920,6 +13318,7 @@ impl<
     __AvatarUrl,
     __ApprovesFollowers,
     __OriginUrl,
+    __Id,
 > UpdateAccountBuilder<
     'a,
     (
@@ -9931,6 +13330,165 @@ impl<
         __AvatarKey,
         __AvatarUrl,
         __ApprovesFollowers,
+        (),
+        __OriginUrl,
+        __Id,
+    ),
+> {
+    pub fn shown_to_visitors(
+        self,
+        shown_to_visitors: &'a str,
+    ) -> UpdateAccountBuilder<
+        'a,
+        (
+            __Username,
+            __Host,
+            __DisplayName,
+            __Bio,
+            __BioSpans,
+            __AvatarKey,
+            __AvatarUrl,
+            __ApprovesFollowers,
+            &'a str,
+            __OriginUrl,
+            __Id,
+        ),
+    > {
+        let (
+            username,
+            host,
+            display_name,
+            bio,
+            bio_spans,
+            avatar_key,
+            avatar_url,
+            approves_followers,
+            (),
+            origin_url,
+            id,
+        ) = self.fields;
+        let _phantom = self._phantom;
+        UpdateAccountBuilder {
+            fields: (
+                username,
+                host,
+                display_name,
+                bio,
+                bio_spans,
+                avatar_key,
+                avatar_url,
+                approves_followers,
+                shown_to_visitors,
+                origin_url,
+                id,
+            ),
+            _phantom,
+        }
+    }
+}
+impl<
+    'a,
+    __Username,
+    __Host,
+    __DisplayName,
+    __Bio,
+    __BioSpans,
+    __AvatarKey,
+    __AvatarUrl,
+    __ApprovesFollowers,
+    __ShownToVisitors,
+    __Id,
+> UpdateAccountBuilder<
+    'a,
+    (
+        __Username,
+        __Host,
+        __DisplayName,
+        __Bio,
+        __BioSpans,
+        __AvatarKey,
+        __AvatarUrl,
+        __ApprovesFollowers,
+        __ShownToVisitors,
+        (),
+        __Id,
+    ),
+> {
+    pub fn origin_url(
+        self,
+        origin_url: Option<&'a str>,
+    ) -> UpdateAccountBuilder<
+        'a,
+        (
+            __Username,
+            __Host,
+            __DisplayName,
+            __Bio,
+            __BioSpans,
+            __AvatarKey,
+            __AvatarUrl,
+            __ApprovesFollowers,
+            __ShownToVisitors,
+            Option<&'a str>,
+            __Id,
+        ),
+    > {
+        let (
+            username,
+            host,
+            display_name,
+            bio,
+            bio_spans,
+            avatar_key,
+            avatar_url,
+            approves_followers,
+            shown_to_visitors,
+            (),
+            id,
+        ) = self.fields;
+        let _phantom = self._phantom;
+        UpdateAccountBuilder {
+            fields: (
+                username,
+                host,
+                display_name,
+                bio,
+                bio_spans,
+                avatar_key,
+                avatar_url,
+                approves_followers,
+                shown_to_visitors,
+                origin_url,
+                id,
+            ),
+            _phantom,
+        }
+    }
+}
+impl<
+    'a,
+    __Username,
+    __Host,
+    __DisplayName,
+    __Bio,
+    __BioSpans,
+    __AvatarKey,
+    __AvatarUrl,
+    __ApprovesFollowers,
+    __ShownToVisitors,
+    __OriginUrl,
+> UpdateAccountBuilder<
+    'a,
+    (
+        __Username,
+        __Host,
+        __DisplayName,
+        __Bio,
+        __BioSpans,
+        __AvatarKey,
+        __AvatarUrl,
+        __ApprovesFollowers,
+        __ShownToVisitors,
         __OriginUrl,
         (),
     ),
@@ -9949,6 +13507,7 @@ impl<
             __AvatarKey,
             __AvatarUrl,
             __ApprovesFollowers,
+            __ShownToVisitors,
             __OriginUrl,
             i64,
         ),
@@ -9962,6 +13521,7 @@ impl<
             avatar_key,
             avatar_url,
             approves_followers,
+            shown_to_visitors,
             origin_url,
             (),
         ) = self.fields;
@@ -9976,6 +13536,7 @@ impl<
                 avatar_key,
                 avatar_url,
                 approves_followers,
+                shown_to_visitors,
                 origin_url,
                 id,
             ),
@@ -9996,6 +13557,7 @@ impl<
         Option<&'a str>,
         Option<&'a str>,
         i64,
+        &'a str,
         Option<&'a str>,
         i64,
     ),
@@ -10010,6 +13572,7 @@ impl<
             avatar_key,
             avatar_url,
             approves_followers,
+            shown_to_visitors,
             origin_url,
             id,
         ) = self.fields;
@@ -10022,6 +13585,7 @@ impl<
             avatar_key,
             avatar_url,
             approves_followers,
+            shown_to_visitors,
             origin_url,
             id,
         }

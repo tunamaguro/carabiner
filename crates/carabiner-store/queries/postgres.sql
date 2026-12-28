@@ -9,6 +9,7 @@ INSERT INTO accounts (
     avatar_key,
     avatar_url,
     approves_followers,
+    shown_to_visitors,
     suspended,
     deleted,
     origin_url
@@ -23,6 +24,7 @@ VALUES (
     sqlc.narg(avatar_key),
     sqlc.narg(avatar_url),
     sqlc.arg(approves_followers),
+    sqlc.arg(shown_to_visitors),
     sqlc.arg(suspended),
     FALSE,
     sqlc.narg(origin_url)
@@ -41,6 +43,7 @@ SELECT
     avatar.format AS avatar_format,
     account.avatar_url,
     account.approves_followers,
+    account.shown_to_visitors,
     account.suspended,
     account.origin_url
 FROM accounts AS account
@@ -55,12 +58,15 @@ WHERE lower(username) = lower(sqlc.arg(username))
 ORDER BY id DESC
 LIMIT 1;
 
--- name: LocalAccountIDs :many
-SELECT id FROM accounts WHERE host IS NULL;
+-- name: ListUsers :many
+SELECT account_id, role FROM users;
 
 -- name: CountForAccount :one
 SELECT
-    (SELECT count(*) FROM posts WHERE posts.author_id = sqlc.arg(id)) AS posts,
+    (
+        SELECT count(*) FROM posts
+        WHERE posts.author_id = sqlc.arg(id) AND posts.visibility <> 'direct'
+    ) AS posts,
     (
         SELECT count(*) FROM follows
         WHERE follows.followee_id = sqlc.arg(id) AND follows.state = 'accepted'
@@ -77,7 +83,8 @@ UPDATE accounts SET
     bio_spans = sqlc.arg(bio_spans),
     avatar_key = sqlc.narg(avatar_key),
     avatar_url = sqlc.narg(avatar_url),
-    approves_followers = sqlc.arg(approves_followers)
+    approves_followers = sqlc.arg(approves_followers),
+    shown_to_visitors = sqlc.arg(shown_to_visitors)
 WHERE id = sqlc.arg(id) AND NOT deleted;
 
 -- name: SetSuspended :exec
@@ -123,6 +130,12 @@ WHERE follower_id = sqlc.arg(account_id) OR followee_id = sqlc.arg(account_id);
 DELETE FROM follow_uris
 WHERE follower_id = sqlc.arg(account_id) OR followee_id = sqlc.arg(account_id);
 
+-- name: PurgeBookmarks :exec
+DELETE FROM bookmarks WHERE account_id = sqlc.arg(account_id);
+
+-- name: PurgeMutedWords :exec
+DELETE FROM muted_words WHERE account_id = sqlc.arg(account_id);
+
 -- name: PurgeAccountRestrictions :exec
 DELETE FROM account_restrictions
 WHERE account_id = sqlc.arg(account_id) OR target_id = sqlc.arg(account_id);
@@ -134,8 +147,8 @@ DELETE FROM host_restrictions WHERE account_id = sqlc.arg(account_id);
 DELETE FROM received_activities WHERE account_id = sqlc.arg(account_id);
 
 -- name: InsertUser :exec
-INSERT INTO users (account_id, role, password_hash)
-VALUES (sqlc.arg(account_id), sqlc.arg(role), sqlc.arg(password_hash));
+INSERT INTO users (account_id, role, password_hash, failed_logins)
+VALUES (sqlc.arg(account_id), sqlc.arg(role), sqlc.arg(password_hash), 0);
 
 -- name: FindUser :one
 SELECT * FROM users WHERE account_id = sqlc.arg(account_id);
@@ -144,7 +157,63 @@ SELECT * FROM users WHERE account_id = sqlc.arg(account_id);
 UPDATE users SET role = sqlc.arg(role) WHERE account_id = sqlc.arg(account_id);
 
 -- name: SetPasswordHash :exec
-UPDATE users SET password_hash = sqlc.arg(password_hash) WHERE account_id = sqlc.arg(account_id);
+UPDATE users SET password_hash = sqlc.arg(password_hash), failed_logins = 0
+WHERE account_id = sqlc.arg(account_id);
+
+-- name: CountFailedLogin :exec
+UPDATE users SET failed_logins = failed_logins + 1, last_login_at = sqlc.arg(now)::timestamptz
+WHERE account_id = sqlc.arg(account_id) AND failed_logins = sqlc.arg(failed_logins);
+
+-- name: ClearFailedLogins :exec
+UPDATE users SET failed_logins = 0 WHERE account_id = sqlc.arg(account_id);
+
+-- name: MarkNotificationsRead :exec
+UPDATE users SET read_notification_id = sqlc.arg(latest)::bigint
+WHERE account_id = sqlc.arg(account_id)
+    AND coalesce(read_notification_id, 0) < sqlc.arg(latest)::bigint;
+
+-- name: IsUsernameUsed :one
+SELECT (
+    EXISTS (
+        SELECT 1 FROM accounts
+        WHERE lower(accounts.username) = lower(sqlc.arg(username)) AND accounts.host IS NULL
+    )
+    OR EXISTS (
+        SELECT 1 FROM applications
+        WHERE lower(applications.username) = lower(sqlc.arg(username)) AND applications.confirmed
+    )
+)::boolean AS is_used;
+
+-- name: InsertApplication :exec
+INSERT INTO applications (id, username, email, message, password_hash, token_hash, confirmed)
+VALUES (
+    sqlc.arg(id),
+    sqlc.arg(username),
+    sqlc.arg(email),
+    sqlc.arg(message),
+    sqlc.arg(password_hash),
+    sqlc.arg(token_hash),
+    FALSE
+)
+ON CONFLICT DO NOTHING;
+
+-- name: FindApplicationByToken :one
+SELECT id, username, email, message, password_hash FROM applications
+WHERE token_hash = sqlc.arg(token_hash);
+
+-- name: ConfirmApplication :exec
+UPDATE applications SET confirmed = TRUE WHERE id = sqlc.arg(id);
+
+-- name: ListApplications :many
+SELECT id, username, email, message, password_hash FROM applications
+WHERE confirmed
+ORDER BY id;
+
+-- name: DeleteApplication :exec
+DELETE FROM applications WHERE id = sqlc.arg(id);
+
+-- name: DeleteUnconfirmedApplications :exec
+DELETE FROM applications WHERE id < sqlc.arg(before) AND NOT confirmed;
 
 -- name: DeleteUser :exec
 DELETE FROM users WHERE account_id = sqlc.arg(account_id);
@@ -246,7 +315,51 @@ VALUES (sqlc.arg(id), sqlc.arg(follower_id), sqlc.arg(followee_id), sqlc.arg(sta
 ON CONFLICT (follower_id, followee_id) DO NOTHING;
 
 -- name: AcceptFollow :exec
-UPDATE follows SET state = 'accepted' WHERE id = sqlc.arg(id);
+UPDATE follows SET state = 'accepted' WHERE id = sqlc.arg(id) AND state = 'pending';
+
+-- name: ListFollowRequests :many
+SELECT follows.id, follows.follower_id AS account_id FROM follows
+INNER JOIN accounts AS account ON account.id = follows.follower_id
+WHERE follows.followee_id = sqlc.arg(account_id)
+    AND follows.state = 'pending'
+    AND NOT account.suspended
+    AND NOT account.deleted
+    AND NOT EXISTS (
+        SELECT 1 FROM blocked_hosts AS blocked
+        WHERE strpos('.' || account.host || ':', '.' || blocked.host || ':') > 0
+    )
+ORDER BY follows.id
+LIMIT sqlc.arg(max_entries)::bigint;
+
+-- name: ListFollowers :many
+SELECT follows.id, follows.follower_id AS account_id FROM follows
+INNER JOIN accounts AS account ON account.id = follows.follower_id
+WHERE follows.followee_id = sqlc.arg(account_id)
+    AND follows.state = 'accepted'
+    AND follows.id < sqlc.arg(before)
+    AND NOT account.suspended
+    AND NOT account.deleted
+    AND NOT EXISTS (
+        SELECT 1 FROM blocked_hosts AS blocked
+        WHERE strpos('.' || account.host || ':', '.' || blocked.host || ':') > 0
+    )
+ORDER BY follows.id DESC
+LIMIT sqlc.arg(max_entries)::bigint;
+
+-- name: ListFollowing :many
+SELECT follows.id, follows.followee_id AS account_id FROM follows
+INNER JOIN accounts AS account ON account.id = follows.followee_id
+WHERE follows.follower_id = sqlc.arg(account_id)
+    AND follows.state = 'accepted'
+    AND follows.id < sqlc.arg(before)
+    AND NOT account.suspended
+    AND NOT account.deleted
+    AND NOT EXISTS (
+        SELECT 1 FROM blocked_hosts AS blocked
+        WHERE strpos('.' || account.host || ':', '.' || blocked.host || ':') > 0
+    )
+ORDER BY follows.id DESC
+LIMIT sqlc.arg(max_entries)::bigint;
 
 -- name: DeleteFollowNotifications :exec
 DELETE FROM notifications USING follows
@@ -265,23 +378,27 @@ SELECT TRUE FROM pg_advisory_xact_lock(sqlc.arg(id));
 INSERT INTO posts (
     id,
     author_id,
+    warning,
     body,
     body_spans,
     visibility,
     in_reply_to,
     is_partial,
     published_at,
+    edited_at,
     origin_url
 )
 SELECT
     sqlc.arg(id)::bigint,
     sqlc.arg(author_id)::bigint,
+    sqlc.narg(warning)::text,
     sqlc.arg(body)::text,
     sqlc.arg(body_spans)::text,
     sqlc.arg(visibility)::text,
     sqlc.narg(in_reply_to)::bigint,
     sqlc.arg(is_partial)::boolean,
     sqlc.arg(published_at)::timestamptz,
+    sqlc.narg(edited_at)::timestamptz,
     sqlc.narg(origin_url)::text
 WHERE NOT EXISTS (
     SELECT 1 FROM deleted_posts
@@ -305,6 +422,21 @@ VALUES (
     sqlc.narg(kind),
     sqlc.arg(description)
 );
+
+-- name: UpdatePost :exec
+UPDATE posts SET
+    warning = sqlc.narg(warning),
+    body = sqlc.arg(body),
+    body_spans = sqlc.arg(body_spans),
+    is_partial = sqlc.arg(is_partial),
+    edited_at = sqlc.arg(edited_at)::timestamptz
+WHERE id = sqlc.arg(id) AND (edited_at IS NULL OR edited_at < sqlc.arg(edited_at)::timestamptz);
+
+-- name: DeleteMentions :exec
+DELETE FROM post_mentions WHERE post_id = sqlc.arg(post_id);
+
+-- name: DeleteAttachments :exec
+DELETE FROM post_attachments WHERE post_id = sqlc.arg(post_id);
 
 -- name: DeletePost :exec
 DELETE FROM posts WHERE id = sqlc.arg(id);
@@ -347,12 +479,14 @@ SELECT (
 SELECT
     post.id,
     post.author_id,
+    post.warning,
     post.body,
     post.body_spans,
     post.visibility,
     post.in_reply_to,
     post.is_partial,
     post.published_at,
+    post.edited_at,
     post.origin_url,
     ARRAY(
         SELECT post_mentions.account_id FROM post_mentions
@@ -397,7 +531,11 @@ SELECT
     EXISTS (
         SELECT 1 FROM boosts
         WHERE boosts.post_id = post.id AND boosts.account_id = sqlc.narg(viewer_id)::bigint
-    ) AS boosted_by_viewer
+    ) AS boosted_by_viewer,
+    EXISTS (
+        SELECT 1 FROM bookmarks
+        WHERE bookmarks.post_id = post.id AND bookmarks.account_id = sqlc.narg(viewer_id)::bigint
+    ) AS bookmarked_by_viewer
 FROM posts AS post
 INNER JOIN accounts AS author ON author.id = post.author_id
 WHERE post.id = ANY(sqlc.arg(ids)::bigint[])
@@ -458,12 +596,15 @@ SELECT descendants.id FROM descendants LIMIT sqlc.arg(max_posts)::bigint;
 WITH candidates AS (
     SELECT sqlc.narg(account_id)::bigint AS id
     UNION ALL
-    SELECT sqlc.narg(viewer_id)::bigint WHERE sqlc.narg(account_id)::bigint IS NULL
+    SELECT sqlc.narg(viewer_id)::bigint WHERE sqlc.narg(account_id)::bigint IS NULL AND NOT sqlc.arg(is_local)::boolean
     UNION ALL
     SELECT follows.followee_id FROM follows
     WHERE sqlc.narg(account_id)::bigint IS NULL
+        AND NOT sqlc.arg(is_local)::boolean
         AND follows.follower_id = sqlc.narg(viewer_id)::bigint
         AND follows.state = 'accepted'
+    UNION ALL
+    SELECT accounts.id FROM accounts WHERE sqlc.arg(is_local)::boolean AND accounts.host IS NULL
 ),
 
 hidden_accounts AS (
@@ -519,8 +660,8 @@ sources AS MATERIALIZED (
         )
 ),
 
--- The newest post of every source of a home timeline is visible, so a full page cannot reach below
--- the max_entries-th newest of them. A viewer with many follows then reads a few rows per source.
+-- A full page of a home or local timeline cannot reach below the max_entries-th newest of the latest
+-- visible posts of every source. A viewer with many follows then reads a few rows per source.
 oldest AS (
     SELECT CASE WHEN count(*) = sqlc.arg(max_entries)::bigint THEN min(newest.position) ELSE 0 END
         AS position
@@ -528,7 +669,10 @@ oldest AS (
         SELECT latest.position FROM sources
         CROSS JOIN LATERAL (
             SELECT max(posts.id) AS position FROM posts
-            WHERE posts.author_id = sources.id AND posts.id < sqlc.arg(before)::bigint
+            WHERE posts.author_id = sources.id
+                AND posts.id < sqlc.arg(before)::bigint
+                AND posts.visibility <> 'direct'
+                AND (posts.visibility = 'public' OR NOT sqlc.arg(is_local)::boolean)
         ) AS latest
         WHERE sqlc.narg(account_id)::bigint IS NULL
             AND NOT sources.blocks_viewer
@@ -551,9 +695,11 @@ CROSS JOIN LATERAL (
             AND posts.id < sqlc.arg(before)::bigint
             AND posts.id >= (SELECT oldest.position FROM oldest)
             AND NOT sources.blocks_viewer
+            AND (posts.visibility = 'public' OR NOT sqlc.arg(is_local)::boolean)
             AND (
-                posts.visibility <> 'followers'
-                OR sources.is_followed
+                posts.visibility IN ('public', 'unlisted')
+                OR (posts.visibility = 'followers' AND sources.is_followed)
+                OR sources.id = sqlc.narg(viewer_id)::bigint
                 OR EXISTS (
                     SELECT 1 FROM post_mentions
                     WHERE post_mentions.post_id = posts.id
@@ -571,7 +717,7 @@ CROSS JOIN LATERAL (
         WHERE boosts.account_id = sources.id
             AND (
                 sqlc.narg(account_id)::bigint IS NOT NULL
-                OR sources.id <> sqlc.narg(viewer_id)::bigint
+                OR (NOT sqlc.arg(is_local)::boolean AND sources.id <> sqlc.narg(viewer_id)::bigint)
             )
             AND boosts.id < sqlc.arg(before)::bigint
             AND boosts.id >= (SELECT oldest.position FROM oldest)
@@ -596,26 +742,60 @@ CROSS JOIN LATERAL (
                     AND viewer.id = sqlc.narg(viewer_id)::bigint
                     AND restriction.kind = 'block'
             )
-            AND (
-                post.visibility <> 'followers'
-                OR author.id = sqlc.narg(viewer_id)::bigint
-                OR EXISTS (
-                    SELECT 1 FROM follows
-                    WHERE follows.follower_id = sqlc.narg(viewer_id)::bigint
-                        AND follows.followee_id = author.id
-                        AND follows.state = 'accepted'
-                )
-                OR EXISTS (
-                    SELECT 1 FROM post_mentions
-                    WHERE post_mentions.post_id = post.id
-                        AND post_mentions.account_id = sqlc.narg(viewer_id)::bigint
-                )
-            )
+            AND post.visibility IN ('public', 'unlisted')
         ORDER BY boosts.id DESC
         LIMIT sqlc.arg(max_entries)::bigint
     )
 ) AS entry
 ORDER BY entry.position DESC
+LIMIT sqlc.arg(max_entries)::bigint;
+
+-- name: InsertBookmark :exec
+INSERT INTO bookmarks (id, account_id, post_id)
+SELECT sqlc.arg(id)::bigint, sqlc.arg(account_id)::bigint, posts.id FROM posts
+WHERE posts.id = sqlc.arg(post_id)
+ON CONFLICT (post_id, account_id) DO NOTHING;
+
+-- name: DeleteBookmark :exec
+DELETE FROM bookmarks
+WHERE post_id = sqlc.arg(post_id) AND account_id = sqlc.arg(account_id);
+
+-- name: ListBookmarks :many
+SELECT bookmarks.id, bookmarks.post_id FROM bookmarks
+INNER JOIN posts AS post ON post.id = bookmarks.post_id
+INNER JOIN accounts AS author ON author.id = post.author_id
+WHERE bookmarks.account_id = sqlc.arg(account_id)
+    AND bookmarks.id < sqlc.arg(before)
+    AND NOT author.suspended
+    AND NOT author.deleted
+    AND NOT EXISTS (
+        SELECT 1 FROM blocked_hosts AS blocked
+        WHERE strpos('.' || author.host || ':', '.' || blocked.host || ':') > 0
+    )
+    AND NOT EXISTS (
+        SELECT 1 FROM account_restrictions AS restriction
+        WHERE restriction.account_id = author.id
+            AND restriction.target_id = sqlc.arg(account_id)
+            AND restriction.kind = 'block'
+    )
+    AND (
+        post.visibility IN ('public', 'unlisted')
+        OR author.id = sqlc.arg(account_id)
+        OR (
+            post.visibility = 'followers'
+            AND EXISTS (
+                SELECT 1 FROM follows
+                WHERE follows.follower_id = sqlc.arg(account_id)
+                    AND follows.followee_id = author.id
+                    AND follows.state = 'accepted'
+            )
+        )
+        OR EXISTS (
+            SELECT 1 FROM post_mentions
+            WHERE post_mentions.post_id = post.id AND post_mentions.account_id = sqlc.arg(account_id)
+        )
+    )
+ORDER BY bookmarks.id DESC
 LIMIT sqlc.arg(max_entries)::bigint;
 
 -- name: FindReaction :one
@@ -709,13 +889,16 @@ WHERE notification.recipient_id = sqlc.arg(recipient_id)
                     AND restriction.kind = 'block'
             )
             AND (
-                post.visibility <> 'followers'
+                post.visibility IN ('public', 'unlisted')
                 OR author.id = sqlc.arg(recipient_id)
-                OR EXISTS (
-                    SELECT 1 FROM follows
-                    WHERE follows.follower_id = sqlc.arg(recipient_id)
-                        AND follows.followee_id = author.id
-                        AND follows.state = 'accepted'
+                OR (
+                    post.visibility = 'followers'
+                    AND EXISTS (
+                        SELECT 1 FROM follows
+                        WHERE follows.follower_id = sqlc.arg(recipient_id)
+                            AND follows.followee_id = author.id
+                            AND follows.state = 'accepted'
+                    )
                 )
                 OR EXISTS (
                     SELECT 1 FROM post_mentions
@@ -756,6 +939,16 @@ ORDER BY target_id, kind;
 -- name: ListHostRestrictions :many
 SELECT * FROM host_restrictions WHERE account_id = sqlc.arg(account_id) ORDER BY host, kind;
 
+-- name: InsertMutedWord :exec
+INSERT INTO muted_words (account_id, word) VALUES (sqlc.arg(account_id), sqlc.arg(word))
+ON CONFLICT DO NOTHING;
+
+-- name: DeleteMutedWord :exec
+DELETE FROM muted_words WHERE account_id = sqlc.arg(account_id) AND word = sqlc.arg(word);
+
+-- name: ListMutedWords :many
+SELECT word FROM muted_words WHERE account_id = sqlc.arg(account_id) ORDER BY word;
+
 -- name: FindRestrictionsBetween :one
 SELECT
     coalesce(bool_or(found.kind = 'mute'), FALSE)::boolean AS mutes,
@@ -771,15 +964,26 @@ FROM (
     WHERE on_host.account_id = sqlc.arg(account_id) AND target.id = sqlc.arg(target_id)
 ) AS found;
 
+-- 同時にアップロードしても、合計を正しく数えられるようにする
+-- name: LockMediaOwner :exec
+SELECT accounts.id FROM accounts WHERE accounts.id = sqlc.arg(id) FOR NO KEY UPDATE;
+
 -- name: InsertMedia :exec
 INSERT INTO media (key, owner_id, format, size, uploaded_at)
-VALUES (
-    sqlc.arg(key),
-    sqlc.arg(owner_id),
-    sqlc.arg(format),
-    sqlc.arg(size),
-    sqlc.arg(uploaded_at)
-);
+SELECT
+    sqlc.arg(key)::text,
+    sqlc.arg(owner_id)::bigint,
+    sqlc.arg(format)::text,
+    sqlc.arg(size)::bigint,
+    sqlc.arg(uploaded_at)::timestamptz
+FROM (
+    SELECT coalesce(sum(media.size), 0)::bigint AS total FROM media
+    WHERE media.owner_id = sqlc.arg(owner_id)::bigint
+) AS uploaded
+WHERE sqlc.narg(max_total)::bigint IS NULL OR uploaded.total + sqlc.arg(size)::bigint <= sqlc.narg(max_total)::bigint;
+
+-- name: TotalMediaSize :one
+SELECT coalesce(sum(media.size), 0)::bigint AS total FROM media WHERE media.owner_id = sqlc.arg(owner_id);
 
 -- name: FindMedia :one
 SELECT * FROM media
@@ -811,9 +1015,40 @@ DELETE FROM media WHERE key = sqlc.arg(key);
 SELECT * FROM settings;
 
 -- name: SaveSettings :exec
-INSERT INTO settings (id, max_upload_bytes)
-VALUES (1, sqlc.arg(max_upload_bytes))
-ON CONFLICT (id) DO UPDATE SET max_upload_bytes = excluded.max_upload_bytes;
+INSERT INTO settings (
+    id,
+    max_upload_bytes,
+    max_total_upload_bytes,
+    registration,
+    only_allowed_hosts,
+    description,
+    rules
+)
+VALUES (
+    1,
+    sqlc.arg(max_upload_bytes),
+    sqlc.narg(max_total_upload_bytes),
+    sqlc.arg(registration),
+    sqlc.arg(only_allowed_hosts),
+    sqlc.arg(description),
+    sqlc.arg(rules)
+)
+ON CONFLICT (id) DO UPDATE SET
+    max_upload_bytes = excluded.max_upload_bytes,
+    max_total_upload_bytes = excluded.max_total_upload_bytes,
+    registration = excluded.registration,
+    only_allowed_hosts = excluded.only_allowed_hosts,
+    description = excluded.description,
+    rules = excluded.rules;
+
+-- name: InsertAllowedHost :exec
+INSERT INTO allowed_hosts (host) VALUES (sqlc.arg(host)) ON CONFLICT DO NOTHING;
+
+-- name: DeleteAllowedHost :exec
+DELETE FROM allowed_hosts WHERE host = sqlc.arg(host);
+
+-- name: ListAllowedHosts :many
+SELECT host FROM allowed_hosts ORDER BY host;
 
 -- name: InsertBlockedHost :exec
 INSERT INTO blocked_hosts (host) VALUES (sqlc.arg(host)) ON CONFLICT DO NOTHING;
@@ -845,6 +1080,7 @@ UPDATE accounts SET
     avatar_key = sqlc.narg(avatar_key),
     avatar_url = sqlc.narg(avatar_url),
     approves_followers = sqlc.arg(approves_followers),
+    shown_to_visitors = sqlc.arg(shown_to_visitors),
     origin_url = sqlc.narg(origin_url)
 WHERE id = sqlc.arg(id) AND NOT deleted;
 

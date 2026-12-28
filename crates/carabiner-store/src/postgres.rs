@@ -1,8 +1,11 @@
+use std::collections::HashMap;
+
 use carabiner_activitypub::{ReceivedActivity, RemoteActor, Signer};
 use carabiner_domain::{
-    Account, AccountId, Boost, Effects, Failure, Follow, FollowId, Host, Invite, Media, MediaKey,
-    Position, Post, PostId, PostView, Reaction, Restriction, RestrictionTarget, Session, Settings,
-    TimelineEntry, Token,
+    Account, AccountId, Application, ApplicationId, Bookmark, Boost, Effects, Failure, Follow,
+    FollowEntry, FollowId, Host, Invite, LocalUser, Media, MediaKey, MutedWord, Position, Post,
+    PostId, PostView, Reaction, Restriction, RestrictionTarget, Session, Settings, TimelineEntry,
+    Token,
 };
 use carabiner_migrator::AsyncMigrator;
 use deadpool_postgres::{GenericClient, Transaction};
@@ -50,6 +53,16 @@ impl PgStore {
         carabiner_job_queue::Worker::new(std::sync::Arc::new(queue), federation)
             .register::<carabiner_job_queue::Json<AnnounceEvent>>(crate::MAX_CONCURRENT_EVENTS)
     }
+
+    /// 保存したメールを `mailer` に渡すワーカーを作る
+    pub fn mail_worker(
+        &self,
+        mailer: std::sync::Arc<dyn carabiner_domain::port::Mailer>,
+    ) -> carabiner_job_queue::Worker<std::sync::Arc<dyn carabiner_domain::port::Mailer>> {
+        let queue = carabiner_job_queue::PgQueue::new(self.pool.clone());
+        carabiner_job_queue::Worker::new(std::sync::Arc::new(queue), mailer)
+            .register::<carabiner_job_queue::Json<crate::SendMail>>(std::num::NonZeroUsize::MIN)
+    }
 }
 
 fn run<'a, T: 'a>(
@@ -70,6 +83,7 @@ async fn insert_account(client: &impl GenericClient, account: &Account) -> Resul
         .avatar_key(avatar.key)
         .avatar_url(avatar.url)
         .approves_followers(account.approves_followers)
+        .shown_to_visitors(crate::encode_visitor_access(account.shown_to_visitors))
         .suspended(account.suspended)
         .origin_url(account.origin_url.as_ref().map(|url| url.as_str()))
         .build()
@@ -108,6 +122,11 @@ async fn save_effects(tx: &Transaction<'_>, effects: Effects) -> Result<(), BoxE
     }
     for event in effects.events {
         let job = carabiner_job_queue::Json(AnnounceEvent::from(event));
+        carabiner_job_queue::PgQueue::enqueue_tx(tx, carabiner_job_queue::NewJob::new(job)?)
+            .await?;
+    }
+    for mail in effects.mails {
+        let job = carabiner_job_queue::Json(crate::SendMail::from(mail));
         carabiner_job_queue::PgQueue::enqueue_tx(tx, carabiner_job_queue::NewJob::new(job)?)
             .await?;
     }
@@ -156,12 +175,47 @@ async fn find_accounts(client: &impl GenericClient, ids: &[i64]) -> Result<Vec<A
                 avatar_format: row.avatar_format,
                 avatar_url: row.avatar_url,
                 approves_followers: row.approves_followers,
+                shown_to_visitors: row.shown_to_visitors,
                 suspended: row.suspended,
                 origin_url: row.origin_url,
             }
             .try_into()
         })
         .collect()
+}
+
+/// フォローの ID とアカウントの ID の組から、同じ順の一覧を作る。読んでいる間に消えたアカウントは除く。
+async fn load_follow_entries(
+    client: &impl GenericClient,
+    follows: &[(i64, i64)],
+) -> Result<Vec<FollowEntry>, BoxError> {
+    let ids: Vec<_> = follows.iter().map(|(_, account)| *account).collect();
+    let accounts = find_accounts(client, &ids).await?;
+    Ok(crate::follow_entries(follows, accounts))
+}
+
+async fn insert_post_parts(tx: &Transaction<'_>, post: &Post) -> Result<(), BoxError> {
+    let mentions: Vec<_> = post.mentions.iter().map(|id| id.as_i64()).collect();
+    queries::InsertMentions::builder()
+        .post_id(post.id.as_i64())
+        .account_ids(&mentions)
+        .build()
+        .execute(tx)
+        .await?;
+    for (position, attachment) in (0..).zip(&post.attachments) {
+        let columns = crate::encode_attachment(attachment);
+        queries::InsertAttachment::builder()
+            .post_id(post.id.as_i64())
+            .position(position)
+            .media_key(columns.media_key)
+            .url(columns.url)
+            .kind(columns.kind)
+            .description(columns.description)
+            .build()
+            .execute(tx)
+            .await?;
+    }
+    Ok(())
 }
 
 /// 投稿とその投稿者のほかに、`account_ids` のアカウントも読む
@@ -182,6 +236,7 @@ async fn load_views(
         .map(|row| crate::PostRecord {
             id: row.id,
             author_id: row.author_id,
+            warning: row.warning,
             body: row.body,
             body_spans: row.body_spans,
             visibility: row.visibility,
@@ -189,12 +244,14 @@ async fn load_views(
             is_partial: row.is_partial,
             mentions: row.mentions,
             published_at: row.published_at,
+            edited_at: row.edited_at,
             origin_url: row.origin_url,
             viewer_follows_author: row.viewer_follows_author,
             author_blocks_viewer: row.author_blocks_viewer,
             viewer_hides_author: row.viewer_hides_author,
             boosts: row.boosts,
             boosted_by_viewer: row.boosted_by_viewer,
+            bookmarked_by_viewer: row.bookmarked_by_viewer,
         })
         .collect();
     let attachments = queries::FindAttachments::builder()
@@ -231,17 +288,21 @@ async fn load_views(
     Views::new(posts, attachments, reactions, accounts)
 }
 
-/// `account` の投稿とブーストを返す。`account` が `None` なら、`viewer` のホームタイムラインを返す。
 async fn find_timeline(
     client: &impl GenericClient,
-    account: Option<AccountId>,
+    timeline: crate::TimelineKind,
     viewer: Option<AccountId>,
     before: Option<Position>,
     limit: u32,
 ) -> Result<Vec<TimelineEntry>, BoxError> {
+    let account = match timeline {
+        crate::TimelineKind::Account(account) => Some(account.as_i64()),
+        crate::TimelineKind::Home | crate::TimelineKind::Local => None,
+    };
     let entries: Vec<_> = queries::TimelineEntries::builder()
-        .account_id(account.map(AccountId::as_i64))
+        .account_id(account)
         .viewer_id(viewer.map(AccountId::as_i64))
+        .is_local(matches!(timeline, crate::TimelineKind::Local))
         .before(before.map_or(i64::MAX, Position::as_i64))
         .max_entries(limit.into())
         .build()
@@ -251,13 +312,15 @@ async fn find_timeline(
         .map(|row| crate::EntryRecord {
             position: row.position,
             post_id: row.post_id,
-            source_id: row.source_id,
-            is_boost: row.is_boost,
+            booster_id: (row.is_boost).then_some(row.source_id),
         })
         .collect();
     let post_ids: Vec<_> = entries.iter().map(|entry| entry.post_id).collect();
-    let source_ids = entries.iter().map(|entry| entry.source_id).collect();
-    let views = load_views(client, &post_ids, viewer, source_ids).await?;
+    let booster_ids = entries
+        .iter()
+        .filter_map(|entry| entry.booster_id)
+        .collect();
+    let views = load_views(client, &post_ids, viewer, booster_ids).await?;
     Ok(views.timeline(&entries))
 }
 
@@ -397,6 +460,7 @@ impl carabiner_domain::port::Accounts for PgStore {
                 .avatar_key(avatar.key)
                 .avatar_url(avatar.url)
                 .approves_followers(account.approves_followers)
+                .shown_to_visitors(crate::encode_visitor_access(account.shown_to_visitors))
                 .id(account.id.as_i64())
                 .build()
                 .execute(&tx)
@@ -482,6 +546,16 @@ impl carabiner_domain::port::Accounts for PgStore {
                 .build()
                 .execute(&tx)
                 .await?;
+            queries::PurgeBookmarks::builder()
+                .account_id(id)
+                .build()
+                .execute(&tx)
+                .await?;
+            queries::PurgeMutedWords::builder()
+                .account_id(id)
+                .build()
+                .execute(&tx)
+                .await?;
             queries::PurgeAccountRestrictions::builder()
                 .account_id(id)
                 .build()
@@ -509,6 +583,49 @@ impl carabiner_domain::port::Accounts for PgStore {
 }
 
 impl carabiner_domain::port::Users for PgStore {
+    fn is_username_used<'a>(
+        &'a self,
+        username: &'a carabiner_domain::Username,
+    ) -> BoxFuture<'a, Result<bool, Failure>> {
+        run(async move {
+            let row = queries::IsUsernameUsed::builder()
+                .username(username.as_str())
+                .build()
+                .query_one(&self.pool.get().await?)
+                .await?;
+            Ok(row.is_used)
+        })
+    }
+
+    fn count_failed_login(
+        &self,
+        id: AccountId,
+        failed_logins: u32,
+        now: std::time::SystemTime,
+    ) -> BoxFuture<'_, Result<bool, Failure>> {
+        run(async move {
+            let counted = queries::CountFailedLogin::builder()
+                .now(&now)
+                .account_id(id.as_i64())
+                .failed_logins(failed_logins.try_into()?)
+                .build()
+                .execute(&self.pool.get().await?)
+                .await?;
+            Ok(counted > 0)
+        })
+    }
+
+    fn clear_failed_logins(&self, id: AccountId) -> BoxFuture<'_, Result<(), Failure>> {
+        run(async move {
+            queries::ClearFailedLogins::builder()
+                .account_id(id.as_i64())
+                .build()
+                .execute(&self.pool.get().await?)
+                .await?;
+            Ok(())
+        })
+    }
+
     fn insert_user<'a>(
         &'a self,
         account: &'a Account,
@@ -567,6 +684,11 @@ impl carabiner_domain::port::Users for PgStore {
                     account_id: id,
                     role: crate::decode_role(&row.role)?,
                     password_hash: row.password_hash,
+                    failed_logins: row.failed_logins.try_into()?,
+                    last_login_at: row.last_login_at,
+                    read_notification: row
+                        .read_notification_id
+                        .map(carabiner_domain::NotificationId::from_i64),
                 })
             })
             .transpose()
@@ -727,6 +849,155 @@ impl carabiner_domain::port::Users for PgStore {
     }
 }
 
+impl carabiner_domain::port::Applications for PgStore {
+    fn insert_application<'a>(
+        &'a self,
+        application: &'a Application,
+        token: &'a Token,
+        effects: Effects,
+    ) -> BoxFuture<'a, Result<bool, Failure>> {
+        run(async move {
+            let mut client = self.pool.get().await?;
+            let tx = client.transaction().await?;
+            let inserted = queries::InsertApplication::builder()
+                .id(application.id.as_i64())
+                .username(application.username.as_str())
+                .email(application.email.as_str())
+                .message(&application.message)
+                .password_hash(&application.password_hash)
+                .token_hash(crate::token_hash(token).as_ref())
+                .build()
+                .execute(&tx)
+                .await?;
+            if inserted == 0 {
+                return Ok(false);
+            }
+            save_effects(&tx, effects).await?;
+            tx.commit().await?;
+            Ok(true)
+        })
+    }
+
+    fn find_application_by_token<'a>(
+        &'a self,
+        token: &'a Token,
+    ) -> BoxFuture<'a, Result<Option<Application>, Failure>> {
+        run(async move {
+            queries::FindApplicationByToken::builder()
+                .token_hash(crate::token_hash(token).as_ref())
+                .build()
+                .query_opt(&self.pool.get().await?)
+                .await?
+                .map(|row| {
+                    crate::ApplicationRecord {
+                        id: row.id,
+                        username: row.username,
+                        email: row.email,
+                        message: row.message,
+                        password_hash: row.password_hash,
+                    }
+                    .try_into()
+                })
+                .transpose()
+        })
+    }
+
+    fn confirm_application(&self, id: ApplicationId) -> BoxFuture<'_, Result<(), Failure>> {
+        run(async move {
+            queries::ConfirmApplication::builder()
+                .id(id.as_i64())
+                .build()
+                .execute(&self.pool.get().await?)
+                .await?;
+            Ok(())
+        })
+    }
+
+    fn list_applications(&self) -> BoxFuture<'_, Result<Vec<Application>, Failure>> {
+        run(async move {
+            queries::ListApplications::builder()
+                .build()
+                .query_many(&self.pool.get().await?)
+                .await?
+                .into_iter()
+                .map(|row| {
+                    crate::ApplicationRecord {
+                        id: row.id,
+                        username: row.username,
+                        email: row.email,
+                        message: row.message,
+                        password_hash: row.password_hash,
+                    }
+                    .try_into()
+                })
+                .collect()
+        })
+    }
+
+    fn insert_applied_user<'a>(
+        &'a self,
+        account: &'a Account,
+        user: &'a carabiner_domain::User,
+        application: ApplicationId,
+        effects: Effects,
+    ) -> BoxFuture<'a, Result<bool, Failure>> {
+        run(async move {
+            let mut client = self.pool.get().await?;
+            let tx = client.transaction().await?;
+            if !insert_account(&tx, account).await? {
+                return Ok(false);
+            }
+            let deleted = queries::DeleteApplication::builder()
+                .id(application.as_i64())
+                .build()
+                .execute(&tx)
+                .await?;
+            if deleted == 0 {
+                return Ok(false);
+            }
+            insert_user(&tx, user).await?;
+            save_effects(&tx, effects).await?;
+            tx.commit().await?;
+            Ok(true)
+        })
+    }
+
+    fn delete_application(
+        &self,
+        id: ApplicationId,
+        effects: Effects,
+    ) -> BoxFuture<'_, Result<(), Failure>> {
+        run(async move {
+            let mut client = self.pool.get().await?;
+            let tx = client.transaction().await?;
+            let deleted = queries::DeleteApplication::builder()
+                .id(id.as_i64())
+                .build()
+                .execute(&tx)
+                .await?;
+            if deleted > 0 {
+                save_effects(&tx, effects).await?;
+                tx.commit().await?;
+            }
+            Ok(())
+        })
+    }
+
+    fn delete_unconfirmed_applications(
+        &self,
+        applied_before: std::time::SystemTime,
+    ) -> BoxFuture<'_, Result<(), Failure>> {
+        run(async move {
+            queries::DeleteUnconfirmedApplications::builder()
+                .before(crate::first_id_at(applied_before)?)
+                .build()
+                .execute(&self.pool.get().await?)
+                .await?;
+            Ok(())
+        })
+    }
+}
+
 impl carabiner_domain::port::Follows for PgStore {
     fn find_follow(
         &self,
@@ -821,14 +1092,87 @@ impl carabiner_domain::port::Follows for PgStore {
         })
     }
 
-    fn accept_follow(&self, id: FollowId) -> BoxFuture<'_, Result<(), Failure>> {
+    fn accept_follow(&self, id: FollowId, effects: Effects) -> BoxFuture<'_, Result<(), Failure>> {
         run(async move {
-            queries::AcceptFollow::builder()
+            let mut client = self.pool.get().await?;
+            let tx = client.transaction().await?;
+            let accepted = queries::AcceptFollow::builder()
                 .id(id.as_i64())
                 .build()
-                .execute(&self.pool.get().await?)
+                .execute(&tx)
                 .await?;
+            if accepted > 0 {
+                save_effects(&tx, effects).await?;
+                tx.commit().await?;
+            }
             Ok(())
+        })
+    }
+
+    fn list_follow_requests(
+        &self,
+        account: AccountId,
+        limit: u32,
+    ) -> BoxFuture<'_, Result<Vec<FollowEntry>, Failure>> {
+        run(async move {
+            let client = self.pool.get().await?;
+            let rows = queries::ListFollowRequests::builder()
+                .account_id(account.as_i64())
+                .max_entries(limit.into())
+                .build()
+                .query_many(&client)
+                .await?;
+            let follows: Vec<_> = rows
+                .into_iter()
+                .map(|row| (row.id, row.account_id))
+                .collect();
+            load_follow_entries(&client, &follows).await
+        })
+    }
+
+    fn list_followers(
+        &self,
+        account: AccountId,
+        before: Option<FollowId>,
+        limit: u32,
+    ) -> BoxFuture<'_, Result<Vec<FollowEntry>, Failure>> {
+        run(async move {
+            let client = self.pool.get().await?;
+            let rows = queries::ListFollowers::builder()
+                .account_id(account.as_i64())
+                .before(before.map_or(i64::MAX, FollowId::as_i64))
+                .max_entries(limit.into())
+                .build()
+                .query_many(&client)
+                .await?;
+            let follows: Vec<_> = rows
+                .into_iter()
+                .map(|row| (row.id, row.account_id))
+                .collect();
+            load_follow_entries(&client, &follows).await
+        })
+    }
+
+    fn list_following(
+        &self,
+        account: AccountId,
+        before: Option<FollowId>,
+        limit: u32,
+    ) -> BoxFuture<'_, Result<Vec<FollowEntry>, Failure>> {
+        run(async move {
+            let client = self.pool.get().await?;
+            let rows = queries::ListFollowing::builder()
+                .account_id(account.as_i64())
+                .before(before.map_or(i64::MAX, FollowId::as_i64))
+                .max_entries(limit.into())
+                .build()
+                .query_many(&client)
+                .await?;
+            let follows: Vec<_> = rows
+                .into_iter()
+                .map(|row| (row.id, row.account_id))
+                .collect();
+            load_follow_entries(&client, &follows).await
         })
     }
 
@@ -866,7 +1210,6 @@ impl carabiner_domain::port::Posts for PgStore {
         effects: Effects,
     ) -> BoxFuture<'a, Result<bool, Failure>> {
         run(async move {
-            let mentions: Vec<_> = post.mentions.iter().map(|id| id.as_i64()).collect();
             let mut client = self.pool.get().await?;
             let tx = client.transaction().await?;
             queries::LockPostId::builder()
@@ -880,12 +1223,14 @@ impl carabiner_domain::port::Posts for PgStore {
             let inserted = queries::InsertPost::builder()
                 .id(post.id.as_i64())
                 .author_id(post.author.as_i64())
+                .warning(post.warning.as_deref())
                 .body(post.body.text())
                 .body_spans(&crate::encode_spans(&post.body)?)
                 .visibility(crate::encode_visibility(post.visibility))
                 .in_reply_to(post.in_reply_to.map(PostId::as_i64))
                 .is_partial(post.is_partial)
                 .published_at(&post.published_at)
+                .edited_at(post.edited_at.as_ref())
                 .origin_url(post.origin_url.as_ref().map(|url| url.as_str()))
                 .build()
                 .execute(&tx)
@@ -893,28 +1238,51 @@ impl carabiner_domain::port::Posts for PgStore {
             if inserted == 0 {
                 return Ok(false);
             }
-            queries::InsertMentions::builder()
-                .post_id(post.id.as_i64())
-                .account_ids(&mentions)
-                .build()
-                .execute(&tx)
-                .await?;
-            for (position, attachment) in (0..).zip(&post.attachments) {
-                let columns = crate::encode_attachment(attachment);
-                queries::InsertAttachment::builder()
-                    .post_id(post.id.as_i64())
-                    .position(position)
-                    .media_key(columns.media_key)
-                    .url(columns.url)
-                    .kind(columns.kind)
-                    .description(columns.description)
-                    .build()
-                    .execute(&tx)
-                    .await?;
-            }
+            insert_post_parts(&tx, post).await?;
             save_effects(&tx, effects).await?;
             tx.commit().await?;
             Ok(true)
+        })
+    }
+
+    fn update_post<'a>(
+        &'a self,
+        post: &'a Post,
+        effects: Effects,
+    ) -> BoxFuture<'a, Result<(), Failure>> {
+        run(async move {
+            let edited_at = post
+                .edited_at
+                .ok_or("an edited post must have the time of the edit")?;
+            let mut client = self.pool.get().await?;
+            let tx = client.transaction().await?;
+            let updated = queries::UpdatePost::builder()
+                .warning(post.warning.as_deref())
+                .body(post.body.text())
+                .body_spans(&crate::encode_spans(&post.body)?)
+                .is_partial(post.is_partial)
+                .edited_at(&edited_at)
+                .id(post.id.as_i64())
+                .build()
+                .execute(&tx)
+                .await?;
+            if updated == 0 {
+                return Ok(());
+            }
+            queries::DeleteMentions::builder()
+                .post_id(post.id.as_i64())
+                .build()
+                .execute(&tx)
+                .await?;
+            queries::DeleteAttachments::builder()
+                .post_id(post.id.as_i64())
+                .build()
+                .execute(&tx)
+                .await?;
+            insert_post_parts(&tx, post).await?;
+            save_effects(&tx, effects).await?;
+            tx.commit().await?;
+            Ok(())
         })
     }
 
@@ -1055,7 +1423,32 @@ impl carabiner_domain::port::Posts for PgStore {
         limit: u32,
     ) -> BoxFuture<'_, Result<Vec<TimelineEntry>, Failure>> {
         run(async move {
-            find_timeline(&self.pool.get().await?, None, Some(viewer), before, limit).await
+            find_timeline(
+                &self.pool.get().await?,
+                crate::TimelineKind::Home,
+                Some(viewer),
+                before,
+                limit,
+            )
+            .await
+        })
+    }
+
+    fn local_timeline(
+        &self,
+        viewer: AccountId,
+        before: Option<Position>,
+        limit: u32,
+    ) -> BoxFuture<'_, Result<Vec<TimelineEntry>, Failure>> {
+        run(async move {
+            find_timeline(
+                &self.pool.get().await?,
+                crate::TimelineKind::Local,
+                Some(viewer),
+                before,
+                limit,
+            )
+            .await
         })
     }
 
@@ -1069,7 +1462,7 @@ impl carabiner_domain::port::Posts for PgStore {
         run(async move {
             find_timeline(
                 &self.pool.get().await?,
-                Some(account),
+                crate::TimelineKind::Account(account),
                 viewer,
                 before,
                 limit,
@@ -1244,7 +1637,87 @@ impl carabiner_domain::port::Boosts for PgStore {
     }
 }
 
+impl carabiner_domain::port::Bookmarks for PgStore {
+    fn insert_bookmark<'a>(&'a self, bookmark: &'a Bookmark) -> BoxFuture<'a, Result<(), Failure>> {
+        run(async move {
+            let mut client = self.pool.get().await?;
+            let tx = client.transaction().await?;
+            if all_undeleted(&tx, &[bookmark.account.as_i64()]).await? {
+                queries::InsertBookmark::builder()
+                    .id(bookmark.id.as_i64())
+                    .account_id(bookmark.account.as_i64())
+                    .post_id(bookmark.post.as_i64())
+                    .build()
+                    .execute(&tx)
+                    .await?;
+                tx.commit().await?;
+            }
+            Ok(())
+        })
+    }
+
+    fn delete_bookmark(
+        &self,
+        account: AccountId,
+        post: PostId,
+    ) -> BoxFuture<'_, Result<(), Failure>> {
+        run(async move {
+            queries::DeleteBookmark::builder()
+                .post_id(post.as_i64())
+                .account_id(account.as_i64())
+                .build()
+                .execute(&self.pool.get().await?)
+                .await?;
+            Ok(())
+        })
+    }
+
+    fn bookmarks(
+        &self,
+        account: AccountId,
+        before: Option<Position>,
+        limit: u32,
+    ) -> BoxFuture<'_, Result<Vec<TimelineEntry>, Failure>> {
+        run(async move {
+            let client = self.pool.get().await?;
+            let entries: Vec<_> = queries::ListBookmarks::builder()
+                .account_id(account.as_i64())
+                .before(before.map_or(i64::MAX, Position::as_i64))
+                .max_entries(limit.into())
+                .build()
+                .query_many(&client)
+                .await?
+                .into_iter()
+                .map(|row| crate::EntryRecord {
+                    position: row.id,
+                    post_id: row.post_id,
+                    booster_id: None,
+                })
+                .collect();
+            let post_ids: Vec<_> = entries.iter().map(|entry| entry.post_id).collect();
+            let views = load_views(&client, &post_ids, Some(account), Vec::new()).await?;
+            Ok(views.timeline(&entries))
+        })
+    }
+}
+
 impl carabiner_domain::port::Notifications for PgStore {
+    fn mark_notifications_read(
+        &self,
+        recipient: AccountId,
+        latest: carabiner_domain::NotificationId,
+    ) -> BoxFuture<'_, Result<(), Failure>> {
+        run(async move {
+            queries::MarkNotificationsRead::builder()
+                .latest(latest.as_i64())
+                .account_id(recipient.as_i64())
+                .build()
+                .execute(&self.pool.get().await?)
+                .await?;
+            Ok(())
+        })
+    }
+
     fn list_notifications(
         &self,
         recipient: AccountId,
@@ -1392,6 +1865,56 @@ impl carabiner_domain::port::Restrictions for PgStore {
         })
     }
 
+    fn insert_muted_word<'a>(
+        &'a self,
+        account: AccountId,
+        word: &'a MutedWord,
+    ) -> BoxFuture<'a, Result<(), Failure>> {
+        run(async move {
+            let mut client = self.pool.get().await?;
+            let tx = client.transaction().await?;
+            if all_undeleted(&tx, &[account.as_i64()]).await? {
+                queries::InsertMutedWord::builder()
+                    .account_id(account.as_i64())
+                    .word(word.as_str())
+                    .build()
+                    .execute(&tx)
+                    .await?;
+                tx.commit().await?;
+            }
+            Ok(())
+        })
+    }
+
+    fn delete_muted_word<'a>(
+        &'a self,
+        account: AccountId,
+        word: &'a MutedWord,
+    ) -> BoxFuture<'a, Result<(), Failure>> {
+        run(async move {
+            queries::DeleteMutedWord::builder()
+                .account_id(account.as_i64())
+                .word(word.as_str())
+                .build()
+                .execute(&self.pool.get().await?)
+                .await?;
+            Ok(())
+        })
+    }
+
+    fn muted_words(&self, account: AccountId) -> BoxFuture<'_, Result<Vec<MutedWord>, Failure>> {
+        run(async move {
+            queries::ListMutedWords::builder()
+                .account_id(account.as_i64())
+                .build()
+                .query_many(&self.pool.get().await?)
+                .await?
+                .into_iter()
+                .map(|row| Ok(MutedWord::parse(&row.word)?))
+                .collect()
+        })
+    }
+
     fn is_blocked_between(
         &self,
         one: AccountId,
@@ -1406,18 +1929,42 @@ impl carabiner_domain::port::Restrictions for PgStore {
 }
 
 impl carabiner_domain::port::MediaRecords for PgStore {
-    fn insert_media<'a>(&'a self, media: &'a Media) -> BoxFuture<'a, Result<(), Failure>> {
+    fn insert_media<'a>(
+        &'a self,
+        media: &'a Media,
+        max_total: Option<u64>,
+    ) -> BoxFuture<'a, Result<bool, Failure>> {
         run(async move {
-            queries::InsertMedia::builder()
+            let mut client = self.pool.get().await?;
+            let tx = client.transaction().await?;
+            queries::LockMediaOwner::builder()
+                .id(media.owner.as_i64())
+                .build()
+                .execute(&tx)
+                .await?;
+            let inserted = queries::InsertMedia::builder()
                 .key(media.file.key.as_str())
                 .owner_id(media.owner.as_i64())
                 .format(crate::encode_media_format(media.file.format))
                 .size(media.size.try_into()?)
                 .uploaded_at(&media.uploaded_at)
+                .max_total(max_total.map(i64::try_from).transpose()?)
                 .build()
-                .execute(&self.pool.get().await?)
+                .execute(&tx)
                 .await?;
-            Ok(())
+            tx.commit().await?;
+            Ok(inserted > 0)
+        })
+    }
+
+    fn total_upload_bytes(&self, owner: AccountId) -> BoxFuture<'_, Result<u64, Failure>> {
+        run(async move {
+            let row = queries::TotalMediaSize::builder()
+                .owner_id(owner.as_i64())
+                .build()
+                .query_one(&self.pool.get().await?)
+                .await?;
+            Ok(row.total.try_into()?)
         })
     }
 
@@ -1483,16 +2030,30 @@ impl carabiner_domain::port::Administration for PgStore {
             Ok(match row {
                 Some(row) => Settings {
                     max_upload_bytes: row.max_upload_bytes.try_into()?,
+                    max_total_upload_bytes: row
+                        .max_total_upload_bytes
+                        .map(u64::try_from)
+                        .transpose()?,
+                    registration: crate::decode_registration(&row.registration)?,
+                    only_allowed_hosts: row.only_allowed_hosts,
+                    description: row.description,
+                    rules: row.rules,
                 },
                 None => Settings::default(),
             })
         })
     }
 
-    fn save_settings(&self, settings: Settings) -> BoxFuture<'_, Result<(), Failure>> {
+    fn save_settings<'a>(&'a self, settings: &'a Settings) -> BoxFuture<'a, Result<(), Failure>> {
         run(async move {
+            let max_total = settings.max_total_upload_bytes;
             queries::SaveSettings::builder()
                 .max_upload_bytes(settings.max_upload_bytes.try_into()?)
+                .max_total_upload_bytes(max_total.map(i64::try_from).transpose()?)
+                .registration(crate::encode_registration(settings.registration))
+                .only_allowed_hosts(settings.only_allowed_hosts)
+                .description(&settings.description)
+                .rules(&settings.rules)
                 .build()
                 .execute(&self.pool.get().await?)
                 .await?;
@@ -1527,17 +2088,62 @@ impl carabiner_domain::port::Administration for PgStore {
         })
     }
 
-    fn list_local_accounts(&self) -> BoxFuture<'_, Result<Vec<Account>, Failure>> {
+    fn list_local_users(&self) -> BoxFuture<'_, Result<Vec<LocalUser>, Failure>> {
         run(async move {
             let client = self.pool.get().await?;
-            let rows = queries::LocalAccountIDs::builder()
+            let rows = queries::ListUsers::builder()
                 .build()
                 .query_many(&client)
                 .await?;
-            let ids: Vec<_> = rows.into_iter().map(|row| row.id).collect();
-            let mut accounts = find_accounts(&client, &ids).await?;
-            accounts.sort_by(|a, b| a.handle.username.cmp(&b.handle.username));
-            Ok(accounts)
+            let ids: Vec<_> = rows.iter().map(|row| row.account_id).collect();
+            let mut roles = HashMap::with_capacity(rows.len());
+            for row in rows {
+                roles.insert(row.account_id, crate::decode_role(&row.role)?);
+            }
+            let mut users: Vec<_> = find_accounts(&client, &ids)
+                .await?
+                .into_iter()
+                .filter_map(|account| {
+                    let role = roles.get(&account.id.as_i64()).copied()?;
+                    Some(LocalUser { account, role })
+                })
+                .collect();
+            users.sort_by(|a, b| a.account.handle.username.cmp(&b.account.handle.username));
+            Ok(users)
+        })
+    }
+
+    fn allow_host<'a>(&'a self, host: &'a Host) -> BoxFuture<'a, Result<(), Failure>> {
+        run(async move {
+            queries::InsertAllowedHost::builder()
+                .host(host.as_str())
+                .build()
+                .execute(&self.pool.get().await?)
+                .await?;
+            Ok(())
+        })
+    }
+
+    fn disallow_host<'a>(&'a self, host: &'a Host) -> BoxFuture<'a, Result<(), Failure>> {
+        run(async move {
+            queries::DeleteAllowedHost::builder()
+                .host(host.as_str())
+                .build()
+                .execute(&self.pool.get().await?)
+                .await?;
+            Ok(())
+        })
+    }
+
+    fn allowed_hosts(&self) -> BoxFuture<'_, Result<Vec<Host>, Failure>> {
+        run(async move {
+            queries::ListAllowedHosts::builder()
+                .build()
+                .query_many(&self.pool.get().await?)
+                .await?
+                .into_iter()
+                .map(|row| crate::decode_host(&row.host))
+                .collect()
         })
     }
 
@@ -1651,6 +2257,7 @@ impl carabiner_activitypub::FederationStore for PgStore {
                         .avatar_key(avatar.key)
                         .avatar_url(avatar.url)
                         .approves_followers(account.approves_followers)
+                        .shown_to_visitors(crate::encode_visitor_access(account.shown_to_visitors))
                         .origin_url(account.origin_url.as_ref().map(|url| url.as_str()))
                         .id(row.account_id)
                         .build()

@@ -8,9 +8,10 @@ use std::collections::HashMap;
 
 use carabiner_activitypub::ReceivedActivity;
 use carabiner_domain::{
-    Account, AccountId, Attachment, AttachmentKind, Avatar, Boost, Emoji, Event, Follow,
-    FollowState, MediaFormat, Notification, NotificationKind, PostId, PostView, Reaction,
-    RestrictionKind, RichText, Role, Span, SpanKind, StoredMedia, Visibility, WebUrl,
+    Account, AccountId, Application, Attachment, AttachmentKind, Avatar, Boost, EmailAddress,
+    Emoji, Event, Follow, FollowEntry, FollowState, Mail, MailContent, MediaFormat, Notification,
+    NotificationKind, PostId, PostView, Reaction, RegistrationMode, RestrictionKind, RichText,
+    Role, Span, SpanKind, StoredMedia, Username, Visibility, VisitorAccess, WebUrl,
 };
 use serde::{Deserialize, Serialize};
 
@@ -31,9 +32,13 @@ enum AnnounceEvent {
     PostPublished {
         post_id: i64,
     },
+    PostEdited {
+        post_id: i64,
+    },
     PostDeleted {
         post_id: i64,
         author_id: i64,
+        visibility: String,
         involved_ids: Vec<i64>,
     },
     FollowRequested(FollowRecord),
@@ -58,13 +63,18 @@ impl From<Event> for AnnounceEvent {
             Event::PostPublished(id) => Self::PostPublished {
                 post_id: id.as_i64(),
             },
+            Event::PostEdited(id) => Self::PostEdited {
+                post_id: id.as_i64(),
+            },
             Event::PostDeleted {
                 id,
                 author,
+                visibility,
                 involved,
             } => Self::PostDeleted {
                 post_id: id.as_i64(),
                 author_id: author.as_i64(),
+                visibility: encode_visibility(visibility).to_owned(),
                 involved_ids: involved.into_iter().map(AccountId::as_i64).collect(),
             },
             Event::FollowRequested(follow) => Self::FollowRequested(follow.into()),
@@ -96,13 +106,16 @@ impl carabiner_job_queue::Job for AnnounceEvent {
     ) -> Result<(), carabiner_job_queue::JobFailure> {
         let event = match self {
             Self::PostPublished { post_id } => Event::PostPublished(PostId::from_i64(post_id)),
+            Self::PostEdited { post_id } => Event::PostEdited(PostId::from_i64(post_id)),
             Self::PostDeleted {
                 post_id,
                 author_id,
+                visibility,
                 involved_ids,
             } => Event::PostDeleted {
                 id: PostId::from_i64(post_id),
                 author: AccountId::from_i64(author_id),
+                visibility: decode_visibility(&visibility)?,
                 involved: involved_ids.into_iter().map(AccountId::from_i64).collect(),
             },
             Self::FollowRequested(follow) => Event::FollowRequested(follow.try_into()?),
@@ -121,6 +134,68 @@ impl carabiner_job_queue::Job for AnnounceEvent {
             }
         };
         federation.announce(event).await?;
+        Ok(())
+    }
+}
+
+/// メールを送るジョブ
+#[derive(Serialize, Deserialize)]
+struct SendMail {
+    to: String,
+    content: MailRecord,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum MailRecord {
+    ConfirmAddress { token: String },
+    Approved { username: String },
+    Rejected { username: String },
+}
+
+impl From<Mail> for SendMail {
+    fn from(mail: Mail) -> Self {
+        Self {
+            to: mail.to.as_str().to_owned(),
+            content: match mail.content {
+                MailContent::ConfirmAddress(token) => MailRecord::ConfirmAddress {
+                    token: token.as_str().to_owned(),
+                },
+                MailContent::Approved(username) => MailRecord::Approved {
+                    username: username.as_str().to_owned(),
+                },
+                MailContent::Rejected(username) => MailRecord::Rejected {
+                    username: username.as_str().to_owned(),
+                },
+            },
+        }
+    }
+}
+
+impl carabiner_job_queue::Job for SendMail {
+    const QUEUE_NAME: &'static str = "send_mail";
+    type Context = std::sync::Arc<dyn carabiner_domain::port::Mailer>;
+
+    async fn call(
+        self,
+        mailer: Self::Context,
+        _: &dyn carabiner_job_queue::Attempt,
+    ) -> Result<(), carabiner_job_queue::JobFailure> {
+        let mail = Mail {
+            to: EmailAddress::parse(&self.to)?,
+            content: match self.content {
+                MailRecord::ConfirmAddress { token } => MailContent::ConfirmAddress(
+                    carabiner_domain::Token::parse(&token).ok_or("invalid token")?,
+                ),
+                MailRecord::Approved { username } => {
+                    MailContent::Approved(Username::parse(&username)?)
+                }
+                MailRecord::Rejected { username } => {
+                    MailContent::Rejected(Username::parse(&username)?)
+                }
+            },
+        };
+        mailer.send(&mail).await?;
         Ok(())
     }
 }
@@ -337,6 +412,52 @@ impl ThreadIds {
     }
 }
 
+/// 読むタイムラインの種類
+#[derive(Clone, Copy)]
+enum TimelineKind {
+    Home,
+    Local,
+    Account(AccountId),
+}
+
+struct ApplicationRecord {
+    id: i64,
+    username: String,
+    email: String,
+    message: String,
+    password_hash: String,
+}
+
+impl TryFrom<ApplicationRecord> for Application {
+    type Error = BoxError;
+
+    fn try_from(record: ApplicationRecord) -> Result<Self, BoxError> {
+        Ok(Self {
+            id: carabiner_domain::ApplicationId::from_i64(record.id),
+            username: Username::parse(&record.username)?,
+            email: EmailAddress::parse(&record.email)?,
+            message: record.message,
+            password_hash: record.password_hash,
+        })
+    }
+}
+
+fn follow_entries(follows: &[(i64, i64)], accounts: Vec<Account>) -> Vec<FollowEntry> {
+    let mut accounts: HashMap<_, _> = accounts
+        .into_iter()
+        .map(|account| (account.id.as_i64(), account))
+        .collect();
+    follows
+        .iter()
+        .filter_map(|(id, account)| {
+            Some(FollowEntry {
+                id: carabiner_domain::FollowId::from_i64(*id),
+                account: accounts.remove(account)?,
+            })
+        })
+        .collect()
+}
+
 struct AccountRecord {
     id: i64,
     username: String,
@@ -348,6 +469,7 @@ struct AccountRecord {
     avatar_format: Option<String>,
     avatar_url: Option<String>,
     approves_followers: bool,
+    shown_to_visitors: String,
     suspended: bool,
     origin_url: Option<String>,
 }
@@ -373,6 +495,12 @@ impl TryFrom<AccountRecord> for Account {
                     .map(Avatar::Remote),
             },
             approves_followers: record.approves_followers,
+            shown_to_visitors: match &*record.shown_to_visitors {
+                "public" => VisitorAccess::PublicOnly,
+                "unlisted" => VisitorAccess::PublicAndUnlisted,
+                "nothing" => VisitorAccess::Nothing,
+                access => return Err(format!("unknown visitor access `{access}`").into()),
+            },
             suspended: record.suspended,
             origin_url: record.origin_url.as_deref().map(decode_url).transpose()?,
         })
@@ -404,6 +532,7 @@ fn encode_avatar(avatar: Option<&Avatar>) -> AvatarColumns<'_> {
 struct PostRecord {
     id: i64,
     author_id: i64,
+    warning: Option<String>,
     body: String,
     body_spans: String,
     visibility: String,
@@ -411,12 +540,14 @@ struct PostRecord {
     is_partial: bool,
     mentions: Vec<i64>,
     published_at: std::time::SystemTime,
+    edited_at: Option<std::time::SystemTime>,
     origin_url: Option<String>,
     viewer_follows_author: bool,
     author_blocks_viewer: bool,
     viewer_hides_author: bool,
     boosts: i64,
     boosted_by_viewer: bool,
+    bookmarked_by_viewer: bool,
 }
 
 struct AttachmentRecord {
@@ -438,8 +569,8 @@ struct ReactionCountRecord {
 struct EntryRecord {
     position: i64,
     post_id: i64,
-    source_id: i64,
-    is_boost: bool,
+    /// ブーストによって現れた項目なら、ブーストしたアカウント
+    booster_id: Option<i64>,
 }
 
 struct NotificationRecord {
@@ -501,13 +632,9 @@ impl Views {
             let post = carabiner_domain::Post {
                 id,
                 author: author.id,
+                warning: record.warning,
                 body: decode_rich_text(record.body, &record.body_spans)?,
-                visibility: match &*record.visibility {
-                    "public" => Visibility::Public,
-                    "unlisted" => Visibility::Unlisted,
-                    "followers" => Visibility::Followers,
-                    visibility => return Err(format!("unknown visibility `{visibility}`").into()),
-                },
+                visibility: decode_visibility(&record.visibility)?,
                 in_reply_to: record.in_reply_to.map(PostId::from_i64),
                 mentions: record
                     .mentions
@@ -517,6 +644,7 @@ impl Views {
                 attachments: Vec::new(),
                 is_partial: record.is_partial,
                 published_at: record.published_at,
+                edited_at: record.edited_at,
                 origin_url: record.origin_url.as_deref().map(decode_url).transpose()?,
             };
             let view = PostView {
@@ -530,6 +658,7 @@ impl Views {
                 reactions: Vec::new(),
                 boosts: record.boosts.try_into()?,
                 boosted_by_viewer: record.boosted_by_viewer,
+                bookmarked_by_viewer: record.bookmarked_by_viewer,
             };
             views.insert(id, view);
         }
@@ -586,11 +715,9 @@ impl Views {
                 Some(carabiner_domain::TimelineEntry {
                     position: carabiner_domain::Position::from_i64(entry.position),
                     view: self.posts.get(&PostId::from_i64(entry.post_id))?.clone(),
-                    boosted_by: if entry.is_boost {
-                        let booster = AccountId::from_i64(entry.source_id);
-                        Some(self.accounts.get(&booster)?.clone())
-                    } else {
-                        None
+                    boosted_by: match entry.booster_id.map(AccountId::from_i64) {
+                        Some(booster) => Some(self.accounts.get(&booster)?.clone()),
+                        None => None,
                     },
                 })
             })
@@ -677,12 +804,57 @@ fn encode_visibility(visibility: Visibility) -> &'static str {
         Visibility::Public => "public",
         Visibility::Unlisted => "unlisted",
         Visibility::Followers => "followers",
+        Visibility::Direct => "direct",
     }
+}
+
+fn decode_visibility(visibility: &str) -> Result<Visibility, BoxError> {
+    match visibility {
+        "public" => Ok(Visibility::Public),
+        "unlisted" => Ok(Visibility::Unlisted),
+        "followers" => Ok(Visibility::Followers),
+        "direct" => Ok(Visibility::Direct),
+        visibility => Err(format!("unknown visibility `{visibility}`").into()),
+    }
+}
+
+fn encode_visitor_access(access: VisitorAccess) -> &'static str {
+    match access {
+        VisitorAccess::PublicOnly => "public",
+        VisitorAccess::PublicAndUnlisted => "unlisted",
+        VisitorAccess::Nothing => "nothing",
+    }
+}
+
+fn encode_registration(mode: RegistrationMode) -> &'static str {
+    match mode {
+        RegistrationMode::Invite => "invite",
+        RegistrationMode::Approval => "approval",
+        RegistrationMode::Open => "open",
+        RegistrationMode::Closed => "closed",
+    }
+}
+
+fn decode_registration(mode: &str) -> Result<RegistrationMode, BoxError> {
+    match mode {
+        "invite" => Ok(RegistrationMode::Invite),
+        "approval" => Ok(RegistrationMode::Approval),
+        "open" => Ok(RegistrationMode::Open),
+        "closed" => Ok(RegistrationMode::Closed),
+        mode => Err(format!("unknown registration mode `{mode}`").into()),
+    }
+}
+
+/// `time` に作った ID のうち、最も小さいもの
+fn first_id_at(time: std::time::SystemTime) -> Result<i64, BoxError> {
+    let millis = time.duration_since(std::time::UNIX_EPOCH)?.as_millis();
+    Ok(i64::try_from(millis)? << 16)
 }
 
 fn encode_role(role: Role) -> &'static str {
     match role {
         Role::Member => "member",
+        Role::Moderator => "moderator",
         Role::Admin => "admin",
     }
 }
@@ -690,6 +862,7 @@ fn encode_role(role: Role) -> &'static str {
 fn decode_role(role: &str) -> Result<Role, BoxError> {
     match role {
         "member" => Ok(Role::Member),
+        "moderator" => Ok(Role::Moderator),
         "admin" => Ok(Role::Admin),
         role => Err(format!("unknown role `{role}`").into()),
     }
@@ -716,6 +889,11 @@ fn encode_media_format(format: MediaFormat) -> &'static str {
         MediaFormat::Png => "png",
         MediaFormat::Gif => "gif",
         MediaFormat::WebP => "webp",
+        MediaFormat::Mp4 => "mp4",
+        MediaFormat::WebM => "webm",
+        MediaFormat::Mp3 => "mp3",
+        MediaFormat::M4a => "m4a",
+        MediaFormat::Ogg => "ogg",
     }
 }
 
@@ -727,6 +905,11 @@ fn decode_media(key: &str, format: &str) -> Result<StoredMedia, BoxError> {
             "png" => MediaFormat::Png,
             "gif" => MediaFormat::Gif,
             "webp" => MediaFormat::WebP,
+            "mp4" => MediaFormat::Mp4,
+            "webm" => MediaFormat::WebM,
+            "mp3" => MediaFormat::Mp3,
+            "m4a" => MediaFormat::M4a,
+            "ogg" => MediaFormat::Ogg,
             format => return Err(format!("unknown media format `{format}`").into()),
         },
     })
