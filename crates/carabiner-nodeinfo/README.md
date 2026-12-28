@@ -68,5 +68,6 @@ let url = [Version::V2_1, Version::V2_0]
 let info: NodeInfo = serde_json::from_slice(&fetch(url)?)?;
 ```
 
+- 取得するときの`Accept`は、`application/json`にする。
 - スキーマが求めるメンバーのない文書は、エラーになる。
 - 応答の大きさは制限しないので、HTTPクライアントの側で制限する。
