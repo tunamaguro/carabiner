@@ -642,12 +642,20 @@ async fn purge_removes_everything_of_an_account(store: &impl TestStore) {
         let reaction = reaction(id, account, post, None);
         store.insert_reaction(&reaction, NOTHING).await.unwrap();
     }
-    add_follow(store, 1, alice(), bob()).await;
-    let muted = Restriction {
-        target: RestrictionTarget::Account(bob()),
-        kind: RestrictionKind::Mute,
-    };
-    let inserted = store.insert_restriction(alice(), &muted, NOTHING);
+    for (id, account, target) in [(1, alice(), bob()), (2, bob(), alice())] {
+        let follow = follow(id, account, target, FollowState::Accepted);
+        let effects = notify(10 + id, target, account, NotificationKind::Followed);
+        store.insert_follow(&follow, effects).await.unwrap();
+        let muted = Restriction {
+            target: RestrictionTarget::Account(target),
+            kind: RestrictionKind::Mute,
+        };
+        let inserted = store.insert_restriction(account, &muted, NOTHING);
+        inserted.await.unwrap();
+    }
+    let host = Host::parse("remote.example").unwrap();
+    let muted = host_restriction(&host, RestrictionKind::Mute);
+    let inserted = store.insert_restriction(bob(), &muted, NOTHING);
     inserted.await.unwrap();
 
     for _ in 0..2 {
@@ -658,9 +666,11 @@ async fn purge_removes_everything_of_an_account(store: &impl TestStore) {
     let own = store.find_post(PostId::from_i64(2), Some(alice())).await;
     let own = own.unwrap().unwrap();
     assert_eq!((own.reactions.len(), own.boosts), (0, 0));
-    assert_eq!(notification_ids(store, alice()).await, [] as [i64; 0]);
-    assert_eq!(store.find_follow(alice(), bob()).await.unwrap(), None);
-    assert_eq!(store.list_restrictions(alice()).await.unwrap(), []);
+    for (account, other) in [(alice(), bob()), (bob(), alice())] {
+        assert_eq!(notification_ids(store, account).await, [] as [i64; 0]);
+        assert_eq!(store.find_follow(account, other).await.unwrap(), None);
+        assert_eq!(store.list_restrictions(account).await.unwrap(), []);
+    }
     let boosted = store.find_boost(alice(), theirs.id).await.unwrap();
     assert_eq!(boosted, None);
     let unused = store.unused_media(UNIX_EPOCH + Duration::from_secs(1));
