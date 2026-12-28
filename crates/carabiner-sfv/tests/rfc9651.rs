@@ -219,6 +219,28 @@ fn values_of_the_required_sizes_are_accepted() {
     );
 }
 
+/// 再帰で読むと、スタックがあふれてプロセスごと落ちる長さの入力
+#[test]
+fn long_input_does_not_overflow_the_stack() {
+    const COUNT: usize = 100_000;
+
+    for unit in ["(", "((1),", "(1 (", "a=(", "a=", "a=(a=", "1;a=(", "\"\\"] {
+        let input = unit.repeat(COUNT);
+        assert!(Item::parse([&input]).is_err(), "{unit:?}");
+        assert!(List::parse([&input]).is_err(), "{unit:?}");
+        assert!(Dictionary::parse([&input]).is_err(), "{unit:?}");
+    }
+    for input in [
+        format!("({})", "1 ".repeat(COUNT)),
+        format!("{}1", "1,".repeat(COUNT)),
+        format!("1{}", ";a".repeat(COUNT)),
+    ] {
+        let list = List::parse([&input]).unwrap();
+        assert_eq!(list.clone(), list);
+        assert!(list.serialize().is_some());
+    }
+}
+
 #[test]
 fn syntax_errors_tell_the_position() {
     let error = Dictionary::parse(["a=1", "b=!"]).unwrap_err();
