@@ -22,6 +22,29 @@ const LISTS: [&str; 10] = [
     "anyOf",
 ];
 
+/// 1つの文書に含められるJSONオブジェクトの数
+///
+/// `{}`の2バイトが1 KB近い構造体になるので、制限しないと、文書の約300倍のメモリを使わせることができる。
+const MAX_OBJECTS: usize = 10_000;
+
+/// 読む前の文書が大きすぎないかを確かめる
+pub(crate) fn check_size<E: serde::de::Error>(document: &Map<String, Value>) -> Result<(), E> {
+    fn count(value: &Value) -> usize {
+        match value {
+            Value::Array(values) => values.iter().map(count).sum(),
+            Value::Object(map) => count_in(map),
+            _ => 0,
+        }
+    }
+    fn count_in(map: &Map<String, Value>) -> usize {
+        1 + map.values().map(count).sum::<usize>()
+    }
+    if count_in(document) > MAX_OBJECTS {
+        return Err(E::custom("the document has too many objects"));
+    }
+    Ok(())
+}
+
 /// JSONオブジェクトの一部か全部を占める、プロパティの組
 pub(crate) trait Properties: Sized {
     /// 自分のプロパティを`map`から取り出す

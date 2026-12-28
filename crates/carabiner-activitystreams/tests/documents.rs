@@ -1,5 +1,5 @@
 use carabiner_activitystreams::{
-    Activity, Actor, CONTEXT, Endpoints, Link, Object, ObjectOrLink, PUBLIC, Type,
+    Activity, Actor, CONTEXT, Collection, Endpoints, Link, Object, ObjectOrLink, PUBLIC, Type,
 };
 use serde_json::json;
 
@@ -130,4 +130,16 @@ fn the_deepest_json_does_not_overflow_the_stack() {
 fn a_document_must_be_an_object() {
     assert!(serde_json::from_value::<Object>(json!("https://example.com/1")).is_err());
     assert!(serde_json::from_value::<ObjectOrLink>(json!([])).is_err());
+}
+
+#[test]
+fn a_document_with_too_many_objects_is_refused() {
+    for (count, is_readable) in [(10_000, true), (10_001, false)] {
+        let items = vec![json!({}); count - 1];
+        let document = json!({ "type": "Collection", "items": items });
+        let as_struct = serde_json::from_value::<Collection>(document.clone());
+        assert_eq!(as_struct.is_ok(), is_readable);
+        let as_enum = serde_json::from_value::<ObjectOrLink>(document);
+        assert_eq!(as_enum.is_ok(), is_readable);
+    }
 }

@@ -1,7 +1,7 @@
 use serde::de::Error;
 use serde_json::{Map, Value};
 
-use crate::property::{Element, Properties, Property};
+use crate::property::{Element, Properties, Property, check_size};
 use crate::{
     Activity, Actor, Collection, CollectionPage, Link, Object, Place, Profile, Question,
     Relationship, Tombstone, Type,
@@ -179,7 +179,10 @@ impl Element for ObjectOrLink {
 
 impl<'de> serde::Deserialize<'de> for ObjectOrLink {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Self::read(Value::deserialize(deserializer)?)
-            .ok_or_else(|| D::Error::custom("expected a string or a JSON object"))
+        let value = Value::deserialize(deserializer)?;
+        if let Value::Object(document) = &value {
+            check_size(document)?;
+        }
+        Self::read(value).ok_or_else(|| D::Error::custom("expected a string or a JSON object"))
     }
 }

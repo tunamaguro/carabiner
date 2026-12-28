@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{Map, Value};
 
-use crate::property::{Element, Properties, Property};
+use crate::property::{Element, Properties, Property, check_size};
 use crate::{ObjectOrLink, Type};
 
 /// 構造体と、JSONとの変換を定義する
@@ -62,7 +62,9 @@ macro_rules! vocabulary {
 
         impl<'de> serde::Deserialize<'de> for $name {
             fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-                Map::deserialize(deserializer).map(|mut map| Self::take(&mut map))
+                let mut map = Map::deserialize(deserializer)?;
+                check_size(&map)?;
+                Ok(Self::take(&mut map))
             }
         }
 
