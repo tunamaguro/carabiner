@@ -235,6 +235,7 @@ dependencies = [
  "carabiner-domain",
  "carabiner-job-queue",
  "carabiner-rusqlite",
+ "carabiner-store",
  "html5gum",
  "httpdate",
  "jiff",

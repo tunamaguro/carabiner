@@ -9,6 +9,7 @@ mod announce;
 mod client;
 pub use client::{Client, ClientConfig};
 mod html;
+mod inbox;
 mod server;
 pub use server::Server;
 mod signature;

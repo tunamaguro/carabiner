@@ -58,6 +58,8 @@ pub struct ClientConfig {
 pub(crate) enum PeerError {
     /// 求めたものが、相手のサーバーにない
     Gone,
+    /// 相手のサーバーとの連合を遮断している
+    Blocked,
     /// 相手の内容が決まりに合わない。やり直しても変わらない。
     Unacceptable(&'static str),
     /// 通信か保存に失敗した。やり直せば成功するかもしれない。
@@ -162,13 +164,13 @@ impl Client {
             .filter(|parsed: &i64| parsed.to_string() == id)
     }
 
-    /// このサーバーのアカウントの URI でなければ `None` を返す
+    /// このサーバーのアカウントの URI でないか、凍結したアカウントなら `None` を返す
     pub(crate) async fn find_local_account(&self, uri: &str) -> Result<Option<Account>, Failure> {
         let Some(id) = self.local_id(uri, "users") else {
             return Ok(None);
         };
         let account = self.store.find_account(AccountId::from_i64(id)).await?;
-        Ok(account.filter(Account::is_local))
+        Ok(account.filter(|account| account.is_local() && !account.suspended))
     }
 
     /// 署名に使う鍵を返す。まだなければ作る。
@@ -202,6 +204,15 @@ impl Client {
         })
     }
 
+    /// 連合を遮断したホストの URL か
+    pub(crate) async fn is_blocked(&self, url: &Url) -> Result<bool, Failure> {
+        let Some(host) = Host::parse(authority(url)) else {
+            return Ok(false);
+        };
+        let blocked = self.store.blocked_hosts().await?;
+        Ok(blocked.iter().any(|blocked| blocked.covers(&host)))
+    }
+
     /// 署名を付けて送り、リダイレクトをたどった最後の応答を返す
     pub(crate) async fn send(
         &self,
@@ -221,6 +232,9 @@ impl Client {
                 }
                 if url.origin().ascii_serialization() == self.origin {
                     return Err(PeerError::Unacceptable("the URL is on this server"));
+                }
+                if self.is_blocked(&url).await? {
+                    return Err(PeerError::Blocked);
                 }
                 let host = authority(&url).to_owned();
                 let now = self.clock.now();
@@ -441,7 +455,12 @@ impl Client {
             handle,
             display_name: display_name.take(MAX_DISPLAY_NAME_CHARS).collect(),
             bio: crate::html::parse(document["summary"].as_str().unwrap_or_default(), |_| None),
+            avatar: items(&document["icon"])
+                .iter()
+                .find_map(file_url)
+                .map(carabiner_domain::Avatar::Remote),
             approves_followers: document["manuallyApprovesFollowers"] == Value::Bool(true),
+            suspended: false,
             origin_url: page_url(document, uri),
         };
         let id = self.federation_store.save_actor(&account, &actor).await?;
@@ -532,7 +551,7 @@ impl port::Directory for Client {
             };
             match found.await {
                 Ok(account) => Ok(account),
-                Err(PeerError::Gone) => Ok(None),
+                Err(PeerError::Gone | PeerError::Blocked) => Ok(None),
                 Err(PeerError::Unacceptable(reason)) => {
                     tracing::debug!(?query, reason, "cannot use what the peer returned");
                     Ok(None)
@@ -651,6 +670,13 @@ pub(crate) fn page_url(document: &Value, uri: &str) -> Option<WebUrl> {
         })
         .filter(|page| is_same_origin(page, uri));
     WebUrl::parse(page.unwrap_or(uri))
+}
+
+/// 添付ファイルやアイコンの URL
+pub(crate) fn file_url(file: &Value) -> Option<WebUrl> {
+    let url = items(&file["url"]).first()?;
+    let url = url.as_str().or_else(|| url["href"].as_str())?;
+    WebUrl::parse(url).filter(|url| url.as_str().len() <= MAX_URI_BYTES)
 }
 
 fn authority(url: &Url) -> &str {

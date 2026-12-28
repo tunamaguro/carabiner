@@ -25,6 +25,7 @@ url = { workspace = true }
 [dev-dependencies]
 axum = { workspace = true, features = ["http1", "tokio"] }
 carabiner-rusqlite = { workspace = true }
+carabiner-store = { workspace = true }
 rusqlite = { workspace = true }
 tokio = { workspace = true, features = ["macros"] }
 tower = { workspace = true, features = ["util"] }

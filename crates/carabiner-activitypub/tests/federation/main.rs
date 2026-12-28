@@ -1,4 +1,3 @@
-mod fake_store;
 mod peer;
 
 use std::sync::Arc;
@@ -8,16 +7,19 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use axum::http::{Method, Request, StatusCode};
 use base64::Engine;
 use carabiner_activitypub::{Client, ClientConfig, FederationStore, RemoteActor, Server};
-use carabiner_domain::port::{Directory, Federation, Follows, Posts};
+use carabiner_domain::port::{
+    Accounts, Administration, Directory, Follows, MediaRecords, Posts, Users,
+};
 use carabiner_domain::{
-    Account, AccountId, Draft, Event, Follow, FollowId, FollowState, Instance, Post, PostId,
-    RichText, Visibility,
+    Account, AccountId, Attachment, AttachmentKind, Avatar, Draft, DraftAttachment, Effects,
+    Follow, FollowId, FollowState, Host, Instance, Media, MediaFormat, MediaKey, Post, PostId,
+    PostView, RichText, StoredMedia, Visibility, WebUrl,
 };
 use carabiner_job_queue::{JobStore, RusqliteQueue};
+use carabiner_store::SqliteStore;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
-use fake_store::FakeStore;
 use peer::{ACTIVITY_JSON, Peer, SignaturePlan};
 
 const ORIGIN: &str = "http://carabiner.example";
@@ -41,23 +43,49 @@ impl carabiner_domain::port::Random for SystemRandom {
     }
 }
 
-struct UnusedHasher;
+type BoxFuture<'a, T> = std::pin::Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+type Failure = carabiner_domain::Failure;
 
-impl carabiner_domain::port::PasswordHasher for UnusedHasher {
-    fn hash(
+/// 連合では使わない外部の仕組み
+struct Unused;
+
+impl carabiner_domain::port::PasswordHasher for Unused {
+    fn hash(&self, _: String) -> BoxFuture<'_, Result<String, Failure>> {
+        unimplemented!()
+    }
+
+    fn verify(&self, _: String, _: String) -> BoxFuture<'_, Result<bool, Failure>> {
+        unimplemented!()
+    }
+}
+
+impl carabiner_domain::port::MediaCleaner for Unused {
+    fn clean(
         &self,
-        _: String,
-    ) -> std::pin::Pin<
-        Box<dyn Future<Output = Result<String, carabiner_domain::Failure>> + Send + '_>,
-    > {
-        unimplemented!("federation does not hash passwords")
+        _: Vec<u8>,
+    ) -> BoxFuture<'_, Result<Option<carabiner_domain::CleanMedia>, Failure>> {
+        unimplemented!()
+    }
+}
+
+impl carabiner_domain::port::Blobs for Unused {
+    fn put<'a>(&'a self, _: &'a MediaKey, _: Vec<u8>) -> BoxFuture<'a, Result<(), Failure>> {
+        unimplemented!()
+    }
+
+    fn get<'a>(&'a self, _: &'a MediaKey) -> BoxFuture<'a, Result<Option<Vec<u8>>, Failure>> {
+        unimplemented!()
+    }
+
+    fn delete<'a>(&'a self, _: &'a MediaKey) -> BoxFuture<'a, Result<(), Failure>> {
+        unimplemented!()
     }
 }
 
 struct App {
     bob: AccountId,
     clock: Arc<TestClock>,
-    store: Arc<FakeStore>,
+    store: SqliteStore,
     client: Arc<Client>,
     instance: Instance,
     server: Server,
@@ -68,13 +96,23 @@ impl App {
     /// `bob`（ID は 1）がいる `origin` のサーバー
     async fn new(origin: &str, allows_insecure_peers: bool) -> Self {
         let clock = Arc::new(TestClock(NOW.into()));
-        let store = Arc::new(FakeStore::default());
-        store.add_account(local_account(1, "bob"));
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        let conn = carabiner_rusqlite::AsyncConnection::new(conn);
+        let store = SqliteStore::new(conn.clone());
+        store.migrate().await.unwrap();
+        let bob = AccountId::from_i64(1);
+        let user = carabiner_domain::User {
+            account_id: bob,
+            role: carabiner_domain::Role::Member,
+            password_hash: String::new(),
+        };
+        let account = account(1, "bob");
+        assert!(store.insert_user(&account, &user).await.unwrap());
         let client = Client::new(ClientConfig {
             origin: origin.to_owned(),
             allows_insecure_peers,
-            store: store.clone(),
-            federation_store: store.clone(),
+            store: Arc::new(store.clone()),
+            federation_store: Arc::new(store.clone()),
             clock: clock.clone(),
             random: Arc::new(SystemRandom),
         })
@@ -82,18 +120,18 @@ impl App {
         let client = Arc::new(client);
         let instance = Instance::new(carabiner_domain::Ports {
             host: client.host().clone(),
-            store: store.clone(),
+            store: Arc::new(store.clone()),
             directory: client.clone(),
-            password_hasher: Arc::new(UnusedHasher),
+            media_cleaner: Arc::new(Unused),
+            blobs: Arc::new(Unused),
+            password_hasher: Arc::new(Unused),
             clock: clock.clone(),
             random: Arc::new(SystemRandom),
         });
-        let conn = rusqlite::Connection::open_in_memory().unwrap();
-        let queue = RusqliteQueue::new(carabiner_rusqlite::AsyncConnection::new(conn));
-        queue.migrate().await.unwrap();
+        let queue = RusqliteQueue::new(conn);
         let server = Server::new(client.clone(), instance.clone(), Arc::new(queue.clone()));
         Self {
-            bob: AccountId::from_i64(1),
+            bob,
             clock,
             store,
             client,
@@ -105,8 +143,9 @@ impl App {
 
     async fn start() -> Self {
         let app = Self::new(ORIGIN, true).await;
-        let worker = app.server.worker(Arc::new(app.queue.clone()));
-        tokio::spawn(async move { worker.run().await });
+        let events = app.store.event_worker(Arc::new(app.server.clone()));
+        let jobs = app.server.worker(Arc::new(app.queue.clone()));
+        tokio::spawn(async move { tokio::join!(events.run(), jobs.run()) });
         app
     }
 
@@ -132,22 +171,28 @@ impl App {
         self.request(peer.sign(plan)).await
     }
 
-    /// 保存された出来事を、本番のジョブと同じように伝える
-    async fn announce_events(&self) {
-        for event in self.store.take_events() {
-            self.server.announce(event).await.unwrap();
-        }
+    /// 他のサーバーの投稿を、保存されていれば返す
+    async fn find_received(&self, uri: &str) -> Option<PostView> {
+        let id = self.store.find_post_id(uri).await.unwrap()?;
+        self.store.find_post(id, None).await.unwrap()
     }
 
-    async fn wait_for_posts(&self, count: usize) -> Vec<Post> {
+    async fn wait_for_received(&self, uri: &str) -> PostView {
         tokio::time::timeout(Duration::from_secs(20), async {
-            while self.store.posts().len() < count {
+            loop {
+                if let Some(view) = self.find_received(uri).await {
+                    return view;
+                }
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
         .await
-        .expect("the posts were not saved");
-        self.store.posts()
+        .expect("the post was not saved")
+    }
+
+    async fn is_following(&self, follower: AccountId, followee: AccountId) -> bool {
+        let follow = self.store.find_follow(follower, followee).await.unwrap();
+        follow.is_some_and(|follow| follow.state == FollowState::Accepted)
     }
 
     async fn look_up(&self, query: &str) -> Option<Account> {
@@ -161,7 +206,8 @@ impl App {
             followee,
             state: FollowState::Accepted,
         };
-        assert!(self.store.insert_follow(&follow, None).await.unwrap());
+        let inserted = self.store.insert_follow(&follow, Effects::default()).await;
+        assert!(inserted.unwrap());
         follow
     }
 
@@ -170,6 +216,7 @@ impl App {
             text: text.to_owned(),
             visibility,
             in_reply_to: None,
+            attachments: Vec::new(),
         };
         self.instance.publish(self.bob, draft).await.unwrap()
     }
@@ -177,13 +224,15 @@ impl App {
 
 const BOB_URI: &str = "http://carabiner.example/users/1";
 
-fn local_account(id: i64, username: &str) -> Account {
+fn account(id: i64, username: &str) -> Account {
     Account {
         id: AccountId::from_i64(id),
         handle: username.parse().unwrap(),
         display_name: String::new(),
         bio: RichText::default(),
+        avatar: None,
         approves_followers: false,
+        suspended: false,
         origin_url: None,
     }
 }
@@ -259,7 +308,7 @@ async fn an_activity_signed_with_openssl_is_accepted() {
         public_key: base64::prelude::BASE64_STANDARD.decode(PUBLIC_KEY).unwrap(),
         fetched_at: SystemTime::now(),
     };
-    let account = local_account(2, "alice@peer.example");
+    let account = self::account(2, "alice@peer.example");
     app.store.save_actor(&account, &actor).await.unwrap();
 
     for headers in [RFC9421, CAVAGE] {
@@ -382,7 +431,9 @@ async fn the_signer_cannot_speak_for_others() {
         // 断ると、ほかの人のアクティビティを転送した相手が、送り直し続ける
         assert_eq!(status, StatusCode::ACCEPTED, "{activity}");
     }
-    assert!(app.store.posts().is_empty());
+    // どの投稿も bob にメンションしているので、受け取っていれば通知がある
+    let notifications = app.instance.notifications(app.bob, None, 10).await.unwrap();
+    assert!(notifications.is_empty());
 }
 
 #[tokio::test]
@@ -448,7 +499,6 @@ async fn a_follow_is_answered_with_an_accept_that_names_it() {
     let follow = follow_activity(&peer, "alice");
 
     let status = app.receive(&peer, "alice", &follow).await;
-    app.announce_events().await;
 
     assert_eq!(status, StatusCode::ACCEPTED);
     let deliveries = peer.wait_for_deliveries(1).await;
@@ -459,24 +509,35 @@ async fn a_follow_is_answered_with_an_accept_that_names_it() {
     assert_eq!(accept["object"]["id"], follow["id"]);
 }
 
+fn undo(peer: &Peer, name: &str, object: impl Into<Value>) -> Value {
+    json!({
+        "id": format!("{}/undo/{}", peer.origin, PostId::new(SystemTime::now(), &SystemRandom).as_i64()),
+        "type": "Undo",
+        "actor": peer.uri(name),
+        "object": object.into(),
+    })
+}
+
 #[tokio::test]
-async fn an_undone_follow_no_longer_exists() {
+async fn only_the_latest_follow_can_be_undone() {
     let app = App::new(ORIGIN, true).await;
     let peer = Peer::start().await;
     peer.add_actor("alice");
-    let follow = follow_activity(&peer, "alice");
-    app.receive(&peer, "alice", &follow).await;
-    assert_eq!(app.store.follows().len(), 1);
+    let first = follow_activity(&peer, "alice");
+    let mut second = first.clone();
+    second["id"] = json!(format!("{}/follows/def", peer.origin));
+    for follow in [&first, &second] {
+        app.receive(&peer, "alice", follow).await;
+    }
+    let alice = app.look_up(&peer.uri("alice")).await.unwrap().id;
 
-    let undo = json!({
-        "id": format!("{}#undo", follow["id"].as_str().unwrap()),
-        "type": "Undo",
-        "actor": peer.uri("alice"),
-        "object": follow,
-    });
-    app.receive(&peer, "alice", &undo).await;
+    app.receive(&peer, "alice", &undo(&peer, "alice", first))
+        .await;
+    assert!(app.is_following(alice, app.bob).await);
 
-    assert!(app.store.follows().is_empty());
+    app.receive(&peer, "alice", &undo(&peer, "alice", second))
+        .await;
+    assert!(!app.is_following(alice, app.bob).await);
 }
 
 #[tokio::test]
@@ -487,11 +548,10 @@ async fn a_remote_follow_stays_pending_until_it_is_accepted() {
     let alice = app.look_up(&peer.uri("alice")).await.unwrap();
 
     app.instance.follow(app.bob, alice.id).await.unwrap();
-    app.announce_events().await;
     let follow = peer.wait_for_deliveries(1).await[0].json();
     assert_eq!(follow["type"], "Follow");
     assert_eq!(follow["object"], peer.uri("alice"));
-    assert_eq!(app.store.follows()[0].state, FollowState::Pending);
+    assert!(!app.is_following(app.bob, alice.id).await);
 
     let accept = json!({
         "id": format!("{}/accepts/1", peer.origin),
@@ -501,7 +561,7 @@ async fn a_remote_follow_stays_pending_until_it_is_accepted() {
     });
     app.receive(&peer, "alice", &accept).await;
 
-    assert_eq!(app.store.follows()[0].state, FollowState::Accepted);
+    assert!(app.is_following(app.bob, alice.id).await);
 }
 
 #[tokio::test]
@@ -511,23 +571,18 @@ async fn unfollowing_undoes_the_follow_on_the_other_server() {
     peer.add_actor("alice");
     let alice = app.look_up(&peer.uri("alice")).await.unwrap().id;
     app.instance.follow(app.bob, alice).await.unwrap();
-    app.announce_events().await;
     let follow = peer.wait_for_deliveries(1).await[0].json();
 
     app.instance.unfollow(app.bob, alice).await.unwrap();
-    app.announce_events().await;
 
     let undo = peer.wait_for_deliveries(2).await[1].json();
     assert_eq!(undo["type"], "Undo");
     assert_eq!(undo["object"]["id"], follow["id"]);
 }
 
-/// `alice` へのメンションを投稿する。出来事は、まだ伝えていない。
-async fn mention(app: &App, peer: &Peer) -> PostId {
+async fn mention_alice(app: &App, peer: &Peer) -> Post {
     let text = format!("hi @alice@{}", peer.host());
-    let post = app.publish(&text, Visibility::Public).await;
-    app.store.take_events();
-    post.id
+    app.publish(&text, Visibility::Public).await
 }
 
 #[tokio::test]
@@ -596,17 +651,16 @@ async fn a_received_post_is_never_shown_wider_than_its_audience() {
     ];
 
     for (i, (mut audience, expected)) in audiences.into_iter().enumerate() {
-        let text = format!("post {i}");
-        audience["id"] = json!(format!("{}/notes/{i}", peer.origin));
-        audience["content"] = json!(text);
+        let uri = format!("{}/notes/{i}", peer.origin);
+        audience["id"] = json!(uri);
         let activity = create_activity(&peer, "alice", audience);
 
         let status = app.receive(&peer, "alice", &activity).await;
 
         assert_eq!(status, StatusCode::ACCEPTED);
-        let posts = app.store.posts();
-        let stored = posts.iter().find(|post| post.body.text() == text);
-        assert_eq!(stored.map(|post| post.visibility), expected, "{activity}");
+        let stored = app.find_received(&uri).await;
+        let visibility = stored.map(|view| view.post.visibility);
+        assert_eq!(visibility, expected, "{activity}");
     }
 }
 
@@ -632,10 +686,10 @@ async fn the_post_that_a_received_reply_answers_is_fetched() {
     let reply = create_activity(&peer, "alice", json!({ "inReplyTo": parent_uri }));
     app.receive(&peer, "alice", &reply).await;
 
-    let posts = app.wait_for_posts(2).await;
-    let reply = posts.iter().find(|post| post.in_reply_to.is_some());
-    let parent_id = reply.unwrap().in_reply_to.unwrap();
-    let fetched = app.store.find_post(parent_id, None).await.unwrap().unwrap();
+    let fetched = app.wait_for_received(&parent_uri).await;
+    let parent_id = fetched.post.id;
+    let reply = app.find_received(&format!("{}/notes/1", peer.origin)).await;
+    assert_eq!(reply.unwrap().post.in_reply_to, Some(parent_id));
     assert_eq!(fetched.post.body.text(), "parent");
     assert_eq!(fetched.author.handle.username, "carol");
     // 投稿は ID の順に並ぶので、古い投稿の ID は、取得した時刻ではなく公開された時刻から作る
@@ -654,7 +708,10 @@ async fn a_reply_to_a_post_that_no_longer_exists_is_kept() {
     let reply = create_activity(&peer, "alice", json!({ "inReplyTo": gone }));
     app.receive(&peer, "alice", &reply).await;
 
-    assert_eq!(app.wait_for_posts(1).await[0].body.text(), "hi");
+    let reply = app
+        .wait_for_received(&format!("{}/notes/1", peer.origin))
+        .await;
+    assert_eq!(reply.post.body.text(), "hi");
 }
 
 #[tokio::test]
@@ -662,19 +719,11 @@ async fn a_server_that_refuses_rfc9421_receives_cavage_from_then_on() {
     let app = App::start().await;
     let peer = Peer::start().await;
     peer.add_actor("alice");
-    let first = mention(&app, &peer).await;
-    let second = mention(&app, &peer).await;
     peer.answer_inbox_with([401]);
 
-    app.server
-        .announce(Event::PostPublished(first))
-        .await
-        .unwrap();
+    mention_alice(&app, &peer).await;
     peer.wait_for_deliveries(2).await;
-    app.server
-        .announce(Event::PostPublished(second))
-        .await
-        .unwrap();
+    mention_alice(&app, &peer).await;
     let deliveries = peer.wait_for_deliveries(3).await;
 
     let formats: Vec<bool> = deliveries
@@ -693,11 +742,7 @@ async fn a_delivery_is_retried_until_the_server_refuses_it() {
     // 最初の配送は、二つの形式の署名を両方とも断られる
     peer.answer_inbox_with([401, 401, 404]);
 
-    let post = mention(&app, &peer).await;
-    app.server
-        .announce(Event::PostPublished(post))
-        .await
-        .unwrap();
+    mention_alice(&app, &peer).await;
 
     tokio::time::timeout(Duration::from_secs(20), async {
         while app.queue.failed_jobs(1).await.unwrap().is_empty() {
@@ -716,11 +761,7 @@ async fn every_request_is_signed_with_the_published_key() {
     let peer = Peer::start().await;
     peer.add_actor("alice");
 
-    let post = mention(&app, &peer).await;
-    app.server
-        .announce(Event::PostPublished(post))
-        .await
-        .unwrap();
+    mention_alice(&app, &peer).await;
     peer.wait_for_deliveries(1).await;
 
     let mut signers = Vec::new();
@@ -837,5 +878,308 @@ async fn webfinger_points_to_an_actor() {
         let request = Request::get(path).body(axum::body::Body::empty()).unwrap();
         let (_, actor) = app.get(request).await;
         assert_eq!(actor["id"], format!("{ORIGIN}{path}"));
+    }
+}
+
+fn activity(peer: &Peer, name: &str, kind: &str, object: impl Into<Value>) -> Value {
+    json!({
+        "id": format!("{}/{kind}/1", peer.origin),
+        "type": kind,
+        "actor": peer.uri(name),
+        "object": object.into(),
+    })
+}
+
+#[tokio::test]
+async fn a_received_reaction_or_boost_can_be_undone_by_its_uri() {
+    let app = App::new(ORIGIN, true).await;
+    let peer = Peer::start().await;
+    peer.add_actor("alice");
+    let post = app.publish("hello", Visibility::Public).await.id;
+    let uri = format!("{ORIGIN}/posts/{}", post.as_i64());
+    let count = async || {
+        let view = app.instance.view_post(post, None).await.unwrap();
+        (view.reactions.len(), view.boosts)
+    };
+
+    let mut emoji = activity(&peer, "alice", "EmojiReact", &*uri);
+    emoji["content"] = json!("🎉");
+    let received = [
+        (activity(&peer, "alice", "Like", &*uri), (1, 0)),
+        (emoji, (1, 0)),
+        (activity(&peer, "alice", "Announce", &*uri), (0, 1)),
+    ];
+    for (activity, expected) in received {
+        app.receive(&peer, "alice", &activity).await;
+        assert_eq!(count().await, expected, "{activity}");
+
+        let undo = undo(&peer, "alice", activity["id"].clone());
+        app.receive(&peer, "alice", &undo).await;
+        assert_eq!(count().await, (0, 0), "{activity}");
+    }
+}
+
+#[tokio::test]
+async fn a_post_boosted_by_a_followed_account_is_fetched() {
+    let app = App::start().await;
+    let peer = Peer::start().await;
+    peer.add_actor("alice");
+    peer.add_actor("carol");
+    let alice = app.look_up(&peer.uri("alice")).await.unwrap().id;
+    app.add_follow(app.bob, alice).await;
+    let boosted = create_activity(&peer, "carol", json!({ "tag": [] }))["object"].clone();
+    let uri = boosted["id"].as_str().unwrap().to_owned();
+    peer.serve("/notes/1", ACTIVITY_JSON, boosted);
+
+    let boost = activity(&peer, "alice", "Announce", &*uri);
+    app.receive(&peer, "alice", &boost).await;
+
+    let boosted = tokio::time::timeout(Duration::from_secs(20), async {
+        while app.wait_for_received(&uri).await.boosts == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    });
+    boosted.await.expect("the boost was not saved");
+}
+
+#[tokio::test]
+async fn what_a_user_does_to_a_remote_post_is_delivered_to_its_author() {
+    let app = App::start().await;
+    let peer = Peer::start().await;
+    peer.add_actor("alice");
+    let create = create_activity(&peer, "alice", json!({}));
+    app.receive(&peer, "alice", &create).await;
+    let uri = create["object"]["id"].as_str().unwrap();
+    let post = app.find_received(uri).await.unwrap().post.id;
+
+    app.instance.react(app.bob, post, None).await.unwrap();
+    let like = peer.wait_for_deliveries(1).await[0].json();
+    app.instance.boost(app.bob, post).await.unwrap();
+    let boost = peer.wait_for_deliveries(2).await[1].json();
+    app.instance.cancel_boost(app.bob, post).await.unwrap();
+    let undo = peer.wait_for_deliveries(3).await[2].json();
+
+    assert_eq!(
+        (&like["type"], &like["object"]),
+        (&json!("Like"), &json!(uri))
+    );
+    assert_eq!(boost["type"], "Announce");
+    assert_eq!(boost["object"], uri);
+    assert_eq!(undo["type"], "Undo");
+    assert_eq!(undo["object"]["id"], boost["id"]);
+}
+
+#[tokio::test]
+async fn a_deleted_post_is_deleted_on_the_server_that_received_it() {
+    let app = App::start().await;
+    let peer = Peer::start().await;
+    peer.add_actor("alice");
+    let post = mention_alice(&app, &peer).await;
+    peer.wait_for_deliveries(1).await;
+
+    app.instance.delete_post(app.bob, post.id).await.unwrap();
+
+    let delete = peer.wait_for_deliveries(2).await[1].json();
+    assert_eq!(delete["type"], "Delete");
+    let uri = format!("{ORIGIN}/posts/{}", post.id.as_i64());
+    assert_eq!(delete["object"]["id"], uri);
+}
+
+#[tokio::test]
+async fn a_remote_post_can_be_deleted_only_by_its_author() {
+    let app = App::new(ORIGIN, true).await;
+    let peer = Peer::start().await;
+    peer.add_actor("alice");
+    peer.add_actor("mallory");
+    let create = create_activity(&peer, "alice", json!({}));
+    app.receive(&peer, "alice", &create).await;
+    let uri = create["object"]["id"].as_str().unwrap();
+
+    for (name, is_kept) in [("mallory", true), ("alice", false)] {
+        let delete = activity(&peer, name, "Delete", uri);
+        app.receive(&peer, name, &delete).await;
+        assert_eq!(app.find_received(uri).await.is_some(), is_kept);
+    }
+    // 遅れて届いた投稿で、削除した投稿が戻らない
+    app.receive(&peer, "alice", &create).await;
+    assert!(app.find_received(uri).await.is_none());
+}
+
+#[tokio::test]
+async fn a_deleted_account_is_announced_and_gone() {
+    let app = App::start().await;
+    let peer = Peer::start().await;
+    peer.add_actor("alice");
+    let alice = app.look_up(&peer.uri("alice")).await.unwrap().id;
+    app.add_follow(alice, app.bob).await;
+    app.publish("hello", Visibility::Public).await;
+    peer.wait_for_deliveries(1).await;
+
+    let event = carabiner_domain::Event::AccountDeleted(app.bob);
+    let effects = Effects {
+        events: vec![event],
+        ..Effects::default()
+    };
+    app.store
+        .mark_account_deleted(app.bob, effects)
+        .await
+        .unwrap();
+
+    let delete = peer.wait_for_deliveries(2).await[1].json();
+    assert_eq!(
+        (&delete["type"], &delete["object"]),
+        (&json!("Delete"), &json!(BOB_URI))
+    );
+    let request = Request::get("/users/1").body(axum::body::Body::empty());
+    assert_eq!(app.request(request.unwrap()).await, StatusCode::GONE);
+}
+
+#[tokio::test]
+async fn a_remote_account_can_change_and_delete_itself() {
+    let app = App::new(ORIGIN, true).await;
+    let peer = Peer::start().await;
+    peer.add_actor("alice");
+    let id = app.look_up(&peer.uri("alice")).await.unwrap().id;
+    let mut document = peer.actor_document("alice");
+    document["name"] = json!("Alice");
+    document["icon"] = json!({ "type": "Image", "url": "https://media.example/alice.png" });
+
+    let update = activity(&peer, "alice", "Update", document);
+    app.receive(&peer, "alice", &update).await;
+
+    let account = app.store.find_account(id).await.unwrap().unwrap();
+    let avatar = WebUrl::parse("https://media.example/alice.png").map(Avatar::Remote);
+    assert_eq!((&*account.display_name, account.avatar), ("Alice", avatar));
+
+    let delete = activity(&peer, "alice", "Delete", peer.uri("alice"));
+    app.receive(&peer, "alice", &delete).await;
+
+    assert_eq!(app.store.find_account(id).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_block_by_a_remote_account_removes_the_follows() {
+    let app = App::new(ORIGIN, true).await;
+    let peer = Peer::start().await;
+    peer.add_actor("alice");
+    let alice = app.look_up(&peer.uri("alice")).await.unwrap().id;
+    app.add_follow(alice, app.bob).await;
+    app.add_follow(app.bob, alice).await;
+
+    let block = activity(&peer, "alice", "Block", BOB_URI);
+    app.receive(&peer, "alice", &block).await;
+
+    assert!(!app.is_following(alice, app.bob).await);
+    assert!(!app.is_following(app.bob, alice).await);
+}
+
+#[tokio::test]
+async fn a_blocked_host_is_neither_heard_nor_contacted() {
+    let app = App::new(ORIGIN, true).await;
+    let peer = Peer::start().await;
+    peer.add_actor("alice");
+    let host = Host::parse(peer.host()).unwrap();
+    app.store.block_host(&host).await.unwrap();
+
+    let status = app
+        .receive(&peer, "alice", &follow_activity(&peer, "alice"))
+        .await;
+
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(app.look_up(&peer.uri("alice")).await, None);
+    assert!(peer.received().is_empty());
+}
+
+#[tokio::test]
+async fn images_are_attached_with_their_descriptions() {
+    let app = App::new(ORIGIN, true).await;
+    let peer = Peer::start().await;
+    peer.add_actor("alice");
+    let file = StoredMedia {
+        key: MediaKey::parse("0123456789abcdef0123456789abcdef").unwrap(),
+        format: MediaFormat::Png,
+    };
+    let media = Media {
+        file: file.clone(),
+        owner: app.bob,
+        size: 1,
+        uploaded_at: SystemTime::now(),
+    };
+    app.store.insert_media(&media).await.unwrap();
+    let draft = Draft {
+        text: String::new(),
+        visibility: Visibility::Public,
+        in_reply_to: None,
+        attachments: vec![DraftAttachment {
+            media: file.key,
+            description: "a cat".to_owned(),
+        }],
+    };
+    let post = app.instance.publish(app.bob, draft).await.unwrap();
+    let request = Request::get(format!("/posts/{}", post.id.as_i64()));
+    let (_, note) = app
+        .get(request.body(axum::body::Body::empty()).unwrap())
+        .await;
+    let attachment = json!({
+        "type": "Document",
+        "mediaType": "image/png",
+        "url": format!("{ORIGIN}/media/0123456789abcdef0123456789abcdef"),
+        "name": "a cat",
+    });
+    assert_eq!(note["attachment"], json!([attachment]));
+
+    let received = create_activity(&peer, "alice", json!({ "attachment": note["attachment"] }));
+    app.receive(&peer, "alice", &received).await;
+
+    let uri = received["object"]["id"].as_str().unwrap();
+    let post = app.find_received(uri).await.unwrap().post;
+    let expected = Attachment::Remote {
+        url: WebUrl::parse(attachment["url"].as_str().unwrap()).unwrap(),
+        kind: AttachmentKind::Image,
+        description: "a cat".to_owned(),
+    };
+    assert_eq!(post.attachments, [expected]);
+}
+
+/// 表せない内容があると分かれば、表示する側は元の投稿へのリンクを出せる
+#[tokio::test]
+async fn a_post_with_content_that_cannot_be_shown_is_marked_as_partial() {
+    let app = App::new(ORIGIN, true).await;
+    let peer = Peer::start().await;
+    peer.add_actor("alice");
+    let quoted = format!("{}/notes/quoted", peer.origin);
+    let notes = [
+        (json!({}), "hi", false),
+        (json!({ "type": "Question" }), "hi", true),
+        (json!({ "type": "Article", "name": "Title" }), "Title", true),
+        (json!({ "quoteUri": quoted }), "hi", true),
+    ];
+
+    for (i, (mut note, text, is_partial)) in notes.into_iter().enumerate() {
+        let uri = format!("{}/notes/{i}", peer.origin);
+        note["id"] = json!(uri);
+        app.receive(&peer, "alice", &create_activity(&peer, "alice", note))
+            .await;
+
+        let post = app.find_received(&uri).await.unwrap().post;
+        assert_eq!((post.body.text(), post.is_partial), (text, is_partial));
+    }
+}
+
+#[tokio::test]
+async fn a_browser_is_sent_to_the_page_for_people() {
+    let app = App::new(ORIGIN, true).await;
+    let post = app.publish("hello", Visibility::Public).await.id.as_i64();
+    let pages = [
+        ("/users/1".to_owned(), format!("{ORIGIN}/@bob")),
+        (format!("/posts/{post}"), format!("{ORIGIN}/@bob/{post}")),
+    ];
+
+    for (path, page) in pages {
+        let request = Request::get(path).header("accept", "text/html,application/xhtml+xml");
+        let request = request.body(axum::body::Body::empty()).unwrap();
+        let response = app.server.router().oneshot(request).await.unwrap();
+
+        assert_eq!(response.headers()["location"], page);
     }
 }

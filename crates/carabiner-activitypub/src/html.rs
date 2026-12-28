@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use carabiner_domain::{AccountId, RichText, Span, SpanKind, WebUrl};
 
 const MAX_TEXT_BYTES: usize = 100_000;
@@ -132,25 +134,22 @@ pub(crate) struct MentionLink {
 
 /// Mastodon と同じ形の HTML にする
 ///
-/// `find_link` が `None` を返したメンションは、ただの文字として書く。
-pub(crate) fn render(
-    body: &RichText,
-    find_link: impl Fn(AccountId) -> Option<MentionLink>,
-) -> String {
+/// `links` にないメンションは、ただの文字として書く。
+pub(crate) fn render(body: &RichText, links: &HashMap<AccountId, MentionLink>) -> String {
     if body.text().is_empty() {
         return String::new();
     }
     let mut html = "<p>".to_owned();
     for (segment, kind) in body.segments() {
         let mention = match kind {
-            Some(SpanKind::Mention(id)) => find_link(*id),
+            Some(SpanKind::Mention(id)) => links.get(id),
             _ => None,
         };
         if let Some(MentionLink { href, username }) = mention {
             html.push_str(&format!(
                 r#"<span class="h-card" translate="no"><a href="{}" class="u-url mention">@<span>{}</span></a></span>"#,
-                escape(&href),
-                escape(&username),
+                escape(href),
+                escape(username),
             ));
         } else if let Some(SpanKind::Link(url)) = kind {
             html.push_str(&format!(
@@ -250,12 +249,11 @@ mod tests {
             ],
         );
 
-        let html = super::render(&body, |_| {
-            Some(super::MentionLink {
-                href: ALICE.to_owned(),
-                username: "alice".to_owned(),
-            })
-        });
+        let alice = super::MentionLink {
+            href: ALICE.to_owned(),
+            username: "alice".to_owned(),
+        };
+        let html = super::render(&body, &[(AccountId::from_i64(7), alice)].into());
 
         assert_eq!(
             html,
