@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use axum::http::{HeaderMap, StatusCode, header};
 use base64::Engine;
-use carabiner_domain::{Account, AccountId, Failure, Handle, Host, WebUrl, port};
+use carabiner_domain::{Account, AccountId, Failure, Handle, Host, VisitorAccess, WebUrl, port};
 use serde_json::Value;
 use url::Url;
 
@@ -209,13 +209,12 @@ impl Client {
         })
     }
 
-    /// 連合を遮断したホストの URL か。遮断をすり抜けられないように、ホスト名として読めないものも遮断する。
+    /// 連合してはいけないホストの URL か。遮断をすり抜けられないように、ホスト名として読めないものも遮断する。
     pub(crate) async fn is_blocked(&self, url: &Url) -> Result<bool, Failure> {
         let Some(host) = Host::parse(authority(url)) else {
             return Ok(true);
         };
-        let blocked = self.store.blocked_hosts().await?;
-        Ok(blocked.iter().any(|blocked| blocked.covers(&host)))
+        Ok(!carabiner_domain::federates_with(&*self.store, &host).await?)
     }
 
     /// 署名を付けて送り、リダイレクトをたどった最後の応答を返す
@@ -464,7 +463,14 @@ impl Client {
                 .iter()
                 .find_map(file_url)
                 .map(carabiner_domain::Avatar::Remote),
-            approves_followers: document["manuallyApprovesFollowers"] == Value::Bool(true),
+            approves_followers: document["manuallyApprovesFollowers"] == true,
+            shown_to_visitors: if document["hidesToPublicFromUnauthedWeb"] == true {
+                VisitorAccess::Nothing
+            } else if document["hidesCcPublicFromUnauthedWeb"] == false {
+                VisitorAccess::PublicAndUnlisted
+            } else {
+                VisitorAccess::PublicOnly
+            },
             suspended: false,
             origin_url: page_url(document, uri),
         };

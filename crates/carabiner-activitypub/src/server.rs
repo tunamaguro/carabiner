@@ -314,7 +314,7 @@ async fn note(
         return Ok(Redirect::to(&page).into_response());
     }
     let mut note = server.note_document(&view).await?;
-    note["@context"] = "https://www.w3.org/ns/activitystreams".into();
+    note["@context"] = crate::announce::note_context();
     Ok(activity_response(&note))
 }
 

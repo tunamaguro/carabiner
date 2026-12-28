@@ -3,7 +3,7 @@ use std::collections::{BTreeSet, HashMap};
 use axum::http::StatusCode;
 use carabiner_domain::{
     Account, AccountId, Attachment, Avatar, Emoji, Event, Failure, Follow, MediaFormat, PostId,
-    PostView, RichText, SpanKind, StoredMedia, Visibility,
+    PostView, RichText, SpanKind, StoredMedia, Visibility, VisitorAccess,
 };
 use carabiner_job_queue::{Attempt, Job, JobFailure, Json, NewJob};
 use serde_json::{Value, json};
@@ -34,6 +34,10 @@ enum Condition {
     Always,
     /// アクティビティの `object` が、今のプロフィールと同じ
     ProfileIsCurrent,
+    /// アクティビティの `object` が、今の投稿と同じ
+    PostIsCurrent {
+        id: i64,
+    },
     PostExists {
         id: i64,
     },
@@ -82,6 +86,15 @@ impl Job for Deliver {
                 }
                 None => false,
             },
+            Condition::PostIsCurrent { id } => {
+                match store.find_post(PostId::from_i64(id), None).await? {
+                    Some(view) => {
+                        let activity: Value = serde_json::from_str(&self.activity)?;
+                        activity["object"] == server.note_document(&view).await?
+                    }
+                    None => false,
+                }
+            }
             Condition::PostExists { id } => {
                 let post = store.find_post(PostId::from_i64(id), None).await?;
                 post.is_some()
@@ -165,7 +178,9 @@ impl carabiner_domain::port::Federation for Server {
                         return Ok(());
                     };
                     let author = view.post.author;
-                    let inboxes = self.audience(author, &view.post.mentions).await?;
+                    let inboxes = self
+                        .audience(author, view.post.visibility, &view.post.mentions)
+                        .await?;
                     if inboxes.is_empty() {
                         return Ok(());
                     }
@@ -173,12 +188,42 @@ impl carabiner_domain::port::Federation for Server {
                     let condition = Condition::PostExists { id: id.as_i64() };
                     self.deliver(author, inboxes, &activity, condition).await
                 }
+                Event::PostEdited(id) => {
+                    let Some(view) = store.find_post(id, None).await? else {
+                        return Ok(());
+                    };
+                    let author = view.post.author;
+                    // 返信やリアクションをした人が、投稿を見られるとは限らない
+                    let mut readers = Vec::new();
+                    for account in store.involved_accounts(id).await? {
+                        let seen = store.find_post(id, Some(account)).await?;
+                        if seen.is_some_and(|view| view.is_visible_to(Some(account))) {
+                            readers.push(account);
+                        }
+                    }
+                    let inboxes = self.audience(author, view.post.visibility, &readers);
+                    let note = self.note_document(&view).await?;
+                    let (uri, updated) = (note["id"].as_str(), note["updated"].as_str());
+                    let activity = json!({
+                        "@context": note_context(),
+                        "id": format!("{}#updates/{}", uri.unwrap_or_default(), updated.unwrap_or_default()),
+                        "type": "Update",
+                        "actor": note["attributedTo"],
+                        "to": note["to"],
+                        "cc": note["cc"],
+                        "object": note,
+                    });
+                    let condition = Condition::PostIsCurrent { id: id.as_i64() };
+                    self.deliver(author, inboxes.await?, &activity, condition)
+                        .await
+                }
                 Event::PostDeleted {
                     id,
                     author,
+                    visibility,
                     involved,
                 } => {
-                    let inboxes = self.audience(author, &involved).await?;
+                    let inboxes = self.audience(author, visibility, &involved).await?;
                     let uri = self.post_uri(id).await?;
                     let activity = json!({
                         "@context": CONTEXT,
@@ -284,10 +329,13 @@ impl carabiner_domain::port::Federation for Server {
                     let Some(view) = store.find_post(boost.post, None).await? else {
                         return Ok(());
                     };
-                    let inboxes = self.audience(boost.account, &[view.post.author]).await?;
+                    let visibility = view.post.visibility;
+                    let inboxes = self
+                        .audience(boost.account, visibility, &[view.post.author])
+                        .await?;
                     let is_cancelled = matches!(event, Event::BoostCancelled(_));
                     let sender = self.client.account_uri(boost.account);
-                    let (to, mut cc) = addresses(view.post.visibility, &sender);
+                    let (to, mut cc) = addresses(visibility, &sender);
                     if let Some(author) = federation_store.find_actor(view.post.author).await? {
                         cc.push(author.uri);
                     }
@@ -328,7 +376,7 @@ impl carabiner_domain::port::Federation for Server {
                         "object": self.actor_document(&account).await?,
                         "to": [PUBLIC],
                     });
-                    let inboxes = self.audience(id, &[]).await?;
+                    let inboxes = self.audience(id, Visibility::Public, &[]).await?;
                     self.deliver(id, inboxes, &activity, Condition::ProfileIsCurrent)
                         .await
                 }
@@ -357,14 +405,18 @@ impl carabiner_domain::port::Federation for Server {
 }
 
 impl Server {
-    /// `account` のフォロワーと、`others` のうち他のサーバーのアカウントに届く inbox
+    /// `account` のフォロワーと、`others` のうち他のサーバーのアカウントに届く inbox。フォロワーに届けない公開範囲もある。
     async fn audience(
         &self,
         account: AccountId,
+        visibility: Visibility,
         others: &[AccountId],
     ) -> Result<BTreeSet<String>, Failure> {
         let store = &self.client.federation_store;
-        let mut inboxes = BTreeSet::from_iter(store.follower_inboxes(account).await?);
+        let mut inboxes = BTreeSet::new();
+        if visibility != Visibility::Direct {
+            inboxes.extend(store.follower_inboxes(account).await?);
+        }
         for other in others {
             if let Some(actor) = store.find_actor(*other).await? {
                 inboxes.insert(actor.shared_inbox.unwrap_or(actor.inbox));
@@ -427,7 +479,12 @@ impl Server {
             "@context": [
                 CONTEXT,
                 "https://w3id.org/security/v1",
-                { "manuallyApprovesFollowers": "as:manuallyApprovesFollowers" },
+                {
+                    "manuallyApprovesFollowers": "as:manuallyApprovesFollowers",
+                    "gts": "https://gotosocial.org/ns#",
+                    "hidesToPublicFromUnauthedWeb": "gts:hidesToPublicFromUnauthedWeb",
+                    "hidesCcPublicFromUnauthedWeb": "gts:hidesCcPublicFromUnauthedWeb",
+                },
             ],
             "id": uri,
             "type": "Person",
@@ -440,6 +497,8 @@ impl Server {
             "followers": format!("{uri}/followers"),
             "endpoints": { "sharedInbox": format!("{}/inbox", self.client.origin) },
             "manuallyApprovesFollowers": account.approves_followers,
+            "hidesToPublicFromUnauthedWeb": account.shown_to_visitors == VisitorAccess::Nothing,
+            "hidesCcPublicFromUnauthedWeb": account.shown_to_visitors != VisitorAccess::PublicAndUnlisted,
             "publicKey": key.public_document(&uri),
         });
         if let Some(Avatar::Stored(file)) = &account.avatar {
@@ -454,6 +513,11 @@ impl Server {
             MediaFormat::Png => "image/png",
             MediaFormat::Gif => "image/gif",
             MediaFormat::WebP => "image/webp",
+            MediaFormat::Mp4 => "video/mp4",
+            MediaFormat::WebM => "video/webm",
+            MediaFormat::Mp3 => "audio/mpeg",
+            MediaFormat::M4a => "audio/mp4",
+            MediaFormat::Ogg => "audio/ogg",
         };
         json!({
             "type": kind,
@@ -505,7 +569,7 @@ impl Server {
     pub(crate) async fn create_document(&self, view: &PostView) -> Result<Value, Failure> {
         let note = self.note_document(view).await?;
         Ok(json!({
-            "@context": CONTEXT,
+            "@context": note_context(),
             "id": format!("{}/create", note["id"].as_str().unwrap_or_default()),
             "type": "Create",
             "actor": note["attributedTo"],
@@ -520,7 +584,7 @@ impl Server {
     pub(crate) async fn note_document(&self, view: &PostView) -> Result<Value, Failure> {
         let post = &view.post;
         let author = self.client.account_uri(post.author);
-        let (to, mut cc) = addresses(post.visibility, &author);
+        let (mut to, mut cc) = addresses(post.visibility, &author);
         let mut tags = Vec::new();
         for id in &post.mentions {
             let Some(account) = self.client.store.find_account(*id).await? else {
@@ -536,13 +600,20 @@ impl Server {
                 "href": uri,
                 "name": format!("@{}@{}", account.handle.username, host.as_str()),
             }));
-            cc.push(uri);
+            if post.visibility == Visibility::Direct {
+                to.push(uri);
+            } else {
+                cc.push(uri);
+            }
         }
         let in_reply_to = match post.in_reply_to {
             Some(parent) => Some(self.post_uri(parent).await?),
             None => None,
         };
-        let published = jiff::Timestamp::try_from(post.published_at).map_err(Failure::new)?;
+        let format_time = |time: std::time::SystemTime| {
+            let time = jiff::Timestamp::try_from(time).map_err(Failure::new)?;
+            Ok::<_, Failure>(time.strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string())
+        };
         let attachments = post.attachments.iter().filter_map(|attachment| {
             let Attachment::Stored { file, description } = attachment else {
                 return None;
@@ -553,19 +624,27 @@ impl Server {
             }
             Some(document)
         });
-        Ok(json!({
+        let mut note = json!({
             "id": self.post_uri(post.id).await?,
             "type": "Note",
             "attributedTo": author,
             "content": self.render(&post.body).await?,
             "url": format!("{}/{}", self.page_of(&view.author), post.id.as_i64()),
-            "published": published.strftime("%Y-%m-%dT%H:%M:%SZ").to_string(),
+            "published": format_time(post.published_at)?,
             "inReplyTo": in_reply_to,
             "to": to,
             "cc": cc,
             "tag": tags,
             "attachment": attachments.collect::<Vec<Value>>(),
-        }))
+        });
+        if let Some(warning) = &post.warning {
+            note["summary"] = warning.as_str().into();
+            note["sensitive"] = true.into();
+        }
+        if let Some(edited_at) = post.edited_at {
+            note["updated"] = format_time(edited_at)?.into();
+        }
+        Ok(note)
     }
 
     async fn post_uri(&self, id: PostId) -> Result<String, Failure> {
@@ -581,7 +660,13 @@ fn addresses(visibility: Visibility, sender: &str) -> (Vec<String>, Vec<String>)
         Visibility::Public => (vec![PUBLIC.to_owned()], vec![followers]),
         Visibility::Unlisted => (vec![followers], vec![PUBLIC.to_owned()]),
         Visibility::Followers => (vec![followers], Vec::new()),
+        Visibility::Direct => (Vec::new(), Vec::new()),
     }
+}
+
+/// Note とそれを含むアクティビティの `@context`
+pub(crate) fn note_context() -> Value {
+    json!([CONTEXT, { "sensitive": "as:sensitive" }])
 }
 
 /// `about` について `sender` が送るアクティビティの、何度作っても変わらない ID

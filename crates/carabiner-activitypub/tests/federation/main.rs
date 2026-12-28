@@ -76,6 +76,7 @@ impl carabiner_domain::port::Blobs for Unused {
     fn get<'a>(
         &'a self,
         _: &'a MediaKey,
+        _: std::ops::Range<u64>,
     ) -> BoxFuture<'a, Result<Option<Box<dyn carabiner_domain::port::BlobReader>>, Failure>> {
         unimplemented!()
     }
@@ -108,6 +109,9 @@ impl App {
             account_id: bob,
             role: carabiner_domain::Role::Member,
             password_hash: String::new(),
+            failed_logins: 0,
+            last_login_at: None,
+            read_notification: None,
         };
         let account = account(1, "bob");
         assert!(store.insert_user(&account, &user).await.unwrap());
@@ -128,6 +132,7 @@ impl App {
             media_cleaner: Arc::new(Unused),
             blobs: Arc::new(Unused),
             password_hasher: Arc::new(Unused),
+            mailer: None,
             clock: clock.clone(),
             random: Arc::new(SystemRandom),
         });
@@ -216,6 +221,7 @@ impl App {
 
     async fn publish(&self, text: &str, visibility: Visibility) -> Post {
         let draft = Draft {
+            warning: String::new(),
             text: text.to_owned(),
             visibility,
             in_reply_to: None,
@@ -235,6 +241,7 @@ fn account(id: i64, username: &str) -> Account {
         bio: RichText::default(),
         avatar: None,
         approves_followers: false,
+        shown_to_visitors: carabiner_domain::VisitorAccess::PublicOnly,
         suspended: false,
         origin_url: None,
     }
@@ -436,7 +443,7 @@ async fn the_signer_cannot_speak_for_others() {
     }
     // どの投稿も bob にメンションしているので、受け取っていれば通知がある
     let notifications = app.instance.notifications(app.bob, None, 10).await.unwrap();
-    assert!(notifications.is_empty());
+    assert!(notifications.notifications.is_empty());
 }
 
 #[tokio::test]
@@ -648,9 +655,11 @@ async fn a_received_post_is_never_shown_wider_than_its_audience() {
             Some(Visibility::Unlisted),
         ),
         (json!({ "to": [followers] }), Some(Visibility::Followers)),
-        (json!({ "to": [followers_of_another] }), None),
-        // ダイレクト
-        (json!({ "to": [BOB_URI] }), None),
+        (
+            json!({ "to": [followers_of_another] }),
+            Some(Visibility::Direct),
+        ),
+        (json!({ "to": [BOB_URI] }), Some(Visibility::Direct)),
     ];
 
     for (i, (mut audience, expected)) in audiences.into_iter().enumerate() {
@@ -664,6 +673,187 @@ async fn a_received_post_is_never_shown_wider_than_its_audience() {
         let stored = app.find_received(&uri).await;
         let visibility = stored.map(|view| view.post.visibility);
         assert_eq!(visibility, expected, "{activity}");
+    }
+}
+
+#[tokio::test]
+async fn a_direct_post_reaches_only_the_accounts_it_mentions() {
+    let app = App::start().await;
+    let (mentioned, follower) = (Peer::start().await, Peer::start().await);
+    for peer in [&mentioned, &follower] {
+        peer.add_actor("alice");
+        let alice = app.look_up(&peer.uri("alice")).await.unwrap().id;
+        app.add_follow(alice, app.bob).await;
+    }
+
+    let text = format!("hi @alice@{}", mentioned.host());
+    app.publish(&text, Visibility::Direct).await;
+    let create = &mentioned.wait_for_deliveries(1).await[0].json();
+    app.publish("hello", Visibility::Public).await;
+
+    let note = &create["object"];
+    let to = json!([mentioned.uri("alice")]);
+    assert_eq!((&note["to"], &note["cc"]), (&to, &json!([])));
+    assert_eq!((&create["to"], &create["cc"]), (&to, &json!([])));
+    let create = follower.wait_for_deliveries(1).await[0].json();
+    assert_eq!(create["object"]["content"], "<p>hello</p>");
+}
+
+#[tokio::test]
+async fn an_edit_is_delivered_as_an_update() {
+    let app = App::start().await;
+    let peer = Peer::start().await;
+    peer.add_actor("alice");
+    let post = mention_alice(&app, &peer).await;
+    peer.wait_for_deliveries(1).await;
+    app.clock.0.fetch_add(60, Ordering::Relaxed);
+
+    let edit = carabiner_domain::Edit {
+        warning: "spoiler".to_owned(),
+        text: "edited".to_owned(),
+    };
+    app.instance
+        .edit_post(app.bob, post.id, edit)
+        .await
+        .unwrap();
+
+    // 編集でメンションを消しても、投稿を受け取った相手には届く
+    let update = peer.wait_for_deliveries(2).await[1].json();
+    assert_eq!(update["type"], "Update");
+    let note = &update["object"];
+    assert_eq!(note["id"], format!("{ORIGIN}/posts/{}", post.id.as_i64()));
+    assert_eq!(note["content"], "<p>edited</p>");
+    assert_eq!(note["summary"], "spoiler");
+    assert_eq!(note["sensitive"], true);
+    assert_eq!(note["updated"], "2026-12-28T00:01:00.000Z");
+}
+
+#[tokio::test]
+async fn an_edit_reaches_only_those_who_can_see_the_post() {
+    let app = App::start().await;
+    let (mentioned, stranger) = (Peer::start().await, Peer::start().await);
+    for peer in [&mentioned, &stranger] {
+        peer.add_actor("alice");
+        app.look_up(&peer.uri("alice")).await.unwrap();
+    }
+    let text = format!("secret @alice@{}", mentioned.host());
+    let post = app.publish(&text, Visibility::Direct).await;
+    let uri = format!("{ORIGIN}/posts/{}", post.id.as_i64());
+    let reply = create_activity(&stranger, "alice", json!({ "inReplyTo": uri }));
+    app.receive(&stranger, "alice", &reply).await;
+    let reply_uri = reply["object"]["id"].as_str().unwrap();
+    assert!(app.find_received(reply_uri).await.is_some());
+
+    let edit = carabiner_domain::Edit {
+        warning: String::new(),
+        text: "edited secret".to_owned(),
+    };
+    app.instance
+        .edit_post(app.bob, post.id, edit)
+        .await
+        .unwrap();
+    mentioned.wait_for_deliveries(2).await;
+    let text = format!("hello @alice@{}", stranger.host());
+    app.publish(&text, Visibility::Public).await;
+
+    let first = stranger.wait_for_deliveries(1).await[0].json();
+    assert_eq!(first["type"], "Create");
+}
+
+#[tokio::test]
+async fn an_edit_that_arrives_while_its_post_waits_for_the_parent_is_kept() {
+    let app = App::new(ORIGIN, true).await;
+    let peer = Peer::start().await;
+    peer.add_actor("alice");
+    let note = json!({
+        "inReplyTo": format!("{}/notes/gone", peer.origin),
+        "published": "2026-12-27T00:00:00Z",
+    });
+    let create = create_activity(&peer, "alice", note);
+    app.receive(&peer, "alice", &create).await;
+    let mut edited = create["object"].clone();
+    edited["content"] = json!("edited");
+    edited["updated"] = json!("2026-12-27T00:01:00Z");
+
+    let update = activity(&peer, "alice", "Update", edited);
+    app.receive(&peer, "alice", &update).await;
+
+    let jobs = app.server.worker(Arc::new(app.queue.clone()));
+    tokio::spawn(async move { jobs.run().await });
+    let uri = create["object"]["id"].as_str().unwrap();
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while app.wait_for_received(uri).await.post.body.text() != "edited" {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the edit was lost");
+}
+
+#[tokio::test]
+async fn a_received_edit_by_the_author_replaces_the_post() {
+    let app = App::new(ORIGIN, true).await;
+    let peer = Peer::start().await;
+    peer.add_actor("alice");
+    peer.add_actor("mallory");
+    let published = json!({ "published": "2026-12-27T00:00:00Z" });
+    let create = create_activity(&peer, "alice", published);
+    app.receive(&peer, "alice", &create).await;
+    let uri = create["object"]["id"].as_str().unwrap();
+    let edit = |name: &str, content: &str, updated: Option<&str>| {
+        let mut note = create["object"].clone();
+        note["attributedTo"] = json!(peer.uri(name));
+        note["content"] = json!(content);
+        note["updated"] = json!(updated);
+        activity(&peer, name, "Update", note)
+    };
+    let latest = "2026-12-27T00:02:00Z";
+    let edits = [
+        ("mallory", "forged", Some(latest), "hi"),
+        // 編集していない投稿の、投票の数などの更新
+        ("alice", "unedited", None, "hi"),
+        ("alice", "edited", Some(latest), "edited"),
+        // 前の編集が、遅れて届いた
+        ("alice", "outdated", Some("2026-12-27T00:01:00Z"), "edited"),
+    ];
+
+    for (name, content, updated, expected) in edits {
+        app.receive(&peer, name, &edit(name, content, updated))
+            .await;
+
+        let post = app.find_received(uri).await.unwrap().post;
+        assert_eq!(post.body.text(), expected, "{content}");
+    }
+
+    let post = app.find_received(uri).await.unwrap().post;
+    let edited_at = UNIX_EPOCH + Duration::from_secs(NOW - 24 * 60 * 60 + 120);
+    assert_eq!(post.edited_at, Some(edited_at));
+}
+
+#[tokio::test]
+async fn a_received_warning_hides_the_content() {
+    let app = App::new(ORIGIN, true).await;
+    let peer = Peer::start().await;
+    peer.add_actor("alice");
+    let notes = [
+        (json!({ "sensitive": false, "summary": null }), None),
+        (json!({ "summary": "<p>spoiler</p>" }), Some("spoiler")),
+        (json!({ "sensitive": true }), Some("")),
+        // 題名のある投稿の `summary` は要約である
+        (
+            json!({ "type": "Article", "name": "Title", "summary": "summary" }),
+            None,
+        ),
+    ];
+
+    for (i, (mut note, expected)) in notes.into_iter().enumerate() {
+        let uri = format!("{}/notes/{i}", peer.origin);
+        note["id"] = json!(uri);
+        app.receive(&peer, "alice", &create_activity(&peer, "alice", note))
+            .await;
+
+        let post = app.find_received(&uri).await.unwrap().post;
+        assert_eq!(post.warning.as_deref(), expected);
     }
 }
 
@@ -1087,20 +1277,36 @@ async fn a_block_by_a_remote_account_removes_the_follows() {
 }
 
 #[tokio::test]
-async fn a_blocked_host_is_neither_heard_nor_contacted() {
-    let app = App::new(ORIGIN, true).await;
+async fn an_excluded_host_is_neither_heard_nor_contacted() {
     let peer = Peer::start().await;
     peer.add_actor("alice");
     let host = Host::parse(peer.host()).unwrap();
-    app.store.block_host(&host).await.unwrap();
+    let [open, blocked, unlisted, listed] = [(); 4].map(|()| App::new(ORIGIN, true));
+    let (open, blocked, unlisted, listed) = tokio::join!(open, blocked, unlisted, listed);
+    blocked.store.block_host(&host).await.unwrap();
+    listed.store.allow_host(&host).await.unwrap();
+    for app in [&unlisted, &listed] {
+        let settings = carabiner_domain::Settings {
+            only_allowed_hosts: true,
+            ..Default::default()
+        };
+        app.store.save_settings(&settings).await.unwrap();
+    }
 
-    let status = app
-        .receive(&peer, "alice", &follow_activity(&peer, "alice"))
-        .await;
+    for (app, is_excluded) in [
+        (blocked, true),
+        (unlisted, true),
+        (open, false),
+        (listed, false),
+    ] {
+        let follow = follow_activity(&peer, "alice");
+        let status = app.receive(&peer, "alice", &follow).await;
 
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    assert_eq!(app.look_up(&peer.uri("alice")).await, None);
-    assert!(peer.received().is_empty());
+        let found = app.look_up(&peer.uri("alice")).await;
+        assert_eq!(status == StatusCode::FORBIDDEN, is_excluded);
+        assert_eq!(found.is_none(), is_excluded);
+        assert_eq!(peer.received().is_empty(), is_excluded);
+    }
 }
 
 #[tokio::test]
@@ -1161,8 +1367,9 @@ async fn images_are_attached_with_their_descriptions() {
         size: 1,
         uploaded_at: SystemTime::now(),
     };
-    app.store.insert_media(&media).await.unwrap();
+    app.store.insert_media(&media, None).await.unwrap();
     let draft = Draft {
+        warning: String::new(),
         text: String::new(),
         visibility: Visibility::Public,
         in_reply_to: None,

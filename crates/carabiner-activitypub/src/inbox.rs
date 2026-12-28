@@ -25,6 +25,7 @@ const FETCH_TIMEOUT: Duration = Duration::from_secs(90);
 const MAX_FETCH_ATTEMPTS: u32 = 3;
 const MAX_MENTIONS: usize = 100;
 const MAX_ATTACHMENTS: usize = 16;
+/// 題名と注意書きの長さの上限
 const MAX_TITLE_CHARS: usize = 500;
 const MAX_DESCRIPTION_CHARS: usize = 2000;
 
@@ -67,7 +68,7 @@ impl Server {
         let object_uri = uri_of(object).unwrap_or_default();
         let store = &self.client.federation_store;
         match activity["type"].as_str().unwrap_or_default() {
-            "Create" => {
+            kind @ ("Create" | "Update") if object_uri != sender.actor.uri => {
                 if !is_own(object_uri) {
                     return Err(FORGED);
                 }
@@ -81,6 +82,10 @@ impl Server {
                 let Some(received) = self.read_note(object, sender).await? else {
                     return Ok(());
                 };
+                // 投稿よりも先に編集が届いたら、編集したあとの内容の投稿として扱う
+                if kind == "Update" && self.instance.receive_edited_post(&received.post).await? {
+                    return Ok(());
+                }
                 if !self.instance.is_relevant(&received.post).await? {
                     return Ok(());
                 }
@@ -94,7 +99,7 @@ impl Server {
                     self.instance.receive_post(&post).await?;
                 }
             }
-            "Update" if object_uri == sender.actor.uri => {
+            "Update" => {
                 let key_id = Some(&*sender.actor.key_id);
                 self.client.save_actor(object, key_id).await?;
             }
@@ -288,9 +293,7 @@ impl Server {
         } else if is_addressed("to", &is_followers) || is_addressed("cc", &is_followers) {
             Visibility::Followers
         } else {
-            // 相手が選んだ範囲より広く見せないように、ドメインで表せない公開範囲の投稿は受け取らない
-            tracing::debug!(uri, "ignored a note with an unsupported audience");
-            return Ok(None);
+            Visibility::Direct
         };
 
         struct Mentioned {
@@ -303,6 +306,13 @@ impl Server {
         let mentioned_uris = tags
             .filter(|tag| tag["type"] == "Mention")
             .filter_map(|tag| tag["href"].as_str());
+        // 特定の相手だけに届ける投稿では、メンションせずに宛先に入れるだけのサーバーもある
+        let addressed_uris = ["to", "cc"]
+            .into_iter()
+            .filter(|_| visibility == Visibility::Direct)
+            .flat_map(|field| items(&note[field]))
+            .filter_map(uri_of);
+        let mentioned_uris = mentioned_uris.chain(addressed_uris);
         for uri in mentioned_uris.take(MAX_MENTIONS) {
             let account = match self.client.find_local_account(uri).await? {
                 Some(account) => Some(account),
@@ -363,11 +373,19 @@ impl Server {
         let quote_fields = ["quote", "quoteUri", "quoteUrl", "_misskey_quote"];
 
         let now = self.client.clock.now();
-        let published_at = note["published"]
-            .as_str()
-            .and_then(|time| time.parse::<jiff::Timestamp>().ok())
-            .and_then(|time| SystemTime::try_from(time).ok())
-            .map_or(now, |time| time.clamp(UNIX_EPOCH, now));
+        let read_time = |field: &str| {
+            let time = note[field].as_str()?.parse::<jiff::Timestamp>().ok()?;
+            SystemTime::try_from(time).ok()
+        };
+        let published = read_time("published").unwrap_or(now);
+        // 相手の時計は進んでいることがあるので、編集かどうかは、時刻を今までに収める前に比べる
+        let edited = read_time("updated").filter(|time| *time > published);
+        let published_at = published.clamp(UNIX_EPOCH, now);
+        // 題名のある投稿の `summary` は、注意書きではなく要約である
+        let summary = note["summary"].as_str().filter(|_| !has_title);
+        let summary = crate::html::parse(summary.unwrap_or_default(), |_| None);
+        let summary = summary.text().replace('\n', " ");
+        let is_warned = !summary.is_empty() || note["sensitive"] == true;
         let known_id = self.client.federation_store.find_post_id(uri).await?;
         let parent = uri_of(&note["inReplyTo"]);
         let in_reply_to = match parent {
@@ -383,6 +401,7 @@ impl Server {
             post: Post {
                 id: known_id.unwrap_or_else(|| PostId::new(published_at, &*self.client.random)),
                 author: author.id,
+                warning: is_warned.then(|| summary.chars().take(MAX_TITLE_CHARS).collect()),
                 body,
                 visibility,
                 in_reply_to,
@@ -391,6 +410,7 @@ impl Server {
                 is_partial: kind != "Note"
                     || quote_fields.iter().any(|field| !note[*field].is_null()),
                 published_at,
+                edited_at: edited.map(|time| time.clamp(UNIX_EPOCH, now)),
                 origin_url: page_url(note, uri),
             },
         }))
@@ -455,7 +475,10 @@ impl Server {
         boost: Option<ReceivedBoost>,
     ) -> Result<(), PeerError> {
         let key = boost.as_ref().map_or(uri, |boost| &boost.activity);
-        let unique_key = Some(format!("activitypub_receive_post:{key}"));
+        // 編集は、編集する前の投稿が返信元を待っていても、別に受け取る
+        let updated = note.and_then(|note| note["updated"].as_str());
+        let updated = updated.unwrap_or_default();
+        let unique_key = Some(format!("activitypub_receive_post:{key}:{updated}"));
         let job = ReceivePost {
             uri: uri.to_owned(),
             note: note.cloned(),
