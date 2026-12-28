@@ -1,4 +1,5 @@
 -- host が NULL なら、このインスタンスのアカウント
+-- 削除したアカウントの行は、ユーザー名をあとの登録で使えないように残す
 CREATE TABLE accounts (
     id INTEGER PRIMARY KEY,
     username TEXT NOT NULL,
@@ -6,9 +7,16 @@ CREATE TABLE accounts (
     display_name TEXT NOT NULL,
     bio TEXT NOT NULL,
     bio_spans TEXT NOT NULL,
+    avatar_key TEXT REFERENCES media (key),
+    avatar_url TEXT,
     approves_followers INTEGER NOT NULL,
+    suspended INTEGER NOT NULL,
+    deleted INTEGER NOT NULL,
     origin_url TEXT,
-    CONSTRAINT accounts_approves_followers CHECK (approves_followers IN (0, 1))
+    CONSTRAINT accounts_avatar CHECK (avatar_key IS NULL OR avatar_url IS NULL),
+    CONSTRAINT accounts_approves_followers CHECK (approves_followers IN (0, 1)),
+    CONSTRAINT accounts_suspended CHECK (suspended IN (0, 1)),
+    CONSTRAINT accounts_deleted CHECK (deleted IN (0, 1))
 ) STRICT;
 
 CREATE INDEX accounts_username ON accounts (lower(username));
@@ -20,6 +28,29 @@ CREATE TABLE users (
     role TEXT NOT NULL,
     password_hash TEXT NOT NULL,
     CONSTRAINT users_role CHECK (role IN ('member', 'admin'))
+) STRICT;
+
+-- token_hash は、トークンの SHA-256
+CREATE TABLE sessions (
+    token_hash BLOB NOT NULL PRIMARY KEY,
+    account_id INTEGER NOT NULL REFERENCES users (account_id),
+    expires_at INTEGER NOT NULL
+) STRICT;
+
+-- 使用済みの招待は消す
+CREATE TABLE invites (
+    token_hash BLOB NOT NULL PRIMARY KEY,
+    invited_by INTEGER NOT NULL REFERENCES users (account_id),
+    expires_at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE media (
+    key TEXT NOT NULL PRIMARY KEY,
+    owner_id INTEGER NOT NULL REFERENCES accounts (id),
+    format TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    uploaded_at INTEGER NOT NULL,
+    CONSTRAINT media_format CHECK (format IN ('jpeg', 'png', 'gif', 'webp'))
 ) STRICT;
 
 CREATE TABLE remote_actors (
@@ -73,17 +104,43 @@ CREATE TABLE posts (
     body_spans TEXT NOT NULL,
     visibility TEXT NOT NULL,
     in_reply_to INTEGER,
+    is_partial INTEGER NOT NULL,
     published_at INTEGER NOT NULL,
     origin_url TEXT,
-    CONSTRAINT posts_visibility CHECK (visibility IN ('public', 'unlisted', 'followers'))
+    CONSTRAINT posts_visibility CHECK (visibility IN ('public', 'unlisted', 'followers')),
+    CONSTRAINT posts_is_partial CHECK (is_partial IN (0, 1))
 ) STRICT;
+
+CREATE INDEX posts_author_id ON posts (author_id, id);
 
 CREATE INDEX posts_in_reply_to ON posts (in_reply_to);
 
 CREATE TABLE post_mentions (
-    post_id INTEGER NOT NULL REFERENCES posts (id),
+    post_id INTEGER NOT NULL REFERENCES posts (id) ON DELETE CASCADE,
     account_id INTEGER NOT NULL REFERENCES accounts (id),
     PRIMARY KEY (post_id, account_id)
+) STRICT;
+
+-- media_key のファイルか、他のサーバーの url のファイルのどちらか
+CREATE TABLE post_attachments (
+    post_id INTEGER NOT NULL REFERENCES posts (id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    media_key TEXT REFERENCES media (key),
+    url TEXT,
+    kind TEXT,
+    description TEXT NOT NULL,
+    PRIMARY KEY (post_id, position),
+    CONSTRAINT post_attachments_file CHECK (
+        (media_key IS NULL) <> (url IS NULL) AND (url IS NULL) = (kind IS NULL)
+    ),
+    CONSTRAINT post_attachments_kind CHECK (kind IN ('image', 'video', 'audio', 'other'))
+) STRICT;
+
+-- 削除が投稿よりも先に届いたときに、あとから届く投稿を保存しないために使う
+CREATE TABLE deleted_posts (
+    post_id INTEGER NOT NULL,
+    author_id INTEGER NOT NULL REFERENCES accounts (id),
+    PRIMARY KEY (post_id, author_id)
 ) STRICT;
 
 -- post_id の投稿は、保存されていないことがある
@@ -91,4 +148,73 @@ CREATE TABLE remote_post_uris (
     post_id INTEGER PRIMARY KEY,
     uri TEXT NOT NULL,
     CONSTRAINT remote_post_uris_uri UNIQUE (uri)
+) STRICT;
+
+-- emoji が空なら、いいね
+CREATE TABLE reactions (
+    id INTEGER PRIMARY KEY,
+    account_id INTEGER NOT NULL REFERENCES accounts (id),
+    post_id INTEGER NOT NULL REFERENCES posts (id) ON DELETE CASCADE,
+    emoji TEXT NOT NULL,
+    CONSTRAINT reactions_post_id UNIQUE (post_id, account_id, emoji)
+) STRICT;
+
+CREATE TABLE boosts (
+    id INTEGER PRIMARY KEY,
+    account_id INTEGER NOT NULL REFERENCES accounts (id),
+    post_id INTEGER NOT NULL REFERENCES posts (id) ON DELETE CASCADE,
+    CONSTRAINT boosts_post_id UNIQUE (post_id, account_id)
+) STRICT;
+
+CREATE INDEX boosts_account_id ON boosts (account_id, id);
+
+-- 一つの投稿から同じ時刻に多くの通知ができるので、ID は recipient_id ごとに区別する
+CREATE TABLE notifications (
+    recipient_id INTEGER NOT NULL REFERENCES accounts (id),
+    id INTEGER NOT NULL,
+    actor_id INTEGER NOT NULL REFERENCES accounts (id),
+    kind TEXT NOT NULL,
+    post_id INTEGER REFERENCES posts (id) ON DELETE CASCADE,
+    emoji TEXT,
+    PRIMARY KEY (recipient_id, id),
+    CONSTRAINT notifications_kind CHECK (kind IN ('followed', 'mentioned', 'reacted', 'boosted')),
+    CONSTRAINT notifications_post_id CHECK ((kind = 'followed') = (post_id IS NULL)),
+    CONSTRAINT notifications_emoji CHECK ((kind = 'reacted') = (emoji IS NOT NULL))
+) STRICT;
+
+CREATE INDEX notifications_post_id ON notifications (post_id);
+
+CREATE TABLE account_restrictions (
+    account_id INTEGER NOT NULL REFERENCES accounts (id),
+    target_id INTEGER NOT NULL REFERENCES accounts (id),
+    kind TEXT NOT NULL,
+    PRIMARY KEY (account_id, target_id, kind),
+    CONSTRAINT account_restrictions_kind CHECK (kind IN ('mute', 'block'))
+) STRICT;
+
+CREATE TABLE host_restrictions (
+    account_id INTEGER NOT NULL REFERENCES accounts (id),
+    host TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    PRIMARY KEY (account_id, host, kind),
+    CONSTRAINT host_restrictions_kind CHECK (kind IN ('mute', 'block'))
+) STRICT;
+
+-- 管理者が連合を遮断したホスト
+CREATE TABLE blocked_hosts (
+    host TEXT NOT NULL PRIMARY KEY
+) STRICT;
+
+-- 1 行だけを持つ
+CREATE TABLE settings (
+    id INTEGER PRIMARY KEY,
+    max_upload_bytes INTEGER NOT NULL,
+    CONSTRAINT settings_id CHECK (id = 1)
+) STRICT;
+
+-- activity が NULL なら、取り消し済み
+CREATE TABLE received_activities (
+    uri TEXT NOT NULL PRIMARY KEY,
+    account_id INTEGER NOT NULL REFERENCES accounts (id),
+    activity TEXT
 ) STRICT;

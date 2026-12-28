@@ -4,8 +4,8 @@ use std::time::{Duration, UNIX_EPOCH};
 use carabiner_activitypub::{RemoteActor, Signer};
 use carabiner_domain::port::Federation;
 use carabiner_domain::{
-    Account, AccountId, Event, Follow, FollowState, Post, PostId, RichText, Span, SpanKind,
-    Visibility, WebUrl,
+    Account, AccountId, Effects, Event, Follow, FollowState, Post, PostId, RichText, Span,
+    SpanKind, Visibility, WebUrl,
 };
 use carabiner_job_queue::Worker;
 use carabiner_store::{PgStore, SqliteStore};
@@ -97,7 +97,9 @@ fn account(id: AccountId, username: &str, host: Option<&str>) -> Account {
         },
         display_name: username.to_owned(),
         bio: RichText::default(),
+        avatar: None,
         approves_followers: false,
+        suspended: false,
         origin_url: None,
     }
 }
@@ -149,6 +151,8 @@ fn post(id: i64, author: AccountId, in_reply_to: Option<i64>) -> Post {
         visibility: Visibility::Public,
         in_reply_to: in_reply_to.map(PostId::from_i64),
         mentions: Vec::new(),
+        attachments: Vec::new(),
+        is_partial: false,
         published_at: UNIX_EPOCH,
         origin_url: None,
     }
@@ -159,6 +163,13 @@ async fn thread_ids(store: &impl TestStore, id: i64) -> Vec<i64> {
     let mut ids: Vec<_> = thread.iter().map(|view| view.post.id.as_i64()).collect();
     ids.sort_unstable();
     ids
+}
+
+fn event(event: Event) -> Effects {
+    Effects {
+        events: vec![event],
+        ..Effects::default()
+    }
 }
 
 /// 保存した出来事のうち、`announce` に渡ったものを返す
@@ -182,7 +193,7 @@ async fn announced(store: &impl TestStore) -> Vec<Event> {
     let last = post(i64::MAX, alice(), None);
     let last_event = Event::PostPublished(last.id);
     store
-        .insert_post(&last, Some(last_event.clone()))
+        .insert_post(&last, event(last_event.clone()))
         .await
         .unwrap();
     let recorder = Arc::new(Recorder::default());
@@ -262,21 +273,12 @@ async fn every_saved_follow_change_is_announced(store: &impl TestStore) {
     let accepted = follow(1, alice(), bob(), FollowState::Accepted);
     let events = [
         Event::FollowRequested(pending),
-        Event::FollowAccepted(accepted),
-        Event::FollowAccepted(accepted),
         Event::FollowCancelled(accepted),
     ];
 
-    let [requested, accepted_first, accepted_again, cancelled] = events.clone().map(Some);
+    let [requested, cancelled] = events.clone().map(event);
     assert!(store.insert_follow(&pending, requested).await.unwrap());
-    store
-        .accept_follow(pending.id, accepted_first)
-        .await
-        .unwrap();
-    store
-        .accept_follow(pending.id, accepted_again)
-        .await
-        .unwrap();
+    store.accept_follow(pending.id).await.unwrap();
     let after_accept = store.find_follow(alice(), bob()).await.unwrap();
     store.delete_follow(pending.id, cancelled).await.unwrap();
     let after_delete = store.find_follow_by_id(pending.id).await.unwrap();
@@ -297,23 +299,26 @@ async fn event_of_unsaved_change_is_not_announced(store: &impl TestStore) {
     let saved = follow(1, alice(), bob(), FollowState::Pending);
     let duplicate = follow(2, alice(), bob(), FollowState::Pending);
     let saved_post = post(1, alice(), None);
-    store.insert_follow(&saved, None).await.unwrap();
-    store.insert_post(&saved_post, None).await.unwrap();
+    store
+        .insert_follow(&saved, Effects::default())
+        .await
+        .unwrap();
+    store
+        .insert_post(&saved_post, Effects::default())
+        .await
+        .unwrap();
 
     let follow_was_saved = store
-        .insert_follow(&duplicate, Some(Event::FollowRequested(duplicate)))
+        .insert_follow(&duplicate, event(Event::FollowRequested(duplicate)))
         .await
         .unwrap();
+    store.accept_follow(duplicate.id).await.unwrap();
     store
-        .accept_follow(duplicate.id, Some(Event::FollowAccepted(duplicate)))
-        .await
-        .unwrap();
-    store
-        .delete_follow(duplicate.id, Some(Event::FollowCancelled(duplicate)))
+        .delete_follow(duplicate.id, event(Event::FollowCancelled(duplicate)))
         .await
         .unwrap();
     let post_was_saved = store
-        .insert_post(&saved_post, Some(Event::PostPublished(saved_post.id)))
+        .insert_post(&saved_post, event(Event::PostPublished(saved_post.id)))
         .await
         .unwrap();
 
@@ -332,10 +337,13 @@ async fn only_posts_related_to_this_instance_are_relevant(store: &impl TestStore
         follow(2, alice(), carol(), FollowState::Pending),
         follow(3, bob(), carol(), FollowState::Accepted),
     ] {
-        store.insert_follow(&follow, None).await.unwrap();
+        store
+            .insert_follow(&follow, Effects::default())
+            .await
+            .unwrap();
     }
     store
-        .insert_post(&post(10, bob(), Some(9)), None)
+        .insert_post(&post(10, bob(), Some(9)), Effects::default())
         .await
         .unwrap();
     let mentioning = |mentions: &[AccountId]| Post {
@@ -377,7 +385,10 @@ async fn home_timeline_pages_through_own_and_followed_posts(store: &impl TestSto
         follow(2, alice(), carol(), FollowState::Pending),
         follow(3, dave(), alice(), FollowState::Accepted),
     ] {
-        store.insert_follow(&follow, None).await.unwrap();
+        store
+            .insert_follow(&follow, Effects::default())
+            .await
+            .unwrap();
     }
     let oldest = post(1, bob(), None);
     let own = post(2, alice(), None);
@@ -403,18 +414,21 @@ async fn home_timeline_pages_through_own_and_followed_posts(store: &impl TestSto
         &post(4, dave(), None),
         &newest,
     ] {
-        store.insert_post(post, None).await.unwrap();
+        store.insert_post(post, Effects::default()).await.unwrap();
     }
 
     let first = store.home_timeline(alice(), None, 2).await.unwrap();
-    let second = store.home_timeline(alice(), Some(own.id), 2).await.unwrap();
+    let second = store
+        .home_timeline(alice(), Some(carabiner_domain::Position::from_i64(2)), 2)
+        .await
+        .unwrap();
 
-    let first_posts: Vec<_> = first.iter().map(|view| &view.post).collect();
-    let second_posts: Vec<_> = second.iter().map(|view| &view.post).collect();
+    let first_posts: Vec<_> = first.iter().map(|entry| &entry.view.post).collect();
+    let second_posts: Vec<_> = second.iter().map(|entry| &entry.view.post).collect();
     assert_eq!(first_posts, [&newest, &own]);
     assert_eq!(second_posts, [&oldest]);
-    assert_eq!(first[0].author.id, bob());
-    assert_eq!(first[1].author.id, alice());
+    assert_eq!(first[0].view.author.id, bob());
+    assert_eq!(first[1].view.author.id, alice());
 }
 
 async fn only_accepted_follower_follows_author(store: &impl TestStore) {
@@ -425,14 +439,17 @@ async fn only_accepted_follower_follows_author(store: &impl TestStore) {
         follow(1, bob(), alice(), FollowState::Accepted),
         follow(2, carol(), alice(), FollowState::Pending),
     ] {
-        store.insert_follow(&follow, None).await.unwrap();
+        store
+            .insert_follow(&follow, Effects::default())
+            .await
+            .unwrap();
     }
     let post = post(1, alice(), None);
-    store.insert_post(&post, None).await.unwrap();
+    store.insert_post(&post, Effects::default()).await.unwrap();
 
     for (viewer, expected) in [(Some(bob()), true), (Some(carol()), false), (None, false)] {
         let view = store.find_post(post.id, viewer).await.unwrap().unwrap();
-        assert_eq!(view.viewer_follows_author, expected, "{viewer:?}");
+        assert_eq!(view.relation.follows, expected, "{viewer:?}");
     }
 }
 
@@ -446,7 +463,7 @@ async fn thread_contains_all_replies_to_oldest_saved_post(store: &impl TestStore
         (5, None),
     ] {
         store
-            .insert_post(&post(id, alice(), in_reply_to), None)
+            .insert_post(&post(id, alice(), in_reply_to), Effects::default())
             .await
             .unwrap();
     }
@@ -458,7 +475,7 @@ async fn thread_of_circular_replies_contains_each_post_once(store: &impl TestSto
     insert_local(store, alice(), "alice").await;
     for (id, in_reply_to) in [(1, 2), (2, 1), (3, 2)] {
         store
-            .insert_post(&post(id, alice(), Some(in_reply_to)), None)
+            .insert_post(&post(id, alice(), Some(in_reply_to)), Effects::default())
             .await
             .unwrap();
     }
@@ -504,7 +521,7 @@ async fn actor_keeps_its_id_when_saved_again(store: &impl TestStore) {
 async fn post_id_belongs_to_one_uri(store: &impl TestStore) {
     insert_local(store, alice(), "alice").await;
     store
-        .insert_post(&post(1, alice(), None), None)
+        .insert_post(&post(1, alice(), None), Effects::default())
         .await
         .unwrap();
     let reserve = async |uri, id| {
@@ -555,12 +572,15 @@ async fn follower_inboxes_prefer_shared_inbox(store: &impl TestStore) {
             .await
             .unwrap();
         store
-            .insert_follow(&follow(id.as_i64(), id, alice(), state), None)
+            .insert_follow(&follow(id.as_i64(), id, alice(), state), Effects::default())
             .await
             .unwrap();
     }
     store
-        .insert_follow(&follow(1, bob(), alice(), FollowState::Accepted), None)
+        .insert_follow(
+            &follow(1, bob(), alice(), FollowState::Accepted),
+            Effects::default(),
+        )
         .await
         .unwrap();
 
@@ -586,12 +606,18 @@ async fn follow_uri_is_replaced_and_outlives_follow(store: &impl TestStore) {
     insert_local(store, alice(), "alice").await;
     insert_remote(store, bob(), "bob").await;
     let follow = follow(1, bob(), alice(), FollowState::Pending);
-    store.insert_follow(&follow, None).await.unwrap();
+    store
+        .insert_follow(&follow, Effects::default())
+        .await
+        .unwrap();
 
     for uri in ["https://remote.example/old", "https://remote.example/new"] {
         store.save_follow_uri(bob(), alice(), uri).await.unwrap();
     }
-    store.delete_follow(follow.id, None).await.unwrap();
+    store
+        .delete_follow(follow.id, Effects::default())
+        .await
+        .unwrap();
 
     let uri = store.find_follow_uri(bob(), alice()).await.unwrap();
     assert_eq!(uri.as_deref(), Some("https://remote.example/new"));

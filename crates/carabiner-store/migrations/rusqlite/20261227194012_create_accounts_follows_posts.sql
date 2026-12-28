@@ -6,10 +6,18 @@ CREATE TABLE `accounts` (
     `display_name` text NOT NULL,
     `bio` text NOT NULL,
     `bio_spans` text NOT NULL,
+    `avatar_key` text NULL,
+    `avatar_url` text NULL,
     `approves_followers` integer NOT NULL,
+    `suspended` integer NOT NULL,
+    `deleted` integer NOT NULL,
     `origin_url` text NULL,
     PRIMARY KEY (`id`),
-    CONSTRAINT `accounts_approves_followers` CHECK (approves_followers IN (0, 1))
+    CONSTRAINT `0` FOREIGN KEY (`avatar_key`) REFERENCES `media` (`key`) ON UPDATE NO ACTION ON DELETE NO ACTION,
+    CONSTRAINT `accounts_avatar` CHECK (avatar_key IS NULL OR avatar_url IS NULL),
+    CONSTRAINT `accounts_approves_followers` CHECK (approves_followers IN (0, 1)),
+    CONSTRAINT `accounts_suspended` CHECK (suspended IN (0, 1)),
+    CONSTRAINT `accounts_deleted` CHECK (deleted IN (0, 1))
 ) STRICT;
 -- Create index "accounts_username" to table: "accounts"
 CREATE INDEX `accounts_username` ON `accounts` ((lower(username)));
@@ -23,6 +31,33 @@ CREATE TABLE `users` (
     PRIMARY KEY (`account_id`),
     CONSTRAINT `0` FOREIGN KEY (`account_id`) REFERENCES `accounts` (`id`) ON UPDATE NO ACTION ON DELETE NO ACTION,
     CONSTRAINT `users_role` CHECK (role IN ('member', 'admin'))
+) STRICT;
+-- Create "sessions" table
+CREATE TABLE `sessions` (
+    `token_hash` blob NOT NULL,
+    `account_id` integer NOT NULL,
+    `expires_at` integer NOT NULL,
+    PRIMARY KEY (`token_hash`),
+    CONSTRAINT `0` FOREIGN KEY (`account_id`) REFERENCES `users` (`account_id`) ON UPDATE NO ACTION ON DELETE NO ACTION
+) STRICT;
+-- Create "invites" table
+CREATE TABLE `invites` (
+    `token_hash` blob NOT NULL,
+    `invited_by` integer NOT NULL,
+    `expires_at` integer NOT NULL,
+    PRIMARY KEY (`token_hash`),
+    CONSTRAINT `0` FOREIGN KEY (`invited_by`) REFERENCES `users` (`account_id`) ON UPDATE NO ACTION ON DELETE NO ACTION
+) STRICT;
+-- Create "media" table
+CREATE TABLE `media` (
+    `key` text NOT NULL,
+    `owner_id` integer NOT NULL,
+    `format` text NOT NULL,
+    `size` integer NOT NULL,
+    `uploaded_at` integer NOT NULL,
+    PRIMARY KEY (`key`),
+    CONSTRAINT `0` FOREIGN KEY (`owner_id`) REFERENCES `accounts` (`id`) ON UPDATE NO ACTION ON DELETE NO ACTION,
+    CONSTRAINT `media_format` CHECK (format IN ('jpeg', 'png', 'gif', 'webp'))
 ) STRICT;
 -- Create "remote_actors" table
 CREATE TABLE `remote_actors` (
@@ -83,12 +118,16 @@ CREATE TABLE `posts` (
     `body_spans` text NOT NULL,
     `visibility` text NOT NULL,
     `in_reply_to` integer NULL,
+    `is_partial` integer NOT NULL,
     `published_at` integer NOT NULL,
     `origin_url` text NULL,
     PRIMARY KEY (`id`),
     CONSTRAINT `0` FOREIGN KEY (`author_id`) REFERENCES `accounts` (`id`) ON UPDATE NO ACTION ON DELETE NO ACTION,
-    CONSTRAINT `posts_visibility` CHECK (visibility IN ('public', 'unlisted', 'followers'))
+    CONSTRAINT `posts_visibility` CHECK (visibility IN ('public', 'unlisted', 'followers')),
+    CONSTRAINT `posts_is_partial` CHECK (is_partial IN (0, 1))
 ) STRICT;
+-- Create index "posts_author_id" to table: "posts"
+CREATE INDEX `posts_author_id` ON `posts` (`author_id`, `id`);
 -- Create index "posts_in_reply_to" to table: "posts"
 CREATE INDEX `posts_in_reply_to` ON `posts` (`in_reply_to`);
 -- Create "post_mentions" table
@@ -97,7 +136,30 @@ CREATE TABLE `post_mentions` (
     `account_id` integer NOT NULL,
     PRIMARY KEY (`post_id`, `account_id`),
     CONSTRAINT `0` FOREIGN KEY (`account_id`) REFERENCES `accounts` (`id`) ON UPDATE NO ACTION ON DELETE NO ACTION,
-    CONSTRAINT `1` FOREIGN KEY (`post_id`) REFERENCES `posts` (`id`) ON UPDATE NO ACTION ON DELETE NO ACTION
+    CONSTRAINT `1` FOREIGN KEY (`post_id`) REFERENCES `posts` (`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+) STRICT;
+-- Create "post_attachments" table
+CREATE TABLE `post_attachments` (
+    `post_id` integer NOT NULL,
+    `position` integer NOT NULL,
+    `media_key` text NULL,
+    `url` text NULL,
+    `kind` text NULL,
+    `description` text NOT NULL,
+    PRIMARY KEY (`post_id`, `position`),
+    CONSTRAINT `0` FOREIGN KEY (`media_key`) REFERENCES `media` (`key`) ON UPDATE NO ACTION ON DELETE NO ACTION,
+    CONSTRAINT `1` FOREIGN KEY (`post_id`) REFERENCES `posts` (`id`) ON UPDATE NO ACTION ON DELETE CASCADE,
+    CONSTRAINT `post_attachments_file` CHECK (
+        (media_key IS NULL) <> (url IS NULL) AND (url IS NULL) = (kind IS NULL)
+    ),
+    CONSTRAINT `post_attachments_kind` CHECK (kind IN ('image', 'video', 'audio', 'other'))
+) STRICT;
+-- Create "deleted_posts" table
+CREATE TABLE `deleted_posts` (
+    `post_id` integer NOT NULL,
+    `author_id` integer NOT NULL,
+    PRIMARY KEY (`post_id`, `author_id`),
+    CONSTRAINT `0` FOREIGN KEY (`author_id`) REFERENCES `accounts` (`id`) ON UPDATE NO ACTION ON DELETE NO ACTION
 ) STRICT;
 -- Create "remote_post_uris" table
 CREATE TABLE `remote_post_uris` (
@@ -107,3 +169,85 @@ CREATE TABLE `remote_post_uris` (
 ) STRICT;
 -- Create index "remote_post_uris_uri" to table: "remote_post_uris"
 CREATE UNIQUE INDEX `remote_post_uris_uri` ON `remote_post_uris` (`uri`);
+-- Create "reactions" table
+CREATE TABLE `reactions` (
+    `id` integer NULL,
+    `account_id` integer NOT NULL,
+    `post_id` integer NOT NULL,
+    `emoji` text NOT NULL,
+    PRIMARY KEY (`id`),
+    CONSTRAINT `0` FOREIGN KEY (`post_id`) REFERENCES `posts` (`id`) ON UPDATE NO ACTION ON DELETE CASCADE,
+    CONSTRAINT `1` FOREIGN KEY (`account_id`) REFERENCES `accounts` (`id`) ON UPDATE NO ACTION ON DELETE NO ACTION
+) STRICT;
+-- Create index "reactions_post_id_account_id_emoji" to table: "reactions"
+CREATE UNIQUE INDEX `reactions_post_id_account_id_emoji` ON `reactions` (`post_id`, `account_id`, `emoji`);
+-- Create "boosts" table
+CREATE TABLE `boosts` (
+    `id` integer NULL,
+    `account_id` integer NOT NULL,
+    `post_id` integer NOT NULL,
+    PRIMARY KEY (`id`),
+    CONSTRAINT `0` FOREIGN KEY (`post_id`) REFERENCES `posts` (`id`) ON UPDATE NO ACTION ON DELETE CASCADE,
+    CONSTRAINT `1` FOREIGN KEY (`account_id`) REFERENCES `accounts` (`id`) ON UPDATE NO ACTION ON DELETE NO ACTION
+) STRICT;
+-- Create index "boosts_post_id_account_id" to table: "boosts"
+CREATE UNIQUE INDEX `boosts_post_id_account_id` ON `boosts` (`post_id`, `account_id`);
+-- Create index "boosts_account_id" to table: "boosts"
+CREATE INDEX `boosts_account_id` ON `boosts` (`account_id`, `id`);
+-- Create "notifications" table
+CREATE TABLE `notifications` (
+    `recipient_id` integer NOT NULL,
+    `id` integer NOT NULL,
+    `actor_id` integer NOT NULL,
+    `kind` text NOT NULL,
+    `post_id` integer NULL,
+    `emoji` text NULL,
+    PRIMARY KEY (`recipient_id`, `id`),
+    CONSTRAINT `0` FOREIGN KEY (`post_id`) REFERENCES `posts` (`id`) ON UPDATE NO ACTION ON DELETE CASCADE,
+    CONSTRAINT `1` FOREIGN KEY (`actor_id`) REFERENCES `accounts` (`id`) ON UPDATE NO ACTION ON DELETE NO ACTION,
+    CONSTRAINT `2` FOREIGN KEY (`recipient_id`) REFERENCES `accounts` (`id`) ON UPDATE NO ACTION ON DELETE NO ACTION,
+    CONSTRAINT `notifications_kind` CHECK (kind IN ('followed', 'mentioned', 'reacted', 'boosted')),
+    CONSTRAINT `notifications_post_id` CHECK ((kind = 'followed') = (post_id IS NULL)),
+    CONSTRAINT `notifications_emoji` CHECK ((kind = 'reacted') = (emoji IS NOT NULL))
+) STRICT;
+-- Create index "notifications_post_id" to table: "notifications"
+CREATE INDEX `notifications_post_id` ON `notifications` (`post_id`);
+-- Create "account_restrictions" table
+CREATE TABLE `account_restrictions` (
+    `account_id` integer NOT NULL,
+    `target_id` integer NOT NULL,
+    `kind` text NOT NULL,
+    PRIMARY KEY (`account_id`, `target_id`, `kind`),
+    CONSTRAINT `0` FOREIGN KEY (`target_id`) REFERENCES `accounts` (`id`) ON UPDATE NO ACTION ON DELETE NO ACTION,
+    CONSTRAINT `1` FOREIGN KEY (`account_id`) REFERENCES `accounts` (`id`) ON UPDATE NO ACTION ON DELETE NO ACTION,
+    CONSTRAINT `account_restrictions_kind` CHECK (kind IN ('mute', 'block'))
+) STRICT;
+-- Create "host_restrictions" table
+CREATE TABLE `host_restrictions` (
+    `account_id` integer NOT NULL,
+    `host` text NOT NULL,
+    `kind` text NOT NULL,
+    PRIMARY KEY (`account_id`, `host`, `kind`),
+    CONSTRAINT `0` FOREIGN KEY (`account_id`) REFERENCES `accounts` (`id`) ON UPDATE NO ACTION ON DELETE NO ACTION,
+    CONSTRAINT `host_restrictions_kind` CHECK (kind IN ('mute', 'block'))
+) STRICT;
+-- Create "blocked_hosts" table
+CREATE TABLE `blocked_hosts` (
+    `host` text NOT NULL,
+    PRIMARY KEY (`host`)
+) STRICT;
+-- Create "settings" table
+CREATE TABLE `settings` (
+    `id` integer NULL,
+    `max_upload_bytes` integer NOT NULL,
+    PRIMARY KEY (`id`),
+    CONSTRAINT `settings_id` CHECK (id = 1)
+) STRICT;
+-- Create "received_activities" table
+CREATE TABLE `received_activities` (
+    `uri` text NOT NULL,
+    `account_id` integer NOT NULL,
+    `activity` text NULL,
+    PRIMARY KEY (`uri`),
+    CONSTRAINT `0` FOREIGN KEY (`account_id`) REFERENCES `accounts` (`id`) ON UPDATE NO ACTION ON DELETE NO ACTION
+) STRICT;

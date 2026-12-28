@@ -1,4 +1,5 @@
 -- host が NULL なら、このインスタンスのアカウント
+-- 削除したアカウントの行は、ユーザー名をあとの登録で使えないように残す
 CREATE TABLE accounts (
     id BIGINT PRIMARY KEY,
     username TEXT NOT NULL,
@@ -6,8 +7,13 @@ CREATE TABLE accounts (
     display_name TEXT NOT NULL,
     bio TEXT NOT NULL,
     bio_spans TEXT NOT NULL,
+    avatar_key TEXT,
+    avatar_url TEXT,
     approves_followers BOOLEAN NOT NULL,
-    origin_url TEXT
+    suspended BOOLEAN NOT NULL,
+    deleted BOOLEAN NOT NULL,
+    origin_url TEXT,
+    CONSTRAINT accounts_avatar CHECK (avatar_key IS NULL OR avatar_url IS NULL)
 );
 
 CREATE INDEX accounts_username ON accounts (lower(username));
@@ -20,6 +26,31 @@ CREATE TABLE users (
     password_hash TEXT NOT NULL,
     CONSTRAINT users_role CHECK (role IN ('member', 'admin'))
 );
+
+-- token_hash は、トークンの SHA-256
+CREATE TABLE sessions (
+    token_hash BYTEA PRIMARY KEY,
+    account_id BIGINT NOT NULL REFERENCES users (account_id),
+    expires_at TIMESTAMPTZ NOT NULL
+);
+
+-- 使用済みの招待は消す
+CREATE TABLE invites (
+    token_hash BYTEA PRIMARY KEY,
+    invited_by BIGINT NOT NULL REFERENCES users (account_id),
+    expires_at TIMESTAMPTZ NOT NULL
+);
+
+CREATE TABLE media (
+    key TEXT PRIMARY KEY,
+    owner_id BIGINT NOT NULL REFERENCES accounts (id),
+    format TEXT NOT NULL,
+    size BIGINT NOT NULL,
+    uploaded_at TIMESTAMPTZ NOT NULL,
+    CONSTRAINT media_format CHECK (format IN ('jpeg', 'png', 'gif', 'webp'))
+);
+
+ALTER TABLE accounts ADD CONSTRAINT accounts_avatar_key FOREIGN KEY (avatar_key) REFERENCES media (key);
 
 CREATE TABLE remote_actors (
     account_id BIGINT PRIMARY KEY REFERENCES accounts (id),
@@ -69,17 +100,42 @@ CREATE TABLE posts (
     body_spans TEXT NOT NULL,
     visibility TEXT NOT NULL,
     in_reply_to BIGINT,
+    is_partial BOOLEAN NOT NULL,
     published_at TIMESTAMPTZ NOT NULL,
     origin_url TEXT,
     CONSTRAINT posts_visibility CHECK (visibility IN ('public', 'unlisted', 'followers'))
 );
 
+CREATE INDEX posts_author_id ON posts (author_id, id);
+
 CREATE INDEX posts_in_reply_to ON posts (in_reply_to);
 
 CREATE TABLE post_mentions (
-    post_id BIGINT NOT NULL REFERENCES posts (id),
+    post_id BIGINT NOT NULL REFERENCES posts (id) ON DELETE CASCADE,
     account_id BIGINT NOT NULL REFERENCES accounts (id),
     PRIMARY KEY (post_id, account_id)
+);
+
+-- media_key のファイルか、他のサーバーの url のファイルのどちらか
+CREATE TABLE post_attachments (
+    post_id BIGINT NOT NULL REFERENCES posts (id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    media_key TEXT REFERENCES media (key),
+    url TEXT,
+    kind TEXT,
+    description TEXT NOT NULL,
+    PRIMARY KEY (post_id, position),
+    CONSTRAINT post_attachments_file CHECK (
+        (media_key IS NULL) <> (url IS NULL) AND (url IS NULL) = (kind IS NULL)
+    ),
+    CONSTRAINT post_attachments_kind CHECK (kind IN ('image', 'video', 'audio', 'other'))
+);
+
+-- 削除が投稿よりも先に届いたときに、あとから届く投稿を保存しないために使う
+CREATE TABLE deleted_posts (
+    post_id BIGINT NOT NULL,
+    author_id BIGINT NOT NULL REFERENCES accounts (id),
+    PRIMARY KEY (post_id, author_id)
 );
 
 -- post_id の投稿は、保存されていないことがある
@@ -87,4 +143,73 @@ CREATE TABLE remote_post_uris (
     post_id BIGINT PRIMARY KEY,
     uri TEXT NOT NULL,
     CONSTRAINT remote_post_uris_uri UNIQUE (uri)
+);
+
+-- emoji が空なら、いいね
+CREATE TABLE reactions (
+    id BIGINT PRIMARY KEY,
+    account_id BIGINT NOT NULL REFERENCES accounts (id),
+    post_id BIGINT NOT NULL REFERENCES posts (id) ON DELETE CASCADE,
+    emoji TEXT NOT NULL,
+    CONSTRAINT reactions_post_id UNIQUE (post_id, account_id, emoji)
+);
+
+CREATE TABLE boosts (
+    id BIGINT PRIMARY KEY,
+    account_id BIGINT NOT NULL REFERENCES accounts (id),
+    post_id BIGINT NOT NULL REFERENCES posts (id) ON DELETE CASCADE,
+    CONSTRAINT boosts_post_id UNIQUE (post_id, account_id)
+);
+
+CREATE INDEX boosts_account_id ON boosts (account_id, id);
+
+-- 一つの投稿から同じ時刻に多くの通知ができるので、ID は recipient_id ごとに区別する
+CREATE TABLE notifications (
+    recipient_id BIGINT NOT NULL REFERENCES accounts (id),
+    id BIGINT NOT NULL,
+    actor_id BIGINT NOT NULL REFERENCES accounts (id),
+    kind TEXT NOT NULL,
+    post_id BIGINT REFERENCES posts (id) ON DELETE CASCADE,
+    emoji TEXT,
+    PRIMARY KEY (recipient_id, id),
+    CONSTRAINT notifications_kind CHECK (kind IN ('followed', 'mentioned', 'reacted', 'boosted')),
+    CONSTRAINT notifications_post_id CHECK ((kind = 'followed') = (post_id IS NULL)),
+    CONSTRAINT notifications_emoji CHECK ((kind = 'reacted') = (emoji IS NOT NULL))
+);
+
+CREATE INDEX notifications_post_id ON notifications (post_id);
+
+CREATE TABLE account_restrictions (
+    account_id BIGINT NOT NULL REFERENCES accounts (id),
+    target_id BIGINT NOT NULL REFERENCES accounts (id),
+    kind TEXT NOT NULL,
+    PRIMARY KEY (account_id, target_id, kind),
+    CONSTRAINT account_restrictions_kind CHECK (kind IN ('mute', 'block'))
+);
+
+CREATE TABLE host_restrictions (
+    account_id BIGINT NOT NULL REFERENCES accounts (id),
+    host TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    PRIMARY KEY (account_id, host, kind),
+    CONSTRAINT host_restrictions_kind CHECK (kind IN ('mute', 'block'))
+);
+
+-- 管理者が連合を遮断したホスト
+CREATE TABLE blocked_hosts (
+    host TEXT PRIMARY KEY
+);
+
+-- 1 行だけを持つ
+CREATE TABLE settings (
+    id INTEGER PRIMARY KEY,
+    max_upload_bytes BIGINT NOT NULL,
+    CONSTRAINT settings_id CHECK (id = 1)
+);
+
+-- activity が NULL なら、取り消し済み
+CREATE TABLE received_activities (
+    uri TEXT PRIMARY KEY,
+    account_id BIGINT NOT NULL REFERENCES accounts (id),
+    activity TEXT
 );
