@@ -10,7 +10,6 @@ fn link(rel: &str, href: &str) -> Link {
     }
 }
 
-/// RFC 7033の3.1節と4.3節の例
 #[test]
 fn queries_are_written_as_in_the_rfc() {
     let issuer = "resource=acct%3Acarol%40example.com&rel=http%3A%2F%2Fopenid.net%2Fspecs%2Fconnect%2F1.0%2Fissuer";
@@ -70,7 +69,6 @@ fn a_query_selects_links_by_rel() {
     assert!(!query.selects(&Link::new("copyright")));
 }
 
-/// RFC 7565の4節の例
 #[test]
 fn an_at_sign_in_the_user_is_encoded() {
     let uri = AcctUri::new("juliet@capulet.example", "shoppingsite.example").unwrap();
@@ -124,7 +122,6 @@ fn malformed_acct_uris_are_rejected() {
     }
 }
 
-/// RFC 7033の3.2節の例
 #[test]
 fn a_jrd_is_read_and_written_as_in_the_rfc() {
     let json = json!({
@@ -184,9 +181,8 @@ fn a_jrd_is_read_and_written_as_in_the_rfc() {
     assert_eq!(serde_json::from_value::<Jrd>(json).unwrap(), jrd);
 }
 
-/// Mastodonの文書にある応答。`template`はRFC 7033にないメンバーである
 #[test]
-fn a_response_of_mastodon_is_read() {
+fn a_response_of_mastodon_with_an_unknown_member_is_read() {
     let json = r#"{
         "subject": "acct:Gargron@mastodon.social",
         "aliases": [

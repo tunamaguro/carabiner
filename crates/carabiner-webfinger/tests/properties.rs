@@ -11,8 +11,7 @@ fn text() -> impl Strategy<Value = String> {
     vec(any::<char>(), 0..16).prop_map(String::from_iter)
 }
 
-/// `&`と`%`を含まない文字列。フォームの形式で特別な意味を持つ`+`と`=`を多めに含める
-fn unencoded_text() -> impl Strategy<Value = String> {
+fn text_without_ampersands_or_percent_signs() -> impl Strategy<Value = String> {
     let c = prop_oneof![Just('+'), Just('='), any::<char>()];
     let c = c.prop_filter("needs encoding", |c| !"&%".contains(*c));
     vec(c, 0..16).prop_map(String::from_iter)
@@ -26,7 +25,6 @@ fn query() -> impl Strategy<Value = Query> {
     (uri(), vec(text(), 0..4)).prop_map(|(resource, rel)| Query { resource, rel })
 }
 
-/// 先頭だけは、エンコードの要らない文字にする
 fn user() -> impl Strategy<Value = String> {
     let is_allowed = |c: &char| !c.is_whitespace() && !c.is_control();
     let rest = vec(any::<char>().prop_filter("not allowed", is_allowed), 0..8);
@@ -77,11 +75,10 @@ fn jrd() -> impl Strategy<Value = Jrd> {
         })
 }
 
-/// すべてのバイトをエンコードする。`is_upper`は、16進数を大文字で書くか
-fn encode_all(text: &str, is_upper: bool) -> String {
+fn encode_all(text: &str, uppercase_hex: bool) -> String {
     text.bytes()
         .map(|b| {
-            if is_upper {
+            if uppercase_hex {
                 format!("%{b:02X}")
             } else {
                 format!("%{b:02x}")
@@ -101,8 +98,6 @@ fn swap_case(text: &str) -> String {
         })
         .collect()
 }
-
-// 書いた値を読むと、元の値に戻る
 
 proptest! {
     #[test]
@@ -130,14 +125,12 @@ proptest! {
     }
 }
 
-// 仕様が許す表記のゆれは、値を変えない
-
 proptest! {
     #[test]
-    fn unneeded_encoding_in_a_query_is_ignored(query in query(), is_upper: bool) {
-        let mut text = format!("resource={}", encode_all(&query.resource, is_upper));
+    fn unneeded_encoding_in_a_query_is_ignored(query in query(), uppercase_hex: bool) {
+        let mut text = format!("resource={}", encode_all(&query.resource, uppercase_hex));
         for rel in &query.rel {
-            text += &format!("&rel={}", encode_all(rel, is_upper));
+            text += &format!("&rel={}", encode_all(rel, uppercase_hex));
         }
 
         prop_assert_eq!(text.parse(), Ok(query));
@@ -145,8 +138,11 @@ proptest! {
 
     #[test]
     fn values_without_ampersands_or_percent_signs_are_read_as_they_are(
-        (scheme, rest) in ("[A-Za-z][A-Za-z0-9+.-]{0,8}", unencoded_text()),
-        rel in vec(unencoded_text(), 0..4),
+        (scheme, rest) in (
+            "[A-Za-z][A-Za-z0-9+.-]{0,8}",
+            text_without_ampersands_or_percent_signs(),
+        ),
+        rel in vec(text_without_ampersands_or_percent_signs(), 0..4),
     ) {
         let resource = format!("{scheme}:{rest}");
         let mut text = format!("resource={resource}");
@@ -173,14 +169,12 @@ proptest! {
     }
 
     #[test]
-    fn acct_uris_are_normalized(user in user(), host in host(), is_upper: bool) {
-        let text = format!("ACCT:{}@{}", encode_all(&user, is_upper), swap_case(&host));
+    fn acct_uris_are_normalized(user in user(), host in host(), uppercase_hex: bool) {
+        let text = format!("ACCT:{}@{}", encode_all(&user, uppercase_hex), swap_case(&host));
 
         prop_assert_eq!(text.parse(), AcctUri::new(&user, &host));
     }
 }
-
-// 仕様に合わない入力は、パニックせずにエラーになる
 
 proptest! {
     #[test]

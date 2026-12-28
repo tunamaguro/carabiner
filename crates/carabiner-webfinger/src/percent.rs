@@ -1,4 +1,4 @@
-//! パーセントエンコーディング（[RFC 3986](https://www.rfc-editor.org/rfc/rfc3986)の2.1節）
+//! [RFC 3986](https://www.rfc-editor.org/rfc/rfc3986)
 
 use std::fmt::{self, Write};
 
@@ -12,7 +12,6 @@ pub(crate) fn is_sub_delim(byte: u8) -> bool {
     b"!$&'()*+,;=".contains(&byte)
 }
 
-/// `is_literal`を満たさないバイトをエンコードして書く
 pub(crate) fn encode(
     f: &mut fmt::Formatter<'_>,
     text: &str,
