@@ -66,6 +66,12 @@ macro_rules! define_id {
                 Self(high << 16 | i64::from(u16::from_be_bytes(low)))
             }
 
+            /// ID を作るときに渡した時刻
+            pub fn created_at(self) -> std::time::SystemTime {
+                let millis = u64::try_from(self.0 >> 16).unwrap_or(0);
+                std::time::UNIX_EPOCH + std::time::Duration::from_millis(millis)
+            }
+
             pub fn from_i64(id: i64) -> Self {
                 Self(id)
             }
