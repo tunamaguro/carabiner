@@ -55,7 +55,7 @@ export CARABINER_JOBS_TOKEN=...  # 推測できない文字列
 
 DBには、次のように接続する。
 
-- Neon：`postgres://<ユーザー>:<パスワード>@<ホスト>/<DB>?sslmode=require`
+- Neon：`postgres://<ユーザー>:<パスワード>@<ホスト>/<DB>?sslmode=require`。`migrate`には、接続プールを通さないホスト（名前に`-pooler`が付かないもの）を指定する。
 - Cloud SQL：`postgres://<ユーザー>:<パスワード>@/<DB>?host=/cloudsql/<接続名>`
 
 Cloud Storageは、HMACキーを作ると、S3互換のサービスとして使える。`CARABINER_S3_ENDPOINT`に`https://storage.googleapis.com`を、`CARABINER_S3_REGION`に`auto`を指定する。

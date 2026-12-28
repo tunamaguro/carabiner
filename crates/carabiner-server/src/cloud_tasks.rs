@@ -6,7 +6,7 @@
 //! - ジョブを実行し終えたら、次のジョブの時刻の起動を予約する。
 
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use axum::extract::{Request, State};
 use axum::http::{Method, StatusCode};
@@ -24,7 +24,10 @@ const RUN_TIME: Duration = Duration::from_secs(150);
 /// 起動を予約し直すよりも、待って続けて実行するほうが早い時間
 const SOON: Duration = Duration::from_secs(3);
 
-const API_TIMEOUT: Duration = Duration::from_secs(10);
+/// 起動を予約できるまで試し続ける時間。相手のサーバーが応答を待つ時間より十分に短くする。
+const WAKE_TIME: Duration = Duration::from_secs(3);
+
+const API_TIMEOUT: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, clap::Args)]
 pub struct CloudTasksConfig {
@@ -56,8 +59,11 @@ pub(crate) struct CloudTasks {
     origin: String,
     http: reqwest::Client,
     workers: Workers,
-    /// 一つのプロセスの中で、同じジョブを探し合わないようにする
-    running: tokio::sync::Mutex<()>,
+    stopping: tokio::sync::watch::Receiver<bool>,
+    /// 一つのプロセスの中で、同じジョブを探し合わないようにする。ジョブが終わるのを待つ間は持たない。
+    claiming: tokio::sync::Mutex<()>,
+    /// 最後に予約した起動の時刻
+    scheduled_at: std::sync::atomic::AtomicI64,
 }
 
 impl CloudTasks {
@@ -65,13 +71,16 @@ impl CloudTasks {
         config: CloudTasksConfig,
         origin: String,
         workers: Workers,
+        stopping: tokio::sync::watch::Receiver<bool>,
     ) -> Result<Arc<Self>, BoxError> {
         Ok(Arc::new(Self {
             config,
             origin,
             http: reqwest::Client::builder().timeout(API_TIMEOUT).build()?,
             workers,
-            running: tokio::sync::Mutex::default(),
+            stopping,
+            claiming: tokio::sync::Mutex::default(),
+            scheduled_at: std::sync::atomic::AtomicI64::default(),
         }))
     }
 
@@ -90,10 +99,15 @@ impl CloudTasks {
         let Some(after) = self.workers.next_run_in().await? else {
             return Ok(());
         };
-        let at = (SystemTime::now() + after).duration_since(UNIX_EPOCH)?;
         // この秒の起動は、もう済んでいるかもしれない
-        let at = at.as_secs() + 1;
-        let time = jiff::Timestamp::from_second(i64::try_from(at)?)?;
+        let at = (jiff::Timestamp::now() + after).as_second() + 1;
+        if self.scheduled_at.load(std::sync::atomic::Ordering::Relaxed) == at {
+            return Ok(());
+        }
+        // Cloud Tasks は、順に並ぶ名前を続けて使うと遅くなる。トークンも混ぜて、変えたあとの起動を、変える前のものと区別する。
+        let mut hasher = std::hash::DefaultHasher::new();
+        std::hash::Hash::hash(&(at, &self.config.jobs_token), &mut hasher);
+        let prefix = std::hash::Hasher::finish(&hasher);
 
         let queue = &self.config.cloud_tasks_queue;
         let metadata_host = std::env::var("GCE_METADATA_HOST");
@@ -121,8 +135,8 @@ impl CloudTasks {
             .json(&serde_json::json!({
                 "task": {
                     // 同じ名前のタスクは作れないので、同じ時刻の起動は一度だけになる
-                    "name": format!("{queue}/tasks/run-jobs-{at}"),
-                    "scheduleTime": time.to_string(),
+                    "name": format!("{queue}/tasks/{prefix:016x}-{at}"),
+                    "scheduleTime": jiff::Timestamp::from_second(at)?.to_string(),
                     "httpRequest": {
                         "httpMethod": "POST",
                         "url": format!("{}{PATH}", self.origin),
@@ -135,21 +149,25 @@ impl CloudTasks {
         if created.status() != reqwest::StatusCode::CONFLICT {
             created.error_for_status()?;
         }
+        self.scheduled_at
+            .store(at, std::sync::atomic::Ordering::Relaxed);
         Ok(())
     }
 
     /// 期限の来たジョブをすべて実行し、次の起動を予約する
     async fn run_due_jobs(&self) -> Result<(), BoxError> {
         let deadline = tokio::time::Instant::now() + RUN_TIME;
-        let _running = self.running.lock().await;
         self.workers.schedule_clean_up().await?;
         let has_due_job = async || {
             let next = self.workers.next_run_in().await?;
             let is_soon = next.is_some_and(|after| after <= SOON);
-            Ok::<_, BoxError>(is_soon && tokio::time::Instant::now() < deadline)
+            let may_start = !*self.stopping.borrow() && tokio::time::Instant::now() < deadline;
+            Ok::<_, BoxError>(is_soon && may_start)
         };
         while has_due_job().await? {
+            let claiming = self.claiming.lock().await;
             let until_idle = async {
+                let _claiming = claiming;
                 while has_due_job().await.unwrap_or(false) {
                     tokio::time::sleep(Duration::from_millis(200)).await;
                 }
@@ -166,13 +184,28 @@ async fn wake_after_change(
     request: Request,
     next: axum::middleware::Next,
 ) -> Response {
-    let is_change = !matches!(*request.method(), Method::GET | Method::HEAD);
-    let response = next.run(request).await;
-    // 答えたあとは、プロセスが止まることがある
-    if is_change && let Err(error) = cloud_tasks.wake_for_next_job().await {
-        tracing::error!(error, "cannot schedule a run of the jobs");
+    if matches!(*request.method(), Method::GET | Method::HEAD) {
+        return next.run(request).await;
     }
-    response
+    // 途中で接続が切れても、登録したジョブの起動を予約し終えるようにする
+    let answer = tokio::spawn(async move {
+        let response = next.run(request).await;
+        // 答えたあとは、プロセスが止まることがあるので、予約してから答える
+        let retried = async {
+            while let Err(error) = cloud_tasks.wake_for_next_job().await {
+                tracing::warn!(error, "cannot schedule a run of the jobs yet");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        };
+        if tokio::time::timeout(WAKE_TIME, retried).await.is_err() {
+            tracing::error!("gave up scheduling a run of the jobs");
+        }
+        response
+    });
+    match answer.await {
+        Ok(response) => response,
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
 }
 
 async fn run_jobs(State(cloud_tasks): State<Arc<CloudTasks>>, request: Request) -> Response {

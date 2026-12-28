@@ -227,7 +227,7 @@ impl App {
         };
         let served = match self.cloud_tasks {
             Some(config) => {
-                let cloud_tasks = CloudTasks::new(config, self.origin, workers)?;
+                let cloud_tasks = CloudTasks::new(config, self.origin, workers, stopped.clone())?;
                 serve(cloud_tasks.attach(router)).await
             }
             None => {

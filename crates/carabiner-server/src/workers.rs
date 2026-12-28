@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use carabiner_job_queue::{Attempt, Error, Job, JobFailure, JobStore, Json, NewJob, Worker};
+use carabiner_job_queue::{Error, Job, JobStore, Json, NewJob, Worker};
 
 const CLEAN_UP_INTERVAL: Duration = Duration::from_secs(60 * 60);
 const FAILED_JOB_LIFETIME: Duration = Duration::from_secs(30 * 24 * 60 * 60);
@@ -83,7 +83,11 @@ impl Job for CleanUp {
     const QUEUE_NAME: &'static str = "clean_up";
     type Context = CleanUpContext;
 
-    async fn call(self, context: CleanUpContext, _: &dyn Attempt) -> Result<(), JobFailure> {
+    async fn call(
+        self,
+        context: CleanUpContext,
+        _: &dyn carabiner_job_queue::Attempt,
+    ) -> Result<(), carabiner_job_queue::JobFailure> {
         // 掃除に失敗しても次回が来るように、次回の分を先に登録する
         schedule_clean_up(&*context.jobs, CLEAN_UP_INTERVAL).await?;
         context.instance.clean_up().await?;
