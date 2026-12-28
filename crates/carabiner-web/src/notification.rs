@@ -12,13 +12,11 @@ pub async fn list(
     Query(page): Query<Page>,
 ) -> Result<Html, PageError> {
     let before = page.before.map(NotificationId::from_i64);
-    let mut notifications = app
+    let page = app
         .instance
-        .notifications(user.account.id, before, PAGE_SIZE + 1)
+        .notifications(user.account.id, before, PAGE_SIZE)
         .await?;
-    let has_older = notifications.len() > PAGE_SIZE as usize;
-    notifications.truncate(PAGE_SIZE as usize);
-    let last = notifications.last().filter(|_| has_older);
+    let notifications = page.notifications;
     let reply_targets = crate::post::reply_targets(
         &app,
         &user,
@@ -73,7 +71,7 @@ pub async fn list(
                     div .empty { p { (if before.is_some() { "これより古い通知はありません。" } else { "まだ通知はありません。フォロー、返信、いいね、ブーストを受けると、ここに並びます。" }) } }
                 }
             }
-            (view::older("/notifications", last.map(|view| view.notification.id.as_i64()), "もっと古い通知"))
+            (view::older("/notifications", page.next.map(NotificationId::as_i64), "もっと古い通知"))
         },
     ))
 }

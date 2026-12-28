@@ -1,6 +1,6 @@
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use carabiner_domain::{Instance, Settings};
+use carabiner_domain::{Draft, Instance, Settings, Visibility};
 use tower::ServiceExt;
 
 mod support;
@@ -160,7 +160,7 @@ async fn image_can_be_opened_by_others_only_while_its_post_exists() {
     assert_eq!(stranger.open(url).await.status, StatusCode::OK);
 
     let posts = instance.account_timeline(alice.id, None, None, 1).await;
-    let post = posts.unwrap()[0].view.post.id;
+    let post = posts.unwrap().entries[0].view.post.id;
     instance.delete_post(alice.id, post).await.unwrap();
 
     assert_eq!(stranger.open(url).await.status, StatusCode::NOT_FOUND);
@@ -207,6 +207,7 @@ async fn refused_post_keeps_what_was_typed() {
     let (alice, password) = instance.create_admin("alice").await.unwrap();
     let settings = Settings {
         max_upload_bytes: 10,
+        ..instance.settings().await.unwrap()
     };
     instance.change_settings(alice.id, settings).await.unwrap();
     let mut browser = Browser::logged_in(&instance, "alice", &password).await;
@@ -218,4 +219,46 @@ async fn refused_post_keeps_what_was_typed() {
     assert_eq!(shown.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(shown.body.contains("長い文章"));
     assert!(shown.body.contains("説明文"));
+}
+
+#[tokio::test]
+async fn part_of_a_file_is_returned_on_request() {
+    let instance = instance().await;
+    let (_, password) = instance.create_admin("alice").await.unwrap();
+    let mut browser = Browser::logged_in(&instance, "alice", &password).await;
+    browser.compose("散歩", b"\x89PNG picture", "").await;
+    let home = browser.open("/").await.body;
+    let url = home.split("<img src=\"").nth(1).unwrap();
+    let url = url.split('"').next().unwrap();
+
+    for (range, body) in [
+        ("bytes=1-3", "PNG"),
+        ("bytes=5-", "picture"),
+        ("bytes=-4", "ture"),
+    ] {
+        let request = Request::get(url).header(header::RANGE, range);
+        let shown = browser.send(request.body(Body::empty()).unwrap()).await;
+        assert_eq!(shown.status, StatusCode::PARTIAL_CONTENT);
+        assert_eq!(shown.body, body);
+    }
+}
+
+#[tokio::test]
+async fn reply_to_a_direct_post_is_direct_unless_changed() {
+    let instance = instance().await;
+    let (alice, password) = instance.create_admin("alice").await.unwrap();
+    let draft = Draft {
+        warning: String::new(),
+        text: "内緒".to_owned(),
+        visibility: Visibility::Direct,
+        in_reply_to: None,
+        attachments: Vec::new(),
+    };
+    let post = instance.publish(alice.id, draft).await.unwrap();
+    let mut browser = Browser::logged_in(&instance, "alice", &password).await;
+
+    let path = format!("/compose?reply_to={}", post.id.as_i64());
+    let page = browser.open(&path).await.body;
+
+    assert!(page.contains("<option value=\"direct\" selected>"));
 }

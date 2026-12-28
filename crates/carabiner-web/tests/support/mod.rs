@@ -28,6 +28,7 @@ pub fn instance(host: &str, store: carabiner_store::SqliteStore) -> Instance {
         directory: outside.clone(),
         media_cleaner: outside.clone(),
         blobs: outside.clone(),
+        mailer: None,
         password_hasher: outside.clone(),
         clock: outside.clone(),
         random: outside,
@@ -65,8 +66,11 @@ impl carabiner_domain::port::Blobs for Outside {
     fn get<'a>(
         &'a self,
         key: &'a MediaKey,
+        range: std::ops::Range<u64>,
     ) -> BoxFuture<'a, Result<Option<Box<dyn BlobReader>>, Failure>> {
-        let bytes = self.blobs.lock().unwrap().get(key).cloned();
+        let range = range.start as usize..range.end as usize;
+        let blobs = self.blobs.lock().unwrap();
+        let bytes = blobs.get(key).map(|bytes| bytes[range].to_vec());
         Box::pin(async {
             Ok(bytes.map(|bytes| Box::new(Whole(Some(bytes))) as Box<dyn BlobReader>))
         })

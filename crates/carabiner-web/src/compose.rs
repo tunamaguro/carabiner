@@ -154,6 +154,7 @@ pub fn composer_form(
                         ("public", Visibility::Public, "誰でも見られる"),
                         ("unlisted", Visibility::Unlisted, "公開の一覧に載せない"),
                         ("followers", Visibility::Followers, "フォロワーと宛先だけ"),
+                        ("direct", Visibility::Direct, "本文に書いた相手だけ"),
                     ] {
                         option value=(value) selected[visibility == composer.visibility] {
                             (view::visibility_label(visibility)) "：" (note)
@@ -190,8 +191,9 @@ pub async fn publish(
                 composer.visibility = match &*upload::read_text(field).await? {
                     "public" => Visibility::Public,
                     "unlisted" => Visibility::Unlisted,
+                    "followers" => Visibility::Followers,
                     // 知らない値のときに、思ったより広く公開しない
-                    _ => Visibility::Followers,
+                    _ => Visibility::Direct,
                 }
             }
             "reply_to" => {
@@ -218,6 +220,7 @@ pub async fn publish(
         "付けられない画像があります。"
     } else {
         let draft = Draft {
+            warning: String::new(),
             text: composer.text.clone(),
             visibility: composer.visibility,
             in_reply_to: composer.reply_to,

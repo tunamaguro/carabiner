@@ -177,7 +177,7 @@ async fn media(
     State(app): State<App>,
     axum::extract::Path(key): axum::extract::Path<String>,
     headers: HeaderMap,
-) -> Result<impl IntoResponse, PageError> {
+) -> Result<Response, PageError> {
     let key = carabiner_domain::MediaKey::parse(&key).ok_or(Rejection::MediaNotFound)?;
     let media = match app.instance.media(&key, None).await {
         // 書きかけの投稿に付けた画像は、アップロードした本人だけが見られる
@@ -187,31 +187,77 @@ async fn media(
         },
         media => media?,
     };
-    let content_type = match media.format {
+    let content_type = match media.file.format {
         carabiner_domain::MediaFormat::Jpeg => "image/jpeg",
         carabiner_domain::MediaFormat::Png => "image/png",
         carabiner_domain::MediaFormat::Gif => "image/gif",
         carabiner_domain::MediaFormat::WebP => "image/webp",
+        carabiner_domain::MediaFormat::Mp4 => "video/mp4",
+        carabiner_domain::MediaFormat::WebM => "video/webm",
+        carabiner_domain::MediaFormat::Mp3 => "audio/mpeg",
+        carabiner_domain::MediaFormat::M4a => "audio/mp4",
+        carabiner_domain::MediaFormat::Ogg => "audio/ogg",
     };
-    let content = futures_util::stream::try_unfold(media.content, |mut content| async {
+    let size = media.size;
+    // 範囲が 1 つでなければ、指定がないものとして全体を返す
+    let range = headers.get(header::RANGE).and_then(|range| {
+        let (first, last) = range
+            .to_str()
+            .ok()?
+            .strip_prefix("bytes=")?
+            .split_once('-')?;
+        let last: Option<u64> = match last {
+            "" => None,
+            last => Some(last.parse().ok()?),
+        };
+        Some(match (first, last) {
+            ("", last) => size.saturating_sub(last?)..size,
+            (first, None) => first.parse().ok()?..size,
+            (first, Some(last)) => first.parse().ok()?..last.saturating_add(1).min(size),
+        })
+    });
+    let (status, content_range) = match &range {
+        Some(range) if range.is_empty() => {
+            return Err(PageError::Refused(
+                StatusCode::RANGE_NOT_SATISFIABLE,
+                "ファイルに、指定された範囲はありません。",
+            ));
+        }
+        Some(range) => {
+            let content_range = format!("bytes {}-{}/{size}", range.start, range.end - 1);
+            let headers = [(header::CONTENT_RANGE, content_range)];
+            (StatusCode::PARTIAL_CONTENT, Some(headers))
+        }
+        None => (StatusCode::OK, None),
+    };
+    let range = range.unwrap_or(0..size);
+    let length = range.end - range.start;
+    let content = app.instance.open_media(&media, range).await?;
+    let content = futures_util::stream::try_unfold(content, |mut content| async {
         let chunk = content.read().await.inspect_err(|failure| {
             let error = failure as &dyn std::error::Error;
             tracing::error!(error, "cannot read a file");
         })?;
         Ok::<_, carabiner_domain::Failure>(chunk.map(|chunk| (chunk, content)))
     });
-    Ok((
+    let response = (
+        status,
+        content_range,
+        [(header::CONTENT_LENGTH, length)],
         [
             (header::CONTENT_TYPE, content_type),
+            (header::ACCEPT_RANGES, "bytes"),
             // 途中のキャッシュに残ると、投稿を削除したあとも見えてしまう
             (header::CACHE_CONTROL, "private, max-age=86400, immutable"),
             (
                 header::CONTENT_SECURITY_POLICY,
-                "default-src 'none'; sandbox",
+                // 動画や音声を直接開くと、ブラウザは、再生するページを作ってこの URL を読み込む
+                "default-src 'none'; media-src 'self'; sandbox",
             ),
         ],
         axum::body::Body::from_stream(content),
-    ))
+    );
+    Ok(response.into_response())
 }
 
 /// ページを表示できなかった理由

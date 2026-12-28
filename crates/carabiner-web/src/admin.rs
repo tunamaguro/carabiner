@@ -4,7 +4,7 @@ use axum::Form;
 use axum::extract::{Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
-use carabiner_domain::{AccountId, CurrentUser, Host, Rejection, Settings};
+use carabiner_domain::{AccountId, CurrentUser, Host, LocalUser, Rejection, Settings};
 use maud::{Html, html};
 
 use crate::settings::HostQuery;
@@ -33,7 +33,7 @@ pub async fn index(Admin(user): Admin) -> Html {
 }
 
 pub async fn accounts(State(app): State<App>, Admin(user): Admin) -> Result<Html, PageError> {
-    let accounts = app.instance.local_accounts(user.account.id).await?;
+    let users = app.instance.local_users(user.account.id).await?;
     Ok(view::page(
         &user,
         "利用者",
@@ -41,7 +41,7 @@ pub async fn accounts(State(app): State<App>, Admin(user): Admin) -> Result<Html
         html! {
             (heading("利用者"))
             section .panel .list {
-                @for account in &accounts {
+                @for LocalUser { account, .. } in &users {
                     @let action = |name: &str| format!("/admin/accounts/{}/{name}", account.id.as_i64());
                     div .item {
                         div .grow { (view::account_link(account)) }
@@ -65,10 +65,10 @@ pub async fn confirm_account(
     Admin(user): Admin,
     Path((id, action)): Path<(i64, String)>,
 ) -> Result<Html, PageError> {
-    let accounts = app.instance.local_accounts(user.account.id).await?;
-    let account = accounts
+    let users = app.instance.local_users(user.account.id).await?;
+    let LocalUser { account, .. } = users
         .iter()
-        .find(|account| account.id.as_i64() == id)
+        .find(|user| user.account.id.as_i64() == id)
         .ok_or(Rejection::AccountNotFound)?;
     let (title, detail, button) = match &*action {
         "suspend" => (
@@ -274,6 +274,7 @@ pub async fn change_upload_limit(
     };
     let settings = Settings {
         max_upload_bytes: megabytes * view::BYTES_PER_MEGABYTE,
+        ..app.instance.settings().await?
     };
     app.instance
         .change_settings(user.account.id, settings)

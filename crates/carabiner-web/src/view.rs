@@ -1,8 +1,8 @@
 //! どのページにも共通の見た目
 
 use carabiner_domain::{
-    Account, Attachment, AttachmentKind, Avatar, CurrentUser, Handle, PostId, PostView, Rejection,
-    RichText, SpanKind, TimelineEntry, Visibility,
+    Account, Attachment, AttachmentKind, Avatar, CurrentUser, Handle, Post, PostId, PostView,
+    Rejection, RichText, SpanKind, TimelineEntry, Visibility,
 };
 use maud::{DOCTYPE, Html, html};
 
@@ -161,6 +161,21 @@ pub fn message(rejection: Rejection) -> &'static str {
         Rejection::AccountSuspended => {
             "このアカウントは凍結されています。サーバーの管理者に問い合わせてください。"
         }
+        Rejection::TooManyAttempts => {
+            "ログインの失敗が続いたため、しばらく受け付けません。時間を置いてから、もう一度試してください。"
+        }
+        Rejection::RegistrationClosed => "このサーバーは、今この方法での登録を受け付けていません。",
+        Rejection::InvalidEmailAddress => {
+            "メールアドレスを「name@example.com」の形で入力してください。"
+        }
+        Rejection::AlreadyApplied => "このメールアドレスでは、すでに申請しています。",
+        Rejection::ApplicationNotFound => {
+            "申請が見つかりません。期限が切れたか、すでに処理されています。"
+        }
+        Rejection::MailNotConfigured => {
+            "このサーバーはメールを送れないため、申請を受け付けられません。"
+        }
+        Rejection::MessageTooLong => "文章が長すぎます。短くしてください。",
         Rejection::InviteUnusable => {
             "この招待リンクは使えません。期限が切れたか、すでに使われています。招待した人に、新しいリンクを頼んでください。"
         }
@@ -179,14 +194,16 @@ pub fn message(rejection: Rejection) -> &'static str {
         Rejection::CannotFollowBlocked => {
             "あなたか相手がブロックしているため、フォローできません。"
         }
-        Rejection::CannotBoost => "フォロワー限定の投稿はブーストできません。",
+        Rejection::CannotBoost => "公開範囲を限った投稿はブーストできません。",
         Rejection::CannotRestrictSelf => "自分をブロックやミュートすることはできません。",
         Rejection::CannotSuspendSelf => "自分のアカウントは凍結できません。",
         Rejection::MediaNotFound => "ファイルが見つかりません。もう一度選んでください。",
         Rejection::MediaTooLarge => "ファイルが大きすぎます。",
+        Rejection::StorageFull => "アップロードできる総量の上限に達しました。",
         Rejection::UnsupportedMedia => {
             "このファイルは使えません。1 億画素までの JPEG、PNG、GIF、WebP の画像を選んでください。"
         }
+        Rejection::InvalidWord => "ミュートするキーワードを入力してください。",
         Rejection::InvalidHost => {
             "サーバーのドメインを「example.com」の形で入力してください。このサーバー自身は指定できません。"
         }
@@ -410,30 +427,43 @@ pub fn post(
     }
 }
 
-/// 本文と添付
+/// 本文と添付。注意書きがあれば、開くまで隠す。
 pub fn body(view: &PostView, is_clipped: bool) -> Html {
-    let post = &view.post;
-    let (images, others): (Vec<_>, Vec<_>) = post.attachments.iter().partition(|attachment| {
-        matches!(
-            attachment,
-            Attachment::Stored { .. }
-                | Attachment::Remote {
-                    kind: AttachmentKind::Image,
-                    ..
-                }
-        )
+    let content = content(&view.post, is_clipped);
+    html! {
+        @if let Some(warning) = &view.post.warning {
+            details {
+                summary dir="auto" { (warning) }
+                (content)
+            }
+        } @else {
+            (content)
+        }
+    }
+}
+
+fn content(post: &Post, is_clipped: bool) -> Html {
+    let attachments = post.attachments.iter().map(|attachment| match attachment {
+        Attachment::Stored { file, description } => (
+            file.format.kind(),
+            format!("/media/{}", file.key.as_str()),
+            description,
+        ),
+        Attachment::Remote {
+            url,
+            kind,
+            description,
+        } => (*kind, url.as_str().to_owned(), description),
     });
+    let (images, others): (Vec<_>, Vec<_>) =
+        attachments.partition(|(kind, ..)| *kind == AttachmentKind::Image);
     html! {
         @if !post.body.text().is_empty() {
             div .text .clipped[is_clipped] dir="auto" { (rich_text(&post.body)) }
         }
         @if !images.is_empty() {
             div .images .many[images.len() > 1] {
-                @for image in images {
-                    @let (url, description) = match image {
-                        Attachment::Stored { file, description } => (format!("/media/{}", file.key.as_str()), description),
-                        Attachment::Remote { url, description, .. } => (url.as_str().to_owned(), description),
-                    };
+                @for (_, url, description) in &images {
                     @let alt = if description.is_empty() { "説明のない画像" } else { description };
                     figure {
                         a href=(url) rel="noopener noreferrer" { img src=(url) alt=(alt) loading="lazy" referrerpolicy="no-referrer"; }
@@ -444,18 +474,16 @@ pub fn body(view: &PostView, is_clipped: bool) -> Html {
                 }
             }
         }
-        @for other in others {
-            @if let Attachment::Remote { url, kind, description } = other {
-                a .outside href=(url.as_str()) rel="nofollow noopener noreferrer" {
-                    (icon("external"))
-                    span {
-                        @match kind {
-                            AttachmentKind::Video => "動画を元のサーバーで開く",
-                            AttachmentKind::Audio => "音声を元のサーバーで開く",
-                            _ => "添付ファイルを元のサーバーで開く",
-                        }
-                        @if !description.is_empty() { small dir="auto" { (description) } }
+        @for (kind, url, description) in &others {
+            a .outside href=(url) rel="nofollow noopener noreferrer" {
+                (icon("external"))
+                span {
+                    @match kind {
+                        AttachmentKind::Video => "動画を開く",
+                        AttachmentKind::Audio => "音声を開く",
+                        _ => "添付ファイルを開く",
                     }
+                    @if !description.is_empty() { small dir="auto" { (description) } }
                 }
             }
         }
@@ -476,6 +504,7 @@ pub fn visibility_label(visibility: Visibility) -> &'static str {
         Visibility::Public => "公開",
         Visibility::Unlisted => "未収載",
         Visibility::Followers => "フォロワー限定",
+        Visibility::Direct => "宛先だけ",
     }
 }
 
@@ -506,8 +535,8 @@ pub fn post_actions(user: &CurrentUser, view: &PostView) -> Html {
         }
         div .tools {
             a .tool href={ "/compose?reply_to=" (view.post.id.as_i64()) } title="返信する" aria-label="返信する" { (icon("reply")) }
-            @if view.post.visibility == Visibility::Followers {
-                span .tool .off title="フォロワー限定の投稿はブーストできません" { (icon("boost")) }
+            @if !view.post.visibility.is_open() {
+                span .tool .off title="公開範囲を限った投稿はブーストできません" { (icon("boost")) }
             } @else {
                 @let label = if view.boosted_by_viewer { "ブーストを取り消す" } else { "ブーストする" };
                 form method="post" action=(action(if view.boosted_by_viewer { "unboost" } else { "boost" })) {
@@ -548,7 +577,10 @@ pub fn post_actions(user: &CurrentUser, view: &PostView) -> Html {
 
 /// 投稿の書き出しだけを、投稿へのリンクとして見せる
 pub fn excerpt(view: &PostView) -> Html {
-    let text = view.post.body.text();
+    let text = match &view.post.warning {
+        Some(warning) => warning,
+        None => view.post.body.text(),
+    };
     html! {
         a .excerpt href=(post_path(view)) dir="auto" {
             @if text.is_empty() {

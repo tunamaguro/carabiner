@@ -21,16 +21,11 @@ pub async fn home(
     };
     let viewer = user.account.id;
     let before = page.before.map(Position::from_i64);
-    let entries = app
+    let timeline = app
         .instance
         .home_timeline(viewer, before, PAGE_SIZE)
         .await?;
-    let mut last = entries.last().map(|entry| entry.position);
-    // 同じ投稿は 1 つにまとまるので、少なくても続きがないとは限らない
-    if entries.len() < PAGE_SIZE as usize && last.is_some() {
-        let rest = app.instance.home_timeline(viewer, last, 1).await?;
-        last = last.filter(|_| !rest.is_empty());
-    }
+    let entries = timeline.entries;
     let reply_targets = reply_targets(&app, &user, entries.iter().map(|entry| &entry.view)).await?;
     let max_upload_bytes = app.instance.settings().await?.max_upload_bytes;
     Ok(view::page(
@@ -57,7 +52,7 @@ pub async fn home(
                     }
                 }
             }
-            (view::older("/", last.map(Position::as_i64), "もっと古い投稿"))
+            (view::older("/", timeline.next.map(Position::as_i64), "もっと古い投稿"))
         },
     ))
 }

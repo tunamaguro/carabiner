@@ -163,6 +163,8 @@ pub async fn change_profile(
                     Some(media) => AvatarChange::Set(media.clone()),
                     None => AvatarChange::Keep,
                 },
+                approves_followers: user.account.approves_followers,
+                shown_to_visitors: user.account.shown_to_visitors,
             };
             app.instance.change_profile(user.account.id, change).await
         }

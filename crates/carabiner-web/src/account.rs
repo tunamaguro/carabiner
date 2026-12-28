@@ -99,13 +99,11 @@ pub async fn profile(
     let viewer = user.account.id;
     let before = page.before.map(Position::from_i64);
     let profile = app.instance.view_account(account.id, Some(viewer)).await?;
-    let mut entries = app
+    let timeline = app
         .instance
-        .account_timeline(account.id, Some(viewer), before, PAGE_SIZE + 1)
+        .account_timeline(account.id, Some(viewer), before, PAGE_SIZE)
         .await?;
-    let has_older = entries.len() > PAGE_SIZE as usize;
-    entries.truncate(PAGE_SIZE as usize);
-    let last = entries.last().filter(|_| has_older);
+    let entries = timeline.entries;
     let reply_targets =
         crate::post::reply_targets(&app, &user, entries.iter().map(|entry| &entry.view)).await?;
     let relationship = profile.relationship;
@@ -198,7 +196,7 @@ pub async fn profile(
                     div .empty { p { (if before.is_some() { "これより古い投稿はありません。" } else { "表示できる投稿はまだありません。" }) } }
                 }
             }
-            (view::older(&path, last.map(|entry| entry.position.as_i64()), "もっと古い投稿"))
+            (view::older(&path, timeline.next.map(Position::as_i64), "もっと古い投稿"))
         },
     );
     Ok(page.into_response())
