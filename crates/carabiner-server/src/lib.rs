@@ -12,6 +12,8 @@ use crate::workers::Workers;
 
 mod cloud_tasks;
 pub use cloud_tasks::CloudTasksConfig;
+mod mail;
+pub use mail::MailConfig;
 mod system;
 mod workers;
 
@@ -35,6 +37,8 @@ pub struct Config {
     pub media_dir: std::path::PathBuf,
     #[command(flatten)]
     pub s3: Option<S3Config>,
+    #[command(flatten)]
+    pub mail: Option<MailConfig>,
     #[command(flatten)]
     pub cloud_tasks: Option<CloudTasksConfig>,
 }
@@ -69,6 +73,7 @@ pub struct App {
     origin: String,
     cloud_tasks: Option<CloudTasksConfig>,
     federation: Arc<carabiner_activitypub::Server>,
+    mailer: Option<Arc<dyn carabiner_domain::port::Mailer>>,
     jobs: Arc<dyn carabiner_job_queue::JobStore>,
     database: Database,
 }
@@ -149,13 +154,21 @@ impl App {
             )?),
             None => Arc::new(carabiner_media::FileBlobs::new(&config.media_dir)),
         };
+        let mailer = match &config.mail {
+            Some(mail) => {
+                let mailer = mail::SmtpMailer::new(mail, &origin, client.host().as_str())?;
+                Some(Arc::new(mailer) as Arc<dyn carabiner_domain::port::Mailer>)
+            }
+            None => None,
+        };
         let instance = Instance::new(carabiner_domain::Ports {
             host: client.host().clone(),
             store,
             directory: client.clone(),
-            media_cleaner: Arc::new(carabiner_media::ImageCleaner::default()),
+            media_cleaner: Arc::new(carabiner_media::MetadataCleaner::default()),
             blobs,
             password_hasher: Arc::new(system::Argon2Hasher::new()),
+            mailer: mailer.clone(),
             clock,
             random,
         });
@@ -166,6 +179,7 @@ impl App {
                 jobs.clone(),
             )),
             instance,
+            mailer,
             origin,
             cloud_tasks: config.cloud_tasks.clone(),
             jobs,
@@ -210,12 +224,17 @@ impl App {
             Database::Sqlite(store, _) => store.event_worker(self.federation.clone()),
             Database::Postgres(store) => store.event_worker(self.federation.clone()),
         };
+        let mails = self.mailer.map(|mailer| match &self.database {
+            Database::Sqlite(store, _) => store.mail_worker(mailer),
+            Database::Postgres(store) => store.mail_worker(mailer),
+        });
         let deliveries = self.federation.worker(self.jobs.clone());
         let web = carabiner_web::router(self.instance.clone(), self.origin.clone());
         let router = self.federation.router().merge(web);
         let workers = Workers::new(
             events,
             deliveries,
+            mails,
             self.instance,
             self.federation,
             self.jobs,

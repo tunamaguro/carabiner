@@ -11,6 +11,7 @@ const FAILED_JOB_LIFETIME: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 pub struct Workers {
     events: Worker<Arc<dyn carabiner_domain::port::Federation>>,
     deliveries: Worker<carabiner_activitypub::Server>,
+    mails: Option<Worker<Arc<dyn carabiner_domain::port::Mailer>>>,
     clean_ups: Worker<CleanUpContext>,
     jobs: Arc<dyn JobStore>,
 }
@@ -19,6 +20,7 @@ impl Workers {
     pub fn new(
         events: Worker<Arc<dyn carabiner_domain::port::Federation>>,
         deliveries: Worker<carabiner_activitypub::Server>,
+        mails: Option<Worker<Arc<dyn carabiner_domain::port::Mailer>>>,
         instance: carabiner_domain::Instance,
         federation: Arc<carabiner_activitypub::Server>,
         jobs: Arc<dyn JobStore>,
@@ -31,6 +33,7 @@ impl Workers {
         Self {
             events,
             deliveries,
+            mails,
             clean_ups: Worker::new(jobs.clone(), context)
                 .register::<Json<CleanUp>>(std::num::NonZeroUsize::MIN),
             jobs,
@@ -47,6 +50,11 @@ impl Workers {
             self.clean_ups
                 .run_with_graceful_shutdown(stopping.cancelled()),
             async {
+                if let Some(mails) = &self.mails {
+                    mails.run_with_graceful_shutdown(stopping.cancelled()).await;
+                }
+            },
+            async {
                 signal.await;
                 stopping.cancel();
             },
@@ -58,6 +66,10 @@ impl Workers {
             self.events.next_run_in().await?,
             self.deliveries.next_run_in().await?,
             self.clean_ups.next_run_in().await?,
+            match &self.mails {
+                Some(mails) => mails.next_run_in().await?,
+                None => None,
+            },
         ];
         Ok(next.into_iter().flatten().min())
     }

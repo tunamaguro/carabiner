@@ -35,6 +35,17 @@ export CARABINER_S3_SECRET_KEY=...
 
 バケット名をホスト名に入れられないサービスでは、`CARABINER_S3_PATH_STYLE=true`も指定する。
 
+## メール
+
+承認制と開放の登録では、メールアドレスの確認と承認の結果をメールで送る。招待制だけで使うなら、設定は要らない。登録を申請する画面はまだないので、今は設定してもメールは送られない。
+
+```sh
+export CARABINER_SMTP_URL='smtps://<ユーザー>:<パスワード>@smtp.example.com'
+export CARABINER_MAIL_FROM='carabiner <noreply@carabiner.example>'
+```
+
+STARTTLSを使うサーバーでは、`CARABINER_SMTP_URL`を`smtp://<ユーザー>:<パスワード>@smtp.example.com:587?tls=required`のようにする。`?tls=required`を付けないと、暗号化せずに送る。
+
 ## コンテナ系クラウドで動かす
 
 Google CloudのCloud Runで、最小インスタンス数を0にして動かせる。DBにはPostgreSQLを、ファイルの保存先にはS3互換のサービスを使う。

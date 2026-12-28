@@ -23,6 +23,7 @@ clap = { workspace = true, features = ["derive", "env"] }
 deadpool-postgres = { workspace = true }
 getrandom = { workspace = true }
 jiff = { workspace = true }
+lettre = { workspace = true }
 reqwest = { workspace = true, features = ["json"] }
 rusqlite = { workspace = true }
 rustls = { workspace = true }
