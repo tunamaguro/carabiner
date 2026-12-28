@@ -1071,3 +1071,78 @@ impl<'a> DeleteOldFailedJobsBuilder<'a, (i64,)> {
         }
     }
 }
+pub struct NextClaimRow {
+    pub claimable_at: i64,
+}
+impl NextClaimRow {
+    pub fn from_row(row: &rusqlite::Row) -> rusqlite::Result<Self> {
+        Ok(Self { claimable_at: row.get(0)? })
+    }
+}
+pub struct NextClaim<'a> {
+    queue_name: &'a str,
+}
+impl<'a> NextClaim<'a> {
+    pub const QUERY: &'static str = r"SELECT CAST(claimable_at AS INTEGER) AS claimable_at
+FROM carabiner_jobs
+WHERE queue_name = ?1 AND claimable_at IS NOT NULL
+ORDER BY carabiner_jobs.claimable_at
+LIMIT 1";
+    pub fn query_str(&self) -> &str {
+        Self::QUERY
+    }
+}
+impl<'a> NextClaim<'a> {
+    pub fn query_one(
+        &self,
+        client: &rusqlite::Connection,
+    ) -> rusqlite::Result<NextClaimRow> {
+        self.prepare(client)?.query_row(self.as_params(), NextClaimRow::from_row)
+    }
+    pub fn query_opt(
+        &self,
+        client: &rusqlite::Connection,
+    ) -> rusqlite::Result<Option<NextClaimRow>> {
+        self.prepare(client)?
+            .query_map(self.as_params(), NextClaimRow::from_row)?
+            .next()
+            .transpose()
+    }
+    pub fn prepare<'conn>(
+        &self,
+        client: &'conn rusqlite::Connection,
+    ) -> rusqlite::Result<rusqlite::Statement<'conn>> {
+        client.prepare(self.query_str())
+    }
+    pub fn as_params(&self) -> impl rusqlite::Params {
+        (self.queue_name,)
+    }
+}
+impl<'a> NextClaim<'a> {
+    pub const fn builder() -> NextClaimBuilder<'a, ((),)> {
+        NextClaimBuilder {
+            fields: ((),),
+            _phantom: std::marker::PhantomData,
+        }
+    }
+}
+pub struct NextClaimBuilder<'a, Fields = ((),)> {
+    fields: Fields,
+    _phantom: std::marker::PhantomData<&'a ()>,
+}
+impl<'a> NextClaimBuilder<'a, ((),)> {
+    pub fn queue_name(self, queue_name: &'a str) -> NextClaimBuilder<'a, (&'a str,)> {
+        let ((),) = self.fields;
+        let _phantom = self._phantom;
+        NextClaimBuilder {
+            fields: (queue_name,),
+            _phantom,
+        }
+    }
+}
+impl<'a> NextClaimBuilder<'a, (&'a str,)> {
+    pub fn build(self) -> NextClaim<'a> {
+        let (queue_name,) = self.fields;
+        NextClaim { queue_name }
+    }
+}

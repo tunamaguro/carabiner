@@ -1069,3 +1069,101 @@ impl<'a> DeleteOldFailedJobsBuilder<'a, (i64,)> {
         DeleteOldFailedJobs { age_ms }
     }
 }
+pub struct NextClaimRow {
+    pub after_ms: i64,
+}
+impl NextClaimRow {
+    pub fn from_row(
+        row: &deadpool_postgres::tokio_postgres::Row,
+    ) -> Result<Self, deadpool_postgres::tokio_postgres::Error> {
+        Ok(Self { after_ms: row.try_get(0)? })
+    }
+}
+pub struct NextClaim<'a> {
+    queue_name: &'a str,
+}
+impl<'a> NextClaim<'a> {
+    pub const QUERY: &'static str = r"SELECT ceil(extract(EPOCH FROM claimable_at - now()) * 1000)::bigint AS after_ms
+FROM carabiner_jobs
+WHERE queue_name = $1 AND claimable_at IS NOT NULL
+ORDER BY claimable_at
+LIMIT 1";
+    pub fn query_str(&self) -> &str {
+        Self::QUERY
+    }
+}
+impl<'a> NextClaim<'a> {
+    pub async fn query_one(
+        &self,
+        client: &impl deadpool_postgres::GenericClient,
+    ) -> Result<NextClaimRow, deadpool_postgres::tokio_postgres::Error> {
+        let stmt = self.prepare(client).await?;
+        self.query_one_prepared(client, &stmt).await
+    }
+    pub async fn query_one_prepared(
+        &self,
+        client: &impl deadpool_postgres::GenericClient,
+        stmt: &deadpool_postgres::tokio_postgres::Statement,
+    ) -> Result<NextClaimRow, deadpool_postgres::tokio_postgres::Error> {
+        let row = client.query_one(stmt, &self.as_params()).await?;
+        NextClaimRow::from_row(&row)
+    }
+    pub async fn query_opt(
+        &self,
+        client: &impl deadpool_postgres::GenericClient,
+    ) -> Result<Option<NextClaimRow>, deadpool_postgres::tokio_postgres::Error> {
+        let stmt = self.prepare(client).await?;
+        self.query_opt_prepared(client, &stmt).await
+    }
+    pub async fn query_opt_prepared(
+        &self,
+        client: &impl deadpool_postgres::GenericClient,
+        stmt: &deadpool_postgres::tokio_postgres::Statement,
+    ) -> Result<Option<NextClaimRow>, deadpool_postgres::tokio_postgres::Error> {
+        let row = client.query_opt(stmt, &self.as_params()).await?;
+        match row {
+            Some(row) => Ok(Some(NextClaimRow::from_row(&row)?)),
+            None => Ok(None),
+        }
+    }
+    pub async fn prepare(
+        &self,
+        client: &impl deadpool_postgres::GenericClient,
+    ) -> Result<
+        deadpool_postgres::tokio_postgres::Statement,
+        deadpool_postgres::tokio_postgres::Error,
+    > {
+        client.prepare_cached(self.query_str()).await
+    }
+    pub fn as_params(&self) -> [&(dyn ToSql + Sync); 1] {
+        [&self.queue_name]
+    }
+}
+impl<'a> NextClaim<'a> {
+    pub const fn builder() -> NextClaimBuilder<'a, ((),)> {
+        NextClaimBuilder {
+            fields: ((),),
+            _phantom: std::marker::PhantomData,
+        }
+    }
+}
+pub struct NextClaimBuilder<'a, Fields = ((),)> {
+    fields: Fields,
+    _phantom: std::marker::PhantomData<&'a ()>,
+}
+impl<'a> NextClaimBuilder<'a, ((),)> {
+    pub fn queue_name(self, queue_name: &'a str) -> NextClaimBuilder<'a, (&'a str,)> {
+        let ((),) = self.fields;
+        let _phantom = self._phantom;
+        NextClaimBuilder {
+            fields: (queue_name,),
+            _phantom,
+        }
+    }
+}
+impl<'a> NextClaimBuilder<'a, (&'a str,)> {
+    pub fn build(self) -> NextClaim<'a> {
+        let (queue_name,) = self.fields;
+        NextClaim { queue_name }
+    }
+}

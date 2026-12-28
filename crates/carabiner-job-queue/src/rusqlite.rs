@@ -164,6 +164,22 @@ impl crate::RunStore for RusqliteQueue {
         })
     }
 
+    fn next_claim(
+        &self,
+        queue_name: &'static str,
+    ) -> BoxFuture<'_, Result<Option<std::time::Duration>, Error>> {
+        Box::pin(self.call(move |conn| {
+            let next = queries::NextClaim::builder()
+                .queue_name(queue_name)
+                .build()
+                .query_opt(conn)?;
+            Ok(next.map(|row| {
+                let after = row.claimable_at - unix_millis_now();
+                std::time::Duration::from_millis(after.try_into().unwrap_or(0))
+            }))
+        }))
+    }
+
     fn heartbeat(&self, run: Run) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async move {
             let updated = self

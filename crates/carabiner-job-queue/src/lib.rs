@@ -260,6 +260,12 @@ trait RunStore {
         max_jobs: usize,
     ) -> BoxFuture<'_, Result<Vec<ClaimedJob>, Error>>;
 
+    /// 最も早く `claim` できるようになるジョブまでの時間
+    fn next_claim(
+        &self,
+        queue_name: &'static str,
+    ) -> BoxFuture<'_, Result<Option<std::time::Duration>, Error>>;
+
     fn heartbeat(&self, run: Run) -> BoxFuture<'_, Result<(), Error>>;
 
     fn finish(&self, run: Run, outcome: Outcome) -> BoxFuture<'_, Result<(), Error>>;

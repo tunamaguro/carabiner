@@ -131,6 +131,7 @@ test_both_stores! {
     job_lost_in_last_attempt_fails,
     retry_failed_starts_over,
     delete_failed_removes_only_old_ones,
+    next_run_is_the_earliest_job_of_a_registered_type,
 }
 
 async fn concurrency_is_limited_per_job_type(store: Arc<dyn JobStore>) {
@@ -466,4 +467,28 @@ async fn job_that_absorbed_registration_starts_after_commit(db: &PostgresDatabas
         .await;
 
     assert_eq!(app.events(), ["other#1", "waiting#1"]);
+}
+
+async fn next_run_is_the_earliest_job_of_a_registered_type(store: Arc<dyn JobStore>) {
+    let app = App::new(store, |_, _, _| Box::pin(async { Ok(()) }));
+    let worker = app.worker(1);
+    let other_type = NewJob {
+        queue_name: "other",
+        ..task("other")
+    };
+    app.store.enqueue(other_type).await.unwrap();
+    assert_eq!(worker.next_run_in().await.unwrap(), None);
+
+    for (name, delay) in [("later", 60), ("soon", 30)] {
+        let job = NewJob {
+            delay: Duration::from_secs(delay),
+            ..task(name)
+        };
+        app.store.enqueue(job).await.unwrap();
+    }
+    let next = worker.next_run_in().await.unwrap().unwrap();
+    assert!(next > Duration::from_secs(20) && next <= Duration::from_secs(30));
+
+    app.store.enqueue(task("now")).await.unwrap();
+    assert_eq!(worker.next_run_in().await.unwrap(), Some(Duration::ZERO));
 }

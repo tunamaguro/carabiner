@@ -85,6 +85,19 @@ impl<C: Clone + Send + Sync + 'static> Worker<C> {
         self
     }
 
+    /// 登録した型のジョブを、次に実行できるようになるまでの時間を返す
+    ///
+    /// すでに実行できるジョブがあれば 0 を、ジョブがなければ `None` を返す。
+    /// 実行中のジョブは、プロセスが落ちたときに実行し直せる時刻までの時間で数える。
+    pub async fn next_run_in(&self) -> Result<Option<Duration>, Error> {
+        let mut next = None;
+        for job_type in &self.job_types {
+            let after = self.store.next_claim(job_type.queue_name).await?;
+            next = [next, after].into_iter().flatten().min();
+        }
+        Ok(next)
+    }
+
     /// ジョブを実行し続ける
     ///
     /// 保存先の一時的なエラーはログに出し、間を置いてやり直す。

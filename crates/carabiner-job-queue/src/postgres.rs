@@ -144,6 +144,22 @@ impl crate::RunStore for PgQueue {
         })
     }
 
+    fn next_claim(
+        &self,
+        queue_name: &'static str,
+    ) -> BoxFuture<'_, Result<Option<std::time::Duration>, Error>> {
+        Box::pin(async move {
+            let next = queries::NextClaim::builder()
+                .queue_name(queue_name)
+                .build()
+                .query_opt(&self.client().await?)
+                .await
+                .map_err(Error::database)?;
+            Ok(next
+                .map(|row| std::time::Duration::from_millis(row.after_ms.try_into().unwrap_or(0))))
+        })
+    }
+
     fn heartbeat(&self, run: Run) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async move {
             let updated = queries::ExtendRun::builder()

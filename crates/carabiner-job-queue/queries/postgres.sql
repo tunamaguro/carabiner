@@ -97,3 +97,10 @@ FROM job;
 -- name: DeleteOldFailedJobs :exec
 DELETE FROM carabiner_jobs
 WHERE state = 'failed' AND failed_at <= now() - sqlc.arg(age_ms)::bigint * interval '1 millisecond';
+
+-- name: NextClaim :one
+SELECT ceil(extract(EPOCH FROM claimable_at - now()) * 1000)::bigint AS after_ms
+FROM carabiner_jobs
+WHERE queue_name = sqlc.arg(queue_name) AND claimable_at IS NOT NULL
+ORDER BY claimable_at
+LIMIT 1;

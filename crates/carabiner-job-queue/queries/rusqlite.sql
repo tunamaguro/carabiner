@@ -102,3 +102,10 @@ DELETE FROM carabiner_jobs WHERE id = sqlc.arg(id) AND state = 'failed';
 -- name: DeleteOldFailedJobs :exec
 DELETE FROM carabiner_jobs
 WHERE state = 'failed' AND failed_at <= CAST(sqlc.arg(failed_until) AS INTEGER);
+
+-- name: NextClaim :one
+SELECT CAST(claimable_at AS INTEGER) AS claimable_at
+FROM carabiner_jobs
+WHERE queue_name = sqlc.arg(queue_name) AND claimable_at IS NOT NULL
+ORDER BY carabiner_jobs.claimable_at
+LIMIT 1;
