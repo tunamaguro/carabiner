@@ -3,11 +3,9 @@ use std::{fmt, str::FromStr};
 use crate::{Error, Link, percent};
 
 /// 問い合わせのURLの、`?`より後の部分
-///
-/// `+`は空白ではなく`+`と読む。WebFingerのクエリは、`+`を空白とするフォームの形式ではなく、RFC 3986のパーセントエンコーディングで書くためである。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Query {
-    /// 調べる対象のURI
+    /// 調べる対象のURI。ハンドルなら、`acct:alice@example.com`のように`acct:`を付ける
     pub resource: String,
     /// 応答に含めてほしいリンクの[`rel`](Link::rel)。空なら、すべてのリンクを求める
     pub rel: Vec<String>,
@@ -27,7 +25,8 @@ impl FromStr for Query {
     ///
     /// # Errors
     ///
-    /// - `resource`がちょうど1つでないとき、または`https:`のようなスキームで始まらないとき。
+    /// - `resource`がないか、2つ以上あるとき。
+    /// - `resource`が、`https:`のようなスキームで始まらないとき。
     /// - パーセントエンコーディングが正しくないとき。
     fn from_str(query: &str) -> Result<Self, Error> {
         let mut resource = None;

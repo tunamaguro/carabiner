@@ -1,6 +1,5 @@
 use std::fmt;
 
-/// [`Query`](crate::Query)か[`AcctUri`](crate::AcctUri)が仕様に合わないときのエラー
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Error(pub(crate) &'static str);
 

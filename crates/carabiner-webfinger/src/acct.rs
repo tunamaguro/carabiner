@@ -5,9 +5,9 @@ use crate::{
     percent::{self, is_sub_delim, is_unreserved},
 };
 
-/// アカウントを指すURI（[RFC 7565](https://www.rfc-editor.org/rfc/rfc7565)）。`acct:user@host`と書く
+/// `acct:user@host`の形で、アカウントを指すURI
 ///
-/// 仕様のとおり、ユーザー名の大文字と小文字は区別し、ホストの大文字と小文字は区別しない。
+/// `==`は、ユーザー名の大文字と小文字を区別し、ホストの大文字と小文字を区別しない。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct AcctUri {
     user: String,
@@ -15,12 +15,14 @@ pub struct AcctUri {
 }
 
 impl AcctUri {
-    /// `user`にはパーセントエンコーディングをしていないユーザー名を、`host`には[`host`](Self::host)と同じ形のホストを渡す
+    /// パーセントエンコーディングしていないユーザー名と、[`host`](Self::host)と同じ形のホストから作る
     ///
     /// # Errors
     ///
-    /// - `user`が空のとき、空白か制御文字を含むとき、エンコードの必要な文字で始まるとき。
-    /// - `host`がホストの形でないとき。
+    /// - `user`が空のとき。
+    /// - `user`が、空白か制御文字を含むとき。
+    /// - `user`が、`日本`のようにパーセントエンコーディングの要る文字で始まるとき。
+    /// - `host`が、[`host`](Self::host)で説明する形でないとき。
     pub fn new(user: &str, host: &str) -> Result<Self, Error> {
         if !user.bytes().next().is_some_and(is_literal) {
             return Err(Error(
@@ -39,14 +41,14 @@ impl AcctUri {
         })
     }
 
-    /// パーセントエンコーディングを解いたユーザー名。`@`や`/`も含みうる
+    /// パーセントエンコーディングしていないユーザー名。`@`や`/`を含むこともある
     pub fn user(&self) -> &str {
         &self.user
     }
 
-    /// 小文字にそろえたホスト。国際化ドメイン名はPunycodeで表す
+    /// 小文字にそろえたホスト。国際化ドメイン名は、Punycodeにしたものだけを受け付ける
     ///
-    /// 仕様の文法にはないが、開発用のサーバーも指せるように、ポート番号が付くことを許す。
+    /// RFC 7565の文法にはないが、`localhost:3000`のような開発用のサーバーも指せるように、ポート番号を受け付ける。
     /// carabinerはIPv6アドレスのホストを扱わないので、`[::1]`のようなホストは受け付けない。
     pub fn host(&self) -> &str {
         &self.host
