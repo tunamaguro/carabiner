@@ -88,10 +88,13 @@ impl<T: Element> Property for Option<T> {
 
 impl<T: Element> Property for Vec<T> {
     fn read(value: Value) -> Self {
-        match value {
+        let mut values: Vec<T> = match value {
             Value::Array(values) => values.into_iter().filter_map(T::read).collect(),
             value => T::read(value).into_iter().collect(),
-        }
+        };
+        // `collect`は、元の配列の領域をそのまま使うことがある
+        values.shrink_to_fit();
+        values
     }
 
     fn write<M: SerializeMap>(&self, map: &mut M, key: &str) -> Result<(), M::Error> {
