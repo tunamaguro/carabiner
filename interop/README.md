@@ -36,6 +36,16 @@ carabinerのWeb UIと相手のAPIを操作し、フォロー、投稿、返信�
 
 PostgreSQLで確かめるときは、`carabiner`の`DATABASE_URL`を`postgres://interop:interop@postgres/carabiner`にする。
 
+### コンテナ系クラウドの動き方で確かめる
+
+`compose.cloud-run.yaml`を重ねると、carabinerは、Cloud Runのように要求がある間だけ動く。DBにはPostgreSQLを、ファイルの保存先にはS3互換のサービスを使い、ジョブはCloud Tasksの代わりが起こす。
+
+```sh
+nix develop -c cargo build --release --bin carabiner
+podman-compose -f compose.yaml -f compose.cloud-run.yaml up -d
+python3 scenario.py
+```
+
 ## 相手のサーバーを操作する
 
 `peers.py`の`mastodon`と`akkoma`が、それぞれのAPIを呼ぶ。最初に呼んだときに、利用者`masto`と`akko`を作る。

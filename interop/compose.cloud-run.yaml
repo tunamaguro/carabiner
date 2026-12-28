@@ -1,0 +1,34 @@
+# carabiner を、Cloud Run のように要求のあるときだけ動かす構成。PostgreSQL と S3 互換のサービスを使う。
+services:
+  carabiner:
+    image: docker.io/library/python:3-slim-bookworm
+    command:
+      - sh
+      - -c
+      - |
+        until [ -f /ca/root.crt ] && /app/carabiner migrate; do sleep 1; done
+        exec python3 /interop/cloud_run.py
+    environment:
+      DATABASE_URL: postgres://interop:interop@postgres:5432/carabiner
+      CARABINER_CLOUD_TASKS_QUEUE: projects/interop/locations/local/queues/carabiner
+      CARABINER_CLOUD_TASKS_API: http://127.0.0.1:8900
+      CARABINER_JOBS_TOKEN: interop
+      GCE_METADATA_HOST: 127.0.0.1:8900
+      CARABINER_S3_ENDPOINT: http://s3:7070
+      CARABINER_S3_REGION: us-east-1
+      CARABINER_S3_BUCKET: carabiner
+      CARABINER_S3_ACCESS_KEY: interop
+      CARABINER_S3_SECRET_KEY: interop-secret
+      CARABINER_S3_PATH_STYLE: "true"
+    volumes:
+      - ./cloud_run.py:/interop/cloud_run.py:ro
+      - ../target/release:/app:ro
+    depends_on:
+      - s3
+
+  s3:
+    image: ghcr.io/versity/versitygw:latest
+    entrypoint: ["sh", "-c", "mkdir -p /tmp/s3/carabiner && exec versitygw --port :7070 posix --nometa /tmp/s3"]
+    environment:
+      ROOT_ACCESS_KEY: interop
+      ROOT_SECRET_KEY: interop-secret
