@@ -119,6 +119,8 @@ CREATE TABLE "post_attachments" (
     CONSTRAINT "post_attachments_file" CHECK (((media_key IS NULL) <> (url IS NULL)) AND ((url IS NULL) = (kind IS NULL))),
     CONSTRAINT "post_attachments_kind" CHECK (kind = ANY (ARRAY['image'::text, 'video'::text, 'audio'::text, 'other'::text]))
 );
+-- Create index "post_attachments_media_key" to table: "post_attachments"
+CREATE INDEX "post_attachments_media_key" ON "post_attachments" ("media_key") WHERE (media_key IS NOT NULL);
 -- Create "post_mentions" table
 CREATE TABLE "post_mentions" (
     "post_id" bigint NOT NULL,
@@ -154,10 +156,12 @@ CREATE TABLE "reactions" (
 );
 -- Create "received_activities" table
 CREATE TABLE "received_activities" (
-    "uri" text NOT NULL,
     "account_id" bigint NOT NULL,
+    "uri" text NOT NULL,
     "activity" text NULL,
-    PRIMARY KEY ("uri")
+    "cancelled_at" timestamptz NULL,
+    PRIMARY KEY ("account_id", "uri"),
+    CONSTRAINT "received_activities_activity" CHECK ((activity IS NOT NULL) OR (cancelled_at IS NOT NULL))
 );
 -- Create "remote_actors" table
 CREATE TABLE "remote_actors" (

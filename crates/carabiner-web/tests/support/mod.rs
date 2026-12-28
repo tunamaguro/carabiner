@@ -3,6 +3,7 @@
 use std::hash::{BuildHasher, Hasher};
 use std::sync::{Arc, Mutex};
 
+use carabiner_domain::port::BlobReader;
 use carabiner_domain::{
     Account, AccountQuery, CleanMedia, Failure, Instance, MediaFormat, MediaKey,
 };
@@ -61,14 +62,27 @@ impl carabiner_domain::port::Blobs for Outside {
         Box::pin(async { Ok(()) })
     }
 
-    fn get<'a>(&'a self, key: &'a MediaKey) -> BoxFuture<'a, Result<Option<Vec<u8>>, Failure>> {
+    fn get<'a>(
+        &'a self,
+        key: &'a MediaKey,
+    ) -> BoxFuture<'a, Result<Option<Box<dyn BlobReader>>, Failure>> {
         let bytes = self.blobs.lock().unwrap().get(key).cloned();
-        Box::pin(async { Ok(bytes) })
+        Box::pin(async {
+            Ok(bytes.map(|bytes| Box::new(Whole(Some(bytes))) as Box<dyn BlobReader>))
+        })
     }
 
     fn delete<'a>(&'a self, key: &'a MediaKey) -> BoxFuture<'a, Result<(), Failure>> {
         self.blobs.lock().unwrap().remove(key);
         Box::pin(async { Ok(()) })
+    }
+}
+
+struct Whole(Option<Vec<u8>>);
+
+impl BlobReader for Whole {
+    fn read(&mut self) -> BoxFuture<'_, Result<Option<Vec<u8>>, Failure>> {
+        Box::pin(async { Ok(self.0.take()) })
     }
 }
 

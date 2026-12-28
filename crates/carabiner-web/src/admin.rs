@@ -4,7 +4,7 @@ use axum::Form;
 use axum::extract::{Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
-use carabiner_domain::{AccountId, CurrentUser, Error, Host, Rejection, Settings};
+use carabiner_domain::{AccountId, CurrentUser, Host, Rejection, Settings};
 use maud::{Html, html};
 
 use crate::settings::HostQuery;
@@ -184,7 +184,9 @@ pub async fn confirm_host(
     Query(form): Query<HostQuery>,
 ) -> Result<Response, PageError> {
     let Some(host) = Host::parse(form.host.trim()) else {
-        return refuse_host(&app, &user, &form.host).await;
+        let message = Some(view::message(Rejection::InvalidHost));
+        let page = host_page(&app, &user, &form.host, message).await?;
+        return Ok((StatusCode::UNPROCESSABLE_ENTITY, page).into_response());
     };
     let page = view::confirm_page(
         &user,
@@ -203,23 +205,14 @@ pub async fn confirm_host(
     Ok(page.into_response())
 }
 
-async fn refuse_host(app: &App, user: &CurrentUser, host: &str) -> Result<Response, PageError> {
-    let message = Some(view::message(Rejection::InvalidHost));
-    let page = host_page(app, user, host, message).await?;
-    Ok((StatusCode::UNPROCESSABLE_ENTITY, page).into_response())
-}
-
 pub async fn block_host(
     State(app): State<App>,
     Admin(user): Admin,
     Form(form): Form<HostQuery>,
-) -> Result<Response, PageError> {
+) -> Result<Redirect, PageError> {
     let host = Host::parse(&form.host).ok_or(Rejection::InvalidHost)?;
-    match app.instance.block_host(user.account.id, &host).await {
-        Ok(()) => Ok(Redirect::to("/admin/hosts").into_response()),
-        Err(Error::Rejected(Rejection::InvalidHost)) => refuse_host(&app, &user, &form.host).await,
-        Err(error) => Err(error.into()),
-    }
+    app.instance.block_host(user.account.id, &host).await?;
+    Ok(Redirect::to("/admin/hosts"))
 }
 
 pub async fn unblock_host(

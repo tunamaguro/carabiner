@@ -6201,44 +6201,38 @@ impl<'a> CountReactionsBuilder<'a, (Option<i64>, &'a str)> {
         }
     }
 }
-pub struct ThreadPostIDsRow {
+pub struct AncestorIDsRow {
     pub id: i64,
 }
-impl ThreadPostIDsRow {
+impl AncestorIDsRow {
     pub fn from_row(row: &rusqlite::Row) -> rusqlite::Result<Self> {
         Ok(Self { id: row.get(0)? })
     }
 }
-pub struct ThreadPostIDs {
+pub struct AncestorIDs {
+    max_posts: i64,
     id: i64,
 }
-impl ThreadPostIDs {
+impl AncestorIDs {
     pub const QUERY: &'static str = r"WITH RECURSIVE ancestors AS (
-    SELECT post.id, post.in_reply_to FROM posts AS post WHERE post.id = ?1
+    SELECT post.id, post.in_reply_to FROM posts AS post WHERE post.id = ?2
     UNION
     SELECT parent.id, parent.in_reply_to FROM posts AS parent
     INNER JOIN ancestors ON parent.id = ancestors.in_reply_to
-),
-
-thread AS (
-    SELECT ancestors.id FROM ancestors
-    UNION
-    SELECT reply.id FROM posts AS reply
-    INNER JOIN thread ON reply.in_reply_to = thread.id
 )
 
-SELECT thread.id FROM thread";
+SELECT ancestors.id FROM ancestors LIMIT ?1";
     pub fn query_str(&self) -> &str {
         Self::QUERY
     }
 }
-impl ThreadPostIDs {
+impl AncestorIDs {
     pub fn query_many(
         &self,
         client: &rusqlite::Connection,
-    ) -> rusqlite::Result<Vec<ThreadPostIDsRow>> {
+    ) -> rusqlite::Result<Vec<AncestorIDsRow>> {
         self.prepare(client)?
-            .query_map(self.as_params(), ThreadPostIDsRow::from_row)?
+            .query_map(self.as_params(), AncestorIDsRow::from_row)?
             .collect()
     }
     pub fn prepare<'conn>(
@@ -6248,35 +6242,127 @@ impl ThreadPostIDs {
         client.prepare(self.query_str())
     }
     pub fn as_params(&self) -> impl rusqlite::Params {
-        (self.id,)
+        (self.max_posts, self.id)
     }
 }
-impl ThreadPostIDs {
-    pub const fn builder() -> ThreadPostIDsBuilder<'static, ((),)> {
-        ThreadPostIDsBuilder {
-            fields: ((),),
+impl AncestorIDs {
+    pub const fn builder() -> AncestorIDsBuilder<'static, ((), ())> {
+        AncestorIDsBuilder {
+            fields: ((), ()),
             _phantom: std::marker::PhantomData,
         }
     }
 }
-pub struct ThreadPostIDsBuilder<'a, Fields = ((),)> {
+pub struct AncestorIDsBuilder<'a, Fields = ((), ())> {
     fields: Fields,
     _phantom: std::marker::PhantomData<&'a ()>,
 }
-impl<'a> ThreadPostIDsBuilder<'a, ((),)> {
-    pub fn id(self, id: i64) -> ThreadPostIDsBuilder<'a, (i64,)> {
-        let ((),) = self.fields;
+impl<'a, __Id> AncestorIDsBuilder<'a, ((), __Id)> {
+    pub fn max_posts(self, max_posts: i64) -> AncestorIDsBuilder<'a, (i64, __Id)> {
+        let ((), id) = self.fields;
         let _phantom = self._phantom;
-        ThreadPostIDsBuilder {
-            fields: (id,),
+        AncestorIDsBuilder {
+            fields: (max_posts, id),
             _phantom,
         }
     }
 }
-impl<'a> ThreadPostIDsBuilder<'a, (i64,)> {
-    pub fn build(self) -> ThreadPostIDs {
-        let (id,) = self.fields;
-        ThreadPostIDs { id }
+impl<'a, __MaxPosts> AncestorIDsBuilder<'a, (__MaxPosts, ())> {
+    pub fn id(self, id: i64) -> AncestorIDsBuilder<'a, (__MaxPosts, i64)> {
+        let (max_posts, ()) = self.fields;
+        let _phantom = self._phantom;
+        AncestorIDsBuilder {
+            fields: (max_posts, id),
+            _phantom,
+        }
+    }
+}
+impl<'a> AncestorIDsBuilder<'a, (i64, i64)> {
+    pub fn build(self) -> AncestorIDs {
+        let (max_posts, id) = self.fields;
+        AncestorIDs { max_posts, id }
+    }
+}
+pub struct DescendantIDsRow {
+    pub id: i64,
+}
+impl DescendantIDsRow {
+    pub fn from_row(row: &rusqlite::Row) -> rusqlite::Result<Self> {
+        Ok(Self { id: row.get(0)? })
+    }
+}
+pub struct DescendantIDs {
+    max_posts: i64,
+    id: i64,
+}
+impl DescendantIDs {
+    pub const QUERY: &'static str = r"WITH RECURSIVE descendants AS (
+    SELECT post.id FROM posts AS post WHERE post.id = ?2
+    UNION
+    SELECT reply.id FROM posts AS reply
+    INNER JOIN descendants ON reply.in_reply_to = descendants.id
+)
+
+SELECT descendants.id FROM descendants LIMIT ?1";
+    pub fn query_str(&self) -> &str {
+        Self::QUERY
+    }
+}
+impl DescendantIDs {
+    pub fn query_many(
+        &self,
+        client: &rusqlite::Connection,
+    ) -> rusqlite::Result<Vec<DescendantIDsRow>> {
+        self.prepare(client)?
+            .query_map(self.as_params(), DescendantIDsRow::from_row)?
+            .collect()
+    }
+    pub fn prepare<'conn>(
+        &self,
+        client: &'conn rusqlite::Connection,
+    ) -> rusqlite::Result<rusqlite::Statement<'conn>> {
+        client.prepare(self.query_str())
+    }
+    pub fn as_params(&self) -> impl rusqlite::Params {
+        (self.max_posts, self.id)
+    }
+}
+impl DescendantIDs {
+    pub const fn builder() -> DescendantIDsBuilder<'static, ((), ())> {
+        DescendantIDsBuilder {
+            fields: ((), ()),
+            _phantom: std::marker::PhantomData,
+        }
+    }
+}
+pub struct DescendantIDsBuilder<'a, Fields = ((), ())> {
+    fields: Fields,
+    _phantom: std::marker::PhantomData<&'a ()>,
+}
+impl<'a, __Id> DescendantIDsBuilder<'a, ((), __Id)> {
+    pub fn max_posts(self, max_posts: i64) -> DescendantIDsBuilder<'a, (i64, __Id)> {
+        let ((), id) = self.fields;
+        let _phantom = self._phantom;
+        DescendantIDsBuilder {
+            fields: (max_posts, id),
+            _phantom,
+        }
+    }
+}
+impl<'a, __MaxPosts> DescendantIDsBuilder<'a, (__MaxPosts, ())> {
+    pub fn id(self, id: i64) -> DescendantIDsBuilder<'a, (__MaxPosts, i64)> {
+        let (max_posts, ()) = self.fields;
+        let _phantom = self._phantom;
+        DescendantIDsBuilder {
+            fields: (max_posts, id),
+            _phantom,
+        }
+    }
+}
+impl<'a> DescendantIDsBuilder<'a, (i64, i64)> {
+    pub fn build(self) -> DescendantIDs {
+        let (max_posts, id) = self.fields;
+        DescendantIDs { max_posts, id }
     }
 }
 pub struct TimelineEntriesRow {
@@ -6360,6 +6446,9 @@ items AS (
         kinds.is_boost
     FROM sources
     CROSS JOIN (SELECT 0 AS is_boost UNION ALL SELECT 1 AS is_boost) AS kinds
+    WHERE kinds.is_boost = 0
+        OR CAST(?3 AS INTEGER) IS NOT NULL
+        OR sources.id <> CAST(?1 AS INTEGER)
     UNION ALL
     SELECT
         CASE items.is_boost
@@ -8456,9 +8545,19 @@ impl FindMediaRow {
 }
 pub struct FindMedia<'a> {
     key: &'a str,
+    viewer_id: Option<i64>,
 }
 impl<'a> FindMedia<'a> {
-    pub const QUERY: &'static str = r#"SELECT "key", owner_id, format, size, uploaded_at FROM media WHERE key = ?1"#;
+    pub const QUERY: &'static str = r#"SELECT "key", owner_id, format, size, uploaded_at FROM media
+WHERE media.key = ?1
+    AND (
+        media.owner_id = CAST(?2 AS INTEGER)
+        OR EXISTS (SELECT 1 FROM post_attachments WHERE post_attachments.media_key = media.key)
+        OR EXISTS (
+            SELECT 1 FROM accounts
+            WHERE accounts.id = media.owner_id AND accounts.avatar_key = media.key
+        )
+    )"#;
     pub fn query_str(&self) -> &str {
         Self::QUERY
     }
@@ -8486,35 +8585,48 @@ impl<'a> FindMedia<'a> {
         client.prepare(self.query_str())
     }
     pub fn as_params(&self) -> impl rusqlite::Params {
-        (self.key,)
+        (self.key, self.viewer_id)
     }
 }
 impl<'a> FindMedia<'a> {
-    pub const fn builder() -> FindMediaBuilder<'a, ((),)> {
+    pub const fn builder() -> FindMediaBuilder<'a, ((), ())> {
         FindMediaBuilder {
-            fields: ((),),
+            fields: ((), ()),
             _phantom: std::marker::PhantomData,
         }
     }
 }
-pub struct FindMediaBuilder<'a, Fields = ((),)> {
+pub struct FindMediaBuilder<'a, Fields = ((), ())> {
     fields: Fields,
     _phantom: std::marker::PhantomData<&'a ()>,
 }
-impl<'a> FindMediaBuilder<'a, ((),)> {
-    pub fn key(self, key: &'a str) -> FindMediaBuilder<'a, (&'a str,)> {
-        let ((),) = self.fields;
+impl<'a, __ViewerId> FindMediaBuilder<'a, ((), __ViewerId)> {
+    pub fn key(self, key: &'a str) -> FindMediaBuilder<'a, (&'a str, __ViewerId)> {
+        let ((), viewer_id) = self.fields;
         let _phantom = self._phantom;
         FindMediaBuilder {
-            fields: (key,),
+            fields: (key, viewer_id),
             _phantom,
         }
     }
 }
-impl<'a> FindMediaBuilder<'a, (&'a str,)> {
+impl<'a, __Key> FindMediaBuilder<'a, (__Key, ())> {
+    pub fn viewer_id(
+        self,
+        viewer_id: Option<i64>,
+    ) -> FindMediaBuilder<'a, (__Key, Option<i64>)> {
+        let (key, ()) = self.fields;
+        let _phantom = self._phantom;
+        FindMediaBuilder {
+            fields: (key, viewer_id),
+            _phantom,
+        }
+    }
+}
+impl<'a> FindMediaBuilder<'a, (&'a str, Option<i64>)> {
     pub fn build(self) -> FindMedia<'a> {
-        let (key,) = self.fields;
-        FindMedia { key }
+        let (key, viewer_id) = self.fields;
+        FindMedia { key, viewer_id }
     }
 }
 pub struct UnusedMediaKeysRow {
@@ -10969,6 +11081,30 @@ WHERE actor.account_id IN (
     SELECT follows.follower_id FROM follows WHERE follows.followee_id = ?1
     UNION ALL
     SELECT follows.followee_id FROM follows WHERE follows.follower_id = ?1
+    UNION ALL
+    SELECT mentions.account_id FROM posts
+    INNER JOIN post_mentions AS mentions ON mentions.post_id = posts.id
+    WHERE posts.author_id = ?1
+    UNION ALL
+    SELECT replies.author_id FROM posts
+    INNER JOIN posts AS replies ON replies.in_reply_to = posts.id
+    WHERE posts.author_id = ?1
+    UNION ALL
+    SELECT reactions.account_id FROM posts
+    INNER JOIN reactions ON reactions.post_id = posts.id
+    WHERE posts.author_id = ?1
+    UNION ALL
+    SELECT boosts.account_id FROM posts
+    INNER JOIN boosts ON boosts.post_id = posts.id
+    WHERE posts.author_id = ?1
+    UNION ALL
+    SELECT posts.author_id FROM reactions
+    INNER JOIN posts ON posts.id = reactions.post_id
+    WHERE reactions.account_id = ?1
+    UNION ALL
+    SELECT posts.author_id FROM boosts
+    INNER JOIN posts ON posts.id = boosts.post_id
+    WHERE boosts.account_id = ?1
 )";
     pub fn query_str(&self) -> &str {
         Self::QUERY
@@ -11206,14 +11342,14 @@ impl<'a> FindFollowUriBuilder<'a, (i64, i64)> {
     }
 }
 pub struct SaveActivity<'a> {
-    uri: &'a str,
     account_id: i64,
-    activity: Option<&'a str>,
+    uri: &'a str,
+    activity: &'a str,
 }
 impl<'a> SaveActivity<'a> {
-    pub const QUERY: &'static str = r"INSERT INTO received_activities (uri, account_id, activity)
-VALUES (?1, ?2, ?3)
-ON CONFLICT (uri) DO NOTHING";
+    pub const QUERY: &'static str = r"INSERT INTO received_activities (account_id, uri, activity)
+VALUES (?1, ?2, CAST(?3 AS TEXT))
+ON CONFLICT (account_id, uri) DO NOTHING";
     pub fn query_str(&self) -> &str {
         Self::QUERY
     }
@@ -11229,7 +11365,7 @@ impl<'a> SaveActivity<'a> {
         client.prepare(self.query_str())
     }
     pub fn as_params(&self) -> impl rusqlite::Params {
-        (self.uri, self.account_id, self.activity)
+        (self.account_id, self.uri, self.activity)
     }
 }
 impl<'a> SaveActivity<'a> {
@@ -11244,162 +11380,91 @@ pub struct SaveActivityBuilder<'a, Fields = ((), (), ())> {
     fields: Fields,
     _phantom: std::marker::PhantomData<&'a ()>,
 }
+impl<'a, __Uri, __Activity> SaveActivityBuilder<'a, ((), __Uri, __Activity)> {
+    pub fn account_id(
+        self,
+        account_id: i64,
+    ) -> SaveActivityBuilder<'a, (i64, __Uri, __Activity)> {
+        let ((), uri, activity) = self.fields;
+        let _phantom = self._phantom;
+        SaveActivityBuilder {
+            fields: (account_id, uri, activity),
+            _phantom,
+        }
+    }
+}
 impl<
     'a,
     __AccountId,
     __Activity,
-> SaveActivityBuilder<'a, ((), __AccountId, __Activity)> {
+> SaveActivityBuilder<'a, (__AccountId, (), __Activity)> {
     pub fn uri(
         self,
         uri: &'a str,
-    ) -> SaveActivityBuilder<'a, (&'a str, __AccountId, __Activity)> {
-        let ((), account_id, activity) = self.fields;
+    ) -> SaveActivityBuilder<'a, (__AccountId, &'a str, __Activity)> {
+        let (account_id, (), activity) = self.fields;
         let _phantom = self._phantom;
         SaveActivityBuilder {
-            fields: (uri, account_id, activity),
+            fields: (account_id, uri, activity),
             _phantom,
         }
     }
 }
-impl<'a, __Uri, __Activity> SaveActivityBuilder<'a, (__Uri, (), __Activity)> {
-    pub fn account_id(
-        self,
-        account_id: i64,
-    ) -> SaveActivityBuilder<'a, (__Uri, i64, __Activity)> {
-        let (uri, (), activity) = self.fields;
-        let _phantom = self._phantom;
-        SaveActivityBuilder {
-            fields: (uri, account_id, activity),
-            _phantom,
-        }
-    }
-}
-impl<'a, __Uri, __AccountId> SaveActivityBuilder<'a, (__Uri, __AccountId, ())> {
+impl<'a, __AccountId, __Uri> SaveActivityBuilder<'a, (__AccountId, __Uri, ())> {
     pub fn activity(
         self,
-        activity: Option<&'a str>,
-    ) -> SaveActivityBuilder<'a, (__Uri, __AccountId, Option<&'a str>)> {
-        let (uri, account_id, ()) = self.fields;
+        activity: &'a str,
+    ) -> SaveActivityBuilder<'a, (__AccountId, __Uri, &'a str)> {
+        let (account_id, uri, ()) = self.fields;
         let _phantom = self._phantom;
         SaveActivityBuilder {
-            fields: (uri, account_id, activity),
+            fields: (account_id, uri, activity),
             _phantom,
         }
     }
 }
-impl<'a> SaveActivityBuilder<'a, (&'a str, i64, Option<&'a str>)> {
+impl<'a> SaveActivityBuilder<'a, (i64, &'a str, &'a str)> {
     pub fn build(self) -> SaveActivity<'a> {
-        let (uri, account_id, activity) = self.fields;
+        let (account_id, uri, activity) = self.fields;
         SaveActivity {
-            uri,
             account_id,
+            uri,
             activity,
         }
     }
 }
-pub struct FindActivityRow {
-    pub activity: Option<String>,
+pub struct IsActivityLiveRow {
+    pub is_live: i64,
 }
-impl FindActivityRow {
+impl IsActivityLiveRow {
     pub fn from_row(row: &rusqlite::Row) -> rusqlite::Result<Self> {
-        Ok(Self { activity: row.get(0)? })
+        Ok(Self { is_live: row.get(0)? })
     }
 }
-pub struct FindActivity<'a> {
-    uri: &'a str,
-}
-impl<'a> FindActivity<'a> {
-    pub const QUERY: &'static str = r"SELECT activity FROM received_activities WHERE uri = ?1";
-    pub fn query_str(&self) -> &str {
-        Self::QUERY
-    }
-}
-impl<'a> FindActivity<'a> {
-    pub fn query_one(
-        &self,
-        client: &rusqlite::Connection,
-    ) -> rusqlite::Result<FindActivityRow> {
-        self.prepare(client)?.query_row(self.as_params(), FindActivityRow::from_row)
-    }
-    pub fn query_opt(
-        &self,
-        client: &rusqlite::Connection,
-    ) -> rusqlite::Result<Option<FindActivityRow>> {
-        self.prepare(client)?
-            .query_map(self.as_params(), FindActivityRow::from_row)?
-            .next()
-            .transpose()
-    }
-    pub fn prepare<'conn>(
-        &self,
-        client: &'conn rusqlite::Connection,
-    ) -> rusqlite::Result<rusqlite::Statement<'conn>> {
-        client.prepare(self.query_str())
-    }
-    pub fn as_params(&self) -> impl rusqlite::Params {
-        (self.uri,)
-    }
-}
-impl<'a> FindActivity<'a> {
-    pub const fn builder() -> FindActivityBuilder<'a, ((),)> {
-        FindActivityBuilder {
-            fields: ((),),
-            _phantom: std::marker::PhantomData,
-        }
-    }
-}
-pub struct FindActivityBuilder<'a, Fields = ((),)> {
-    fields: Fields,
-    _phantom: std::marker::PhantomData<&'a ()>,
-}
-impl<'a> FindActivityBuilder<'a, ((),)> {
-    pub fn uri(self, uri: &'a str) -> FindActivityBuilder<'a, (&'a str,)> {
-        let ((),) = self.fields;
-        let _phantom = self._phantom;
-        FindActivityBuilder {
-            fields: (uri,),
-            _phantom,
-        }
-    }
-}
-impl<'a> FindActivityBuilder<'a, (&'a str,)> {
-    pub fn build(self) -> FindActivity<'a> {
-        let (uri,) = self.fields;
-        FindActivity { uri }
-    }
-}
-pub struct FindActivityOfRow {
-    pub activity: Option<String>,
-}
-impl FindActivityOfRow {
-    pub fn from_row(row: &rusqlite::Row) -> rusqlite::Result<Self> {
-        Ok(Self { activity: row.get(0)? })
-    }
-}
-pub struct FindActivityOf<'a> {
-    uri: &'a str,
+pub struct IsActivityLive<'a> {
     account_id: i64,
+    uri: &'a str,
 }
-impl<'a> FindActivityOf<'a> {
-    pub const QUERY: &'static str = r"SELECT activity FROM received_activities
-WHERE uri = ?1 AND account_id = ?2";
+impl<'a> IsActivityLive<'a> {
+    pub const QUERY: &'static str = r"SELECT CAST(cancelled_at IS NULL AS INTEGER) AS is_live FROM received_activities
+WHERE account_id = ?1 AND uri = ?2";
     pub fn query_str(&self) -> &str {
         Self::QUERY
     }
 }
-impl<'a> FindActivityOf<'a> {
+impl<'a> IsActivityLive<'a> {
     pub fn query_one(
         &self,
         client: &rusqlite::Connection,
-    ) -> rusqlite::Result<FindActivityOfRow> {
-        self.prepare(client)?.query_row(self.as_params(), FindActivityOfRow::from_row)
+    ) -> rusqlite::Result<IsActivityLiveRow> {
+        self.prepare(client)?.query_row(self.as_params(), IsActivityLiveRow::from_row)
     }
     pub fn query_opt(
         &self,
         client: &rusqlite::Connection,
-    ) -> rusqlite::Result<Option<FindActivityOfRow>> {
+    ) -> rusqlite::Result<Option<IsActivityLiveRow>> {
         self.prepare(client)?
-            .query_map(self.as_params(), FindActivityOfRow::from_row)?
+            .query_map(self.as_params(), IsActivityLiveRow::from_row)?
             .next()
             .transpose()
     }
@@ -11410,59 +11475,261 @@ impl<'a> FindActivityOf<'a> {
         client.prepare(self.query_str())
     }
     pub fn as_params(&self) -> impl rusqlite::Params {
-        (self.uri, self.account_id)
+        (self.account_id, self.uri)
     }
 }
-impl<'a> FindActivityOf<'a> {
-    pub const fn builder() -> FindActivityOfBuilder<'a, ((), ())> {
-        FindActivityOfBuilder {
+impl<'a> IsActivityLive<'a> {
+    pub const fn builder() -> IsActivityLiveBuilder<'a, ((), ())> {
+        IsActivityLiveBuilder {
             fields: ((), ()),
             _phantom: std::marker::PhantomData,
         }
     }
 }
-pub struct FindActivityOfBuilder<'a, Fields = ((), ())> {
+pub struct IsActivityLiveBuilder<'a, Fields = ((), ())> {
     fields: Fields,
     _phantom: std::marker::PhantomData<&'a ()>,
 }
-impl<'a, __AccountId> FindActivityOfBuilder<'a, ((), __AccountId)> {
-    pub fn uri(self, uri: &'a str) -> FindActivityOfBuilder<'a, (&'a str, __AccountId)> {
-        let ((), account_id) = self.fields;
+impl<'a, __Uri> IsActivityLiveBuilder<'a, ((), __Uri)> {
+    pub fn account_id(self, account_id: i64) -> IsActivityLiveBuilder<'a, (i64, __Uri)> {
+        let ((), uri) = self.fields;
         let _phantom = self._phantom;
-        FindActivityOfBuilder {
-            fields: (uri, account_id),
+        IsActivityLiveBuilder {
+            fields: (account_id, uri),
             _phantom,
         }
     }
 }
-impl<'a, __Uri> FindActivityOfBuilder<'a, (__Uri, ())> {
-    pub fn account_id(self, account_id: i64) -> FindActivityOfBuilder<'a, (__Uri, i64)> {
-        let (uri, ()) = self.fields;
+impl<'a, __AccountId> IsActivityLiveBuilder<'a, (__AccountId, ())> {
+    pub fn uri(self, uri: &'a str) -> IsActivityLiveBuilder<'a, (__AccountId, &'a str)> {
+        let (account_id, ()) = self.fields;
         let _phantom = self._phantom;
-        FindActivityOfBuilder {
-            fields: (uri, account_id),
+        IsActivityLiveBuilder {
+            fields: (account_id, uri),
             _phantom,
         }
     }
 }
-impl<'a> FindActivityOfBuilder<'a, (&'a str, i64)> {
-    pub fn build(self) -> FindActivityOf<'a> {
-        let (uri, account_id) = self.fields;
-        FindActivityOf { uri, account_id }
+impl<'a> IsActivityLiveBuilder<'a, (i64, &'a str)> {
+    pub fn build(self) -> IsActivityLive<'a> {
+        let (account_id, uri) = self.fields;
+        IsActivityLive { account_id, uri }
+    }
+}
+pub struct CancelActivityRow {
+    pub activity: Option<String>,
+}
+impl CancelActivityRow {
+    pub fn from_row(row: &rusqlite::Row) -> rusqlite::Result<Self> {
+        Ok(Self { activity: row.get(0)? })
     }
 }
 pub struct CancelActivity<'a> {
-    uri: &'a str,
     account_id: i64,
+    uri: &'a str,
+    now: i64,
 }
 impl<'a> CancelActivity<'a> {
-    pub const QUERY: &'static str = r"UPDATE received_activities SET activity = NULL
-WHERE uri = ?1 AND account_id = ?2";
+    pub const QUERY: &'static str = r"INSERT INTO received_activities (account_id, uri, cancelled_at)
+VALUES (?1, ?2, CAST(?3 AS INTEGER))
+ON CONFLICT (account_id, uri) DO UPDATE SET
+    cancelled_at = coalesce(received_activities.cancelled_at, excluded.cancelled_at)
+RETURNING activity";
     pub fn query_str(&self) -> &str {
         Self::QUERY
     }
 }
 impl<'a> CancelActivity<'a> {
+    pub fn query_one(
+        &self,
+        client: &rusqlite::Connection,
+    ) -> rusqlite::Result<CancelActivityRow> {
+        self.prepare(client)?.query_row(self.as_params(), CancelActivityRow::from_row)
+    }
+    pub fn query_opt(
+        &self,
+        client: &rusqlite::Connection,
+    ) -> rusqlite::Result<Option<CancelActivityRow>> {
+        self.prepare(client)?
+            .query_map(self.as_params(), CancelActivityRow::from_row)?
+            .next()
+            .transpose()
+    }
+    pub fn prepare<'conn>(
+        &self,
+        client: &'conn rusqlite::Connection,
+    ) -> rusqlite::Result<rusqlite::Statement<'conn>> {
+        client.prepare(self.query_str())
+    }
+    pub fn as_params(&self) -> impl rusqlite::Params {
+        (self.account_id, self.uri, self.now)
+    }
+}
+impl<'a> CancelActivity<'a> {
+    pub const fn builder() -> CancelActivityBuilder<'a, ((), (), ())> {
+        CancelActivityBuilder {
+            fields: ((), (), ()),
+            _phantom: std::marker::PhantomData,
+        }
+    }
+}
+pub struct CancelActivityBuilder<'a, Fields = ((), (), ())> {
+    fields: Fields,
+    _phantom: std::marker::PhantomData<&'a ()>,
+}
+impl<'a, __Uri, __Now> CancelActivityBuilder<'a, ((), __Uri, __Now)> {
+    pub fn account_id(
+        self,
+        account_id: i64,
+    ) -> CancelActivityBuilder<'a, (i64, __Uri, __Now)> {
+        let ((), uri, now) = self.fields;
+        let _phantom = self._phantom;
+        CancelActivityBuilder {
+            fields: (account_id, uri, now),
+            _phantom,
+        }
+    }
+}
+impl<'a, __AccountId, __Now> CancelActivityBuilder<'a, (__AccountId, (), __Now)> {
+    pub fn uri(
+        self,
+        uri: &'a str,
+    ) -> CancelActivityBuilder<'a, (__AccountId, &'a str, __Now)> {
+        let (account_id, (), now) = self.fields;
+        let _phantom = self._phantom;
+        CancelActivityBuilder {
+            fields: (account_id, uri, now),
+            _phantom,
+        }
+    }
+}
+impl<'a, __AccountId, __Uri> CancelActivityBuilder<'a, (__AccountId, __Uri, ())> {
+    pub fn now(self, now: i64) -> CancelActivityBuilder<'a, (__AccountId, __Uri, i64)> {
+        let (account_id, uri, ()) = self.fields;
+        let _phantom = self._phantom;
+        CancelActivityBuilder {
+            fields: (account_id, uri, now),
+            _phantom,
+        }
+    }
+}
+impl<'a> CancelActivityBuilder<'a, (i64, &'a str, i64)> {
+    pub fn build(self) -> CancelActivity<'a> {
+        let (account_id, uri, now) = self.fields;
+        CancelActivity {
+            account_id,
+            uri,
+            now,
+        }
+    }
+}
+pub struct IsActivityRepeatedRow {
+    pub is_repeated: i64,
+}
+impl IsActivityRepeatedRow {
+    pub fn from_row(row: &rusqlite::Row) -> rusqlite::Result<Self> {
+        Ok(Self { is_repeated: row.get(0)? })
+    }
+}
+pub struct IsActivityRepeated<'a> {
+    account_id: i64,
+    activity: &'a str,
+}
+impl<'a> IsActivityRepeated<'a> {
+    pub const QUERY: &'static str = r"SELECT CAST(EXISTS (
+    SELECT 1 FROM received_activities
+    WHERE account_id = ?1
+        AND activity = CAST(?2 AS TEXT)
+        AND cancelled_at IS NULL
+) AS INTEGER) AS is_repeated";
+    pub fn query_str(&self) -> &str {
+        Self::QUERY
+    }
+}
+impl<'a> IsActivityRepeated<'a> {
+    pub fn query_one(
+        &self,
+        client: &rusqlite::Connection,
+    ) -> rusqlite::Result<IsActivityRepeatedRow> {
+        self.prepare(client)?
+            .query_row(self.as_params(), IsActivityRepeatedRow::from_row)
+    }
+    pub fn query_opt(
+        &self,
+        client: &rusqlite::Connection,
+    ) -> rusqlite::Result<Option<IsActivityRepeatedRow>> {
+        self.prepare(client)?
+            .query_map(self.as_params(), IsActivityRepeatedRow::from_row)?
+            .next()
+            .transpose()
+    }
+    pub fn prepare<'conn>(
+        &self,
+        client: &'conn rusqlite::Connection,
+    ) -> rusqlite::Result<rusqlite::Statement<'conn>> {
+        client.prepare(self.query_str())
+    }
+    pub fn as_params(&self) -> impl rusqlite::Params {
+        (self.account_id, self.activity)
+    }
+}
+impl<'a> IsActivityRepeated<'a> {
+    pub const fn builder() -> IsActivityRepeatedBuilder<'a, ((), ())> {
+        IsActivityRepeatedBuilder {
+            fields: ((), ()),
+            _phantom: std::marker::PhantomData,
+        }
+    }
+}
+pub struct IsActivityRepeatedBuilder<'a, Fields = ((), ())> {
+    fields: Fields,
+    _phantom: std::marker::PhantomData<&'a ()>,
+}
+impl<'a, __Activity> IsActivityRepeatedBuilder<'a, ((), __Activity)> {
+    pub fn account_id(
+        self,
+        account_id: i64,
+    ) -> IsActivityRepeatedBuilder<'a, (i64, __Activity)> {
+        let ((), activity) = self.fields;
+        let _phantom = self._phantom;
+        IsActivityRepeatedBuilder {
+            fields: (account_id, activity),
+            _phantom,
+        }
+    }
+}
+impl<'a, __AccountId> IsActivityRepeatedBuilder<'a, (__AccountId, ())> {
+    pub fn activity(
+        self,
+        activity: &'a str,
+    ) -> IsActivityRepeatedBuilder<'a, (__AccountId, &'a str)> {
+        let (account_id, ()) = self.fields;
+        let _phantom = self._phantom;
+        IsActivityRepeatedBuilder {
+            fields: (account_id, activity),
+            _phantom,
+        }
+    }
+}
+impl<'a> IsActivityRepeatedBuilder<'a, (i64, &'a str)> {
+    pub fn build(self) -> IsActivityRepeated<'a> {
+        let (account_id, activity) = self.fields;
+        IsActivityRepeated {
+            account_id,
+            activity,
+        }
+    }
+}
+pub struct DeleteCancelledActivities {
+    cancelled_before: i64,
+}
+impl DeleteCancelledActivities {
+    pub const QUERY: &'static str = r"DELETE FROM received_activities WHERE cancelled_at < CAST(?1 AS INTEGER)";
+    pub fn query_str(&self) -> &str {
+        Self::QUERY
+    }
+}
+impl DeleteCancelledActivities {
     pub fn execute(&self, client: &rusqlite::Connection) -> rusqlite::Result<usize> {
         self.prepare(client)?.execute(self.as_params())
     }
@@ -11473,44 +11740,39 @@ impl<'a> CancelActivity<'a> {
         client.prepare(self.query_str())
     }
     pub fn as_params(&self) -> impl rusqlite::Params {
-        (self.uri, self.account_id)
+        (self.cancelled_before,)
     }
 }
-impl<'a> CancelActivity<'a> {
-    pub const fn builder() -> CancelActivityBuilder<'a, ((), ())> {
-        CancelActivityBuilder {
-            fields: ((), ()),
+impl DeleteCancelledActivities {
+    pub const fn builder() -> DeleteCancelledActivitiesBuilder<'static, ((),)> {
+        DeleteCancelledActivitiesBuilder {
+            fields: ((),),
             _phantom: std::marker::PhantomData,
         }
     }
 }
-pub struct CancelActivityBuilder<'a, Fields = ((), ())> {
+pub struct DeleteCancelledActivitiesBuilder<'a, Fields = ((),)> {
     fields: Fields,
     _phantom: std::marker::PhantomData<&'a ()>,
 }
-impl<'a, __AccountId> CancelActivityBuilder<'a, ((), __AccountId)> {
-    pub fn uri(self, uri: &'a str) -> CancelActivityBuilder<'a, (&'a str, __AccountId)> {
-        let ((), account_id) = self.fields;
+impl<'a> DeleteCancelledActivitiesBuilder<'a, ((),)> {
+    pub fn cancelled_before(
+        self,
+        cancelled_before: i64,
+    ) -> DeleteCancelledActivitiesBuilder<'a, (i64,)> {
+        let ((),) = self.fields;
         let _phantom = self._phantom;
-        CancelActivityBuilder {
-            fields: (uri, account_id),
+        DeleteCancelledActivitiesBuilder {
+            fields: (cancelled_before,),
             _phantom,
         }
     }
 }
-impl<'a, __Uri> CancelActivityBuilder<'a, (__Uri, ())> {
-    pub fn account_id(self, account_id: i64) -> CancelActivityBuilder<'a, (__Uri, i64)> {
-        let (uri, ()) = self.fields;
-        let _phantom = self._phantom;
-        CancelActivityBuilder {
-            fields: (uri, account_id),
-            _phantom,
+impl<'a> DeleteCancelledActivitiesBuilder<'a, (i64,)> {
+    pub fn build(self) -> DeleteCancelledActivities {
+        let (cancelled_before,) = self.fields;
+        DeleteCancelledActivities {
+            cancelled_before,
         }
-    }
-}
-impl<'a> CancelActivityBuilder<'a, (&'a str, i64)> {
-    pub fn build(self) -> CancelActivity<'a> {
-        let (uri, account_id) = self.fields;
-        CancelActivity { uri, account_id }
     }
 }

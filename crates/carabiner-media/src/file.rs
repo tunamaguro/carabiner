@@ -1,8 +1,12 @@
 use std::io::Write as _;
 
+use carabiner_domain::port::BlobReader;
 use carabiner_domain::{Failure, MediaKey};
+use tokio::io::AsyncReadExt as _;
 
 use crate::BoxFuture;
+
+const CHUNK_BYTES: usize = 64 * 1024;
 
 /// 一つのディレクトリに、キーを名前とするファイルとして保存する
 ///
@@ -39,10 +43,13 @@ impl carabiner_domain::port::Blobs for FileBlobs {
         })
     }
 
-    fn get<'a>(&'a self, key: &'a MediaKey) -> BoxFuture<'a, Result<Option<Vec<u8>>, Failure>> {
+    fn get<'a>(
+        &'a self,
+        key: &'a MediaKey,
+    ) -> BoxFuture<'a, Result<Option<Box<dyn BlobReader>>, Failure>> {
         Box::pin(async move {
-            match tokio::fs::read(self.directory.join(key.as_str())).await {
-                Ok(bytes) => Ok(Some(bytes)),
+            match tokio::fs::File::open(self.directory.join(key.as_str())).await {
+                Ok(file) => Ok(Some(Box::new(FileReader(file)) as Box<dyn BlobReader>)),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
                 Err(error) => Err(Failure::new(error)),
             }
@@ -62,6 +69,18 @@ impl carabiner_domain::port::Blobs for FileBlobs {
                 }
             }
             Ok(())
+        })
+    }
+}
+
+struct FileReader(tokio::fs::File);
+
+impl BlobReader for FileReader {
+    fn read(&mut self) -> BoxFuture<'_, Result<Option<Vec<u8>>, Failure>> {
+        Box::pin(async move {
+            let mut chunk = Vec::with_capacity(CHUNK_BYTES);
+            let length = self.0.read_buf(&mut chunk).await.map_err(Failure::new)?;
+            Ok((length > 0).then_some(chunk))
         })
     }
 }

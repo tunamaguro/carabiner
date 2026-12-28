@@ -473,6 +473,10 @@ textarea {
   max-height: 70vh;
 }
 
+.attach textarea {
+  min-height: 4rem;
+}
+
 .short {
   max-width: 10rem;
 }
@@ -800,6 +804,12 @@ textarea {
 .when {
   flex: none;
   text-decoration: none;
+}
+
+a.when {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--tap);
 }
 
 .when:hover {

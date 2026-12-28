@@ -87,10 +87,7 @@ pub async fn profile(
     Query(page): Query<Page>,
 ) -> Result<Response, PageError> {
     if !handle.starts_with('@') {
-        return Err(PageError::Refused(
-            StatusCode::NOT_FOUND,
-            "このページはありません。",
-        ));
+        return Err(crate::NO_PAGE);
     }
     let query = AccountQuery::Handle(handle.parse()?);
     let account = app.instance.look_up_account(&query).await?;
@@ -113,6 +110,22 @@ pub async fn profile(
         crate::post::reply_targets(&app, &user, entries.iter().map(|entry| &entry.view)).await?;
     let relationship = profile.relationship;
     let account = &profile.account;
+    let restrictions = if relationship.blocking || relationship.muting {
+        app.instance.restrictions(viewer).await?
+    } else {
+        Vec::new()
+    };
+    let is_restricted = |kind| {
+        let target = RestrictionTarget::Account(account.id);
+        restrictions.contains(&Restriction { target, kind })
+    };
+    let restricted_host = restrictions.iter().find_map(|restriction| {
+        let RestrictionTarget::Host(host) = &restriction.target else {
+            return None;
+        };
+        let own = account.handle.host.as_ref()?;
+        host.covers(own).then_some(host)
+    });
     let action = |name: &str| format!("/actions/accounts/{}/{name}", account.id.as_i64());
 
     let page = view::page(
@@ -160,17 +173,19 @@ pub async fn profile(
                     details .restrict {
                         summary { "ミュートとブロック" }
                         div .actions {
-                            @if relationship.muting {
+                            @if is_restricted(RestrictionKind::Mute) {
                                 form method="post" action=(action("unmute")) { button .button .quiet { "ミュートを解除する" } }
-                            } @else {
+                            } @else if !relationship.muting {
                                 form method="post" action=(action("mute")) { button .button .quiet { "ミュートする" } }
                             }
-                            @if relationship.blocking {
+                            @if is_restricted(RestrictionKind::Block) {
                                 form method="post" action=(action("unblock")) { button .button .quiet { "ブロックを解除する" } }
-                            } @else {
+                            } @else if !relationship.blocking {
                                 a .button .quiet href=(action("block")) { "ブロックする" }
                             }
-                            @if let Some(host) = &account.handle.host {
+                            @if let Some(host) = restricted_host {
+                                a .button .quiet href="/settings/blocks" { (host.as_str()) " 全体の制限を見直す" }
+                            } @else if let Some(host) = &account.handle.host {
                                 a .button .quiet href={ "/settings/blocks?host=" (host.as_str()) } { (host.as_str()) " 全体を制限する" }
                             }
                         }

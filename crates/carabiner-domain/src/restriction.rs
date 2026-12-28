@@ -32,6 +32,11 @@ impl crate::Instance {
         if restriction.target == RestrictionTarget::Account(account) {
             return Err(Rejection::CannotRestrictSelf.into());
         }
+        if let RestrictionTarget::Host(host) = &restriction.target
+            && host.covers(&self.ports.host)
+        {
+            return Err(Rejection::InvalidHost.into());
+        }
         let mut effects = Effects::default();
         if restriction.kind == RestrictionKind::Block {
             let follows = self

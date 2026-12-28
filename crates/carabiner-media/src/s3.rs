@@ -1,3 +1,4 @@
+use carabiner_domain::port::BlobReader;
 use carabiner_domain::{Failure, MediaKey};
 use rusty_s3::S3Action as _;
 
@@ -33,8 +34,9 @@ impl S3Blobs {
             rusty_s3::UrlStyle::VirtualHost
         };
         Ok(Self {
+            // 読み出しは、受け取る人の速さに合わせて続くので、全体の時間を制限しない
             client: reqwest::Client::builder()
-                .timeout(TIMEOUT)
+                .read_timeout(TIMEOUT)
                 .build()
                 .map_err(Failure::new)?,
             bucket: rusty_s3::Bucket::new(
@@ -58,6 +60,7 @@ impl carabiner_domain::port::Blobs for S3Blobs {
                 .sign(TIMEOUT);
             self.client
                 .put(url)
+                .timeout(TIMEOUT)
                 .body(bytes)
                 .send()
                 .await
@@ -68,7 +71,10 @@ impl carabiner_domain::port::Blobs for S3Blobs {
         })
     }
 
-    fn get<'a>(&'a self, key: &'a MediaKey) -> BoxFuture<'a, Result<Option<Vec<u8>>, Failure>> {
+    fn get<'a>(
+        &'a self,
+        key: &'a MediaKey,
+    ) -> BoxFuture<'a, Result<Option<Box<dyn BlobReader>>, Failure>> {
         Box::pin(async move {
             let url = self
                 .bucket
@@ -79,10 +85,11 @@ impl carabiner_domain::port::Blobs for S3Blobs {
                 if response.status() == reqwest::StatusCode::NOT_FOUND {
                     return Ok(None);
                 }
-                response.error_for_status()?.bytes().await.map(Some)
+                response.error_for_status().map(Some)
             };
             match fetch.await {
-                Ok(bytes) => Ok(bytes.map(Vec::from)),
+                Ok(response) => Ok(response
+                    .map(|response| Box::new(ObjectReader(response)) as Box<dyn BlobReader>)),
                 Err(error) => Err(Failure::new(reqwest::Error::without_url(error))),
             }
         })
@@ -97,6 +104,7 @@ impl carabiner_domain::port::Blobs for S3Blobs {
             let response = self
                 .client
                 .delete(url)
+                .timeout(TIMEOUT)
                 .send()
                 .await
                 .map_err(|error| Failure::new(error.without_url()))?;
@@ -107,6 +115,19 @@ impl carabiner_domain::port::Blobs for S3Blobs {
                     .map_err(|error| Failure::new(error.without_url()))?;
             }
             Ok(())
+        })
+    }
+}
+
+struct ObjectReader(reqwest::Response);
+
+impl BlobReader for ObjectReader {
+    fn read(&mut self) -> BoxFuture<'_, Result<Option<Vec<u8>>, Failure>> {
+        Box::pin(async move {
+            match self.0.chunk().await {
+                Ok(chunk) => Ok(chunk.map(Vec::from)),
+                Err(error) => Err(Failure::new(error.without_url())),
+            }
         })
     }
 }

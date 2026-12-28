@@ -83,6 +83,15 @@ pub struct ReactionCount {
     pub by_viewer: bool,
 }
 
+/// 投稿と、その返信元と、その投稿から続く返信
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Thread {
+    /// 古い順に並ぶ
+    pub posts: Vec<PostView>,
+    /// 件数の上限に達したので、ほかにも投稿があるかもしれない
+    pub is_truncated: bool,
+}
+
 impl PostView {
     /// `viewer` がこの投稿を見られるか。`None` は、誰なのかを確かめられない人である。
     pub fn is_visible_to(&self, viewer: Option<AccountId>) -> bool {
@@ -108,6 +117,13 @@ impl crate::Instance {
         }
         if draft.attachments.len() > 4 {
             return Err(Rejection::TooManyAttachments.into());
+        }
+        let descriptions = draft.attachments.iter().map(|file| &file.description);
+        if descriptions
+            .into_iter()
+            .any(|text| text.chars().count() > 1500)
+        {
+            return Err(Rejection::DescriptionTooLong.into());
         }
         let mut mentions = Vec::new();
         if let Some(parent) = draft.in_reply_to {
@@ -220,11 +236,18 @@ impl crate::Instance {
         Ok(self.ports.store.delete_received_post(id, author).await?)
     }
 
+    /// 他のサーバーの投稿が、このインスタンスの誰かに関わるか
+    ///
+    /// 関わらない投稿は保存しない。返信元を探すなどの手間をかける前に確かめるために使う。
+    pub async fn is_relevant(&self, post: &Post) -> Result<bool, Error> {
+        Ok(self.ports.store.is_relevant(post).await?)
+    }
+
     /// 他のサーバーから投稿を受け取る。同じ ID の投稿があれば何もしない。
     ///
     /// このインスタンスの誰にも関わりのない投稿は保存せず、`false` を返す。
     pub async fn receive_post(&self, post: &Post) -> Result<bool, Error> {
-        if !self.ports.store.is_relevant(post).await? {
+        if !self.is_relevant(post).await? {
             return Ok(false);
         }
         let effects = Effects {
@@ -249,20 +272,25 @@ impl crate::Instance {
             .ok_or(Rejection::PostNotFound.into())
     }
 
-    /// 投稿を含む返信の連なりのうち、`viewer` が見られるものを古い順に返す
+    /// 投稿を含む返信の連なりのうち、`viewer` が見られるものを `limit` 件まで返す
     ///
     /// `viewer` がブロックかミュートしている投稿者の投稿は、`id` の投稿を除いて含まない。
     pub async fn thread(
         &self,
         id: PostId,
         viewer: Option<AccountId>,
-    ) -> Result<Vec<PostView>, Error> {
+        limit: u32,
+    ) -> Result<Thread, Error> {
         self.view_post(id, viewer).await?;
-        let mut views = self.ports.store.find_thread(id, viewer).await?;
-        views.retain(|view| {
+        let mut posts = self.ports.store.find_thread(id, viewer, limit).await?;
+        let is_truncated = u32::try_from(posts.len()).unwrap_or(u32::MAX) >= limit;
+        posts.retain(|view| {
             view.is_visible_to(viewer) && (view.post.id == id || !view.relation.hides)
         });
-        views.sort_by_key(|view| (view.post.published_at, view.post.id));
-        Ok(views)
+        posts.sort_by_key(|view| (view.post.published_at, view.post.id));
+        Ok(Thread {
+            posts,
+            is_truncated,
+        })
     }
 }

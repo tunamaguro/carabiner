@@ -158,6 +158,9 @@ pub fn message(rejection: Rejection) -> &'static str {
         Rejection::UsernameTaken => "このユーザー名は使えません。別のユーザー名にしてください。",
         Rejection::PasswordTooShort => "パスワードは 8 文字以上にしてください。",
         Rejection::WrongCredentials => "ユーザー名かパスワードが違います。",
+        Rejection::AccountSuspended => {
+            "このアカウントは凍結されています。サーバーの管理者に問い合わせてください。"
+        }
         Rejection::InviteUnusable => {
             "この招待リンクは使えません。期限が切れたか、すでに使われています。招待した人に、新しいリンクを頼んでください。"
         }
@@ -169,6 +172,7 @@ pub fn message(rejection: Rejection) -> &'static str {
         Rejection::EmptyPost => "本文を書くか、画像を付けてください。",
         Rejection::PostTooLong => "本文が長すぎます。5000 文字までにしてください。",
         Rejection::TooManyAttachments => "付けられる画像は 4 枚までです。",
+        Rejection::DescriptionTooLong => "代替テキストは 1500 文字までにしてください。",
         Rejection::DisplayNameTooLong => "表示名は 50 文字までにしてください。",
         Rejection::BioTooLong => "自己紹介は 1000 文字までにしてください。",
         Rejection::CannotFollowSelf => "自分をフォローすることはできません。",
@@ -181,7 +185,7 @@ pub fn message(rejection: Rejection) -> &'static str {
         Rejection::MediaNotFound => "ファイルが見つかりません。もう一度選んでください。",
         Rejection::MediaTooLarge => "ファイルが大きすぎます。",
         Rejection::UnsupportedMedia => {
-            "この形式のファイルは使えません。JPEG、PNG、GIF、WebP の画像を選んでください。"
+            "このファイルは使えません。1 億画素までの JPEG、PNG、GIF、WebP の画像を選んでください。"
         }
         Rejection::InvalidHost => {
             "サーバーのドメインを「example.com」の形で入力してください。このサーバー自身は指定できません。"
@@ -356,10 +360,17 @@ pub fn post(
     reason: Html,
 ) -> Html {
     let path = post_path(view);
-    let text = view.post.body.text();
     // 幅は、全角の文字を 2、半角の文字を 1 と数える
-    let width: usize = text.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum();
-    let is_long = width > 900 || text.lines().count() > 14;
+    let is_longer = |text: &str, max_width: usize, max_lines: usize| {
+        let width: usize = text.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum();
+        width > max_width || text.lines().count() > max_lines
+    };
+    let is_long = is_longer(view.post.body.text(), 900, 14)
+        || view.post.attachments.iter().any(|attachment| {
+            let (Attachment::Stored { description, .. } | Attachment::Remote { description, .. }) =
+                attachment;
+            is_longer(description, 200, 3)
+        });
     html! {
         article .post #{ "p" (view.post.id.as_i64()) } {
             (reason)
@@ -371,7 +382,13 @@ pub fn post(
                             bdi .name { (display_name(&view.author)) }
                             span .handle { (view.author.handle) }
                         }
-                        (visibility_mark(view.post.visibility))
+                        @let visibility = view.post.visibility;
+                        @if visibility != Visibility::Public {
+                            @let label = visibility_label(visibility);
+                            span .mark role="img" aria-label=(label) title=(label) {
+                                (icon(if visibility == Visibility::Unlisted { "unlisted" } else { "lock" }))
+                            }
+                        }
                         a .when href=(path) { (time(view.post.published_at)) }
                     }
                     @if let Some(parent) = view.post.in_reply_to {
@@ -460,16 +477,6 @@ pub fn visibility_label(visibility: Visibility) -> &'static str {
         Visibility::Unlisted => "未収載",
         Visibility::Followers => "フォロワー限定",
     }
-}
-
-fn visibility_mark(visibility: Visibility) -> Html {
-    let name = match visibility {
-        Visibility::Public => return html! {},
-        Visibility::Unlisted => "unlisted",
-        Visibility::Followers => "lock",
-    };
-    let label = visibility_label(visibility);
-    html! { span .mark role="img" aria-label=(label) title=(label) { (icon(name)) } }
 }
 
 /// 投稿への返信、ブースト、リアクションなどの操作

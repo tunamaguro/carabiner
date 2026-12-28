@@ -302,6 +302,17 @@ fn activity_account_id(activity: &ReceivedActivity) -> i64 {
     }
 }
 
+/// 返信元と返信の ID を、どちらも投稿に近い順に受け取り、`limit` 件までの重複のない列にする
+fn merge_thread(
+    ancestors: impl Iterator<Item = i64>,
+    descendants: impl Iterator<Item = i64>,
+    limit: u32,
+) -> Vec<i64> {
+    let mut seen = std::collections::HashSet::new();
+    let posts = ancestors.chain(descendants).filter(|id| seen.insert(*id));
+    posts.take(limit as usize).collect()
+}
+
 struct AccountRecord {
     id: i64,
     username: String,

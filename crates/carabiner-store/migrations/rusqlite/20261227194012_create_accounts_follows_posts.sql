@@ -154,6 +154,8 @@ CREATE TABLE `post_attachments` (
     ),
     CONSTRAINT `post_attachments_kind` CHECK (kind IN ('image', 'video', 'audio', 'other'))
 ) STRICT;
+-- Create index "post_attachments_media_key" to table: "post_attachments"
+CREATE INDEX `post_attachments_media_key` ON `post_attachments` (`media_key`) WHERE media_key IS NOT NULL;
 -- Create "deleted_posts" table
 CREATE TABLE `deleted_posts` (
     `post_id` integer NOT NULL,
@@ -245,9 +247,13 @@ CREATE TABLE `settings` (
 ) STRICT;
 -- Create "received_activities" table
 CREATE TABLE `received_activities` (
-    `uri` text NOT NULL,
     `account_id` integer NOT NULL,
+    `uri` text NOT NULL,
     `activity` text NULL,
-    PRIMARY KEY (`uri`),
-    CONSTRAINT `0` FOREIGN KEY (`account_id`) REFERENCES `accounts` (`id`) ON UPDATE NO ACTION ON DELETE NO ACTION
+    `cancelled_at` integer NULL,
+    PRIMARY KEY (`account_id`, `uri`),
+    CONSTRAINT `0` FOREIGN KEY (`account_id`) REFERENCES `accounts` (`id`) ON UPDATE NO ACTION ON DELETE NO ACTION,
+    CONSTRAINT `received_activities_activity` CHECK (
+        activity IS NOT NULL OR cancelled_at IS NOT NULL
+    )
 ) STRICT;

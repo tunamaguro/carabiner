@@ -108,6 +108,8 @@ impl App {
                 random: random.clone(),
             },
         )?);
+        // ブラウザが送る Origin と比べられるように、整えた形を使う
+        let origin = client.origin().to_owned();
         let blobs: Arc<dyn carabiner_domain::port::Blobs> = match &config.s3 {
             Some(s3) => Arc::new(carabiner_media::S3Blobs::new(
                 carabiner_media::S3Settings {
@@ -138,7 +140,7 @@ impl App {
                 jobs.clone(),
             )),
             instance,
-            origin: config.origin.clone(),
+            origin,
             jobs,
             database,
         })
@@ -177,7 +179,12 @@ impl App {
             Database::Postgres(store) => store.event_worker(self.federation.clone()),
         };
         let deliveries = self.federation.worker(self.jobs.clone());
-        let clean_ups = clean_up::worker(self.instance.clone(), self.jobs.clone()).await?;
+        let clean_ups = clean_up::worker(
+            self.instance.clone(),
+            self.federation.clone(),
+            self.jobs.clone(),
+        )
+        .await?;
         let web = carabiner_web::router(self.instance.clone(), self.origin);
         let http = axum::serve(listener, self.federation.router().merge(web))
             .with_graceful_shutdown(until_stopped());

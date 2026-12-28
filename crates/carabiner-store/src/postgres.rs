@@ -1017,15 +1017,27 @@ impl carabiner_domain::port::Posts for PgStore {
         &self,
         id: PostId,
         viewer: Option<AccountId>,
+        limit: u32,
     ) -> BoxFuture<'_, Result<Vec<PostView>, Failure>> {
         run(async move {
             let client = self.pool.get().await?;
-            let rows = queries::ThreadPostIDs::builder()
+            let ancestors = queries::AncestorIDs::builder()
                 .id(id.as_i64())
+                .max_posts(limit.into())
                 .build()
                 .query_many(&client)
                 .await?;
-            let ids: Vec<_> = rows.into_iter().map(|row| row.id).collect();
+            let descendants = queries::DescendantIDs::builder()
+                .id(id.as_i64())
+                .max_posts(limit.into())
+                .build()
+                .query_many(&client)
+                .await?;
+            let ids = crate::merge_thread(
+                ancestors.into_iter().map(|row| row.id),
+                descendants.into_iter().map(|row| row.id),
+                limit,
+            );
             let views = load_views(&client, &ids, viewer, Vec::new()).await?;
             Ok(views.posts.into_values().collect())
         })
@@ -1407,10 +1419,12 @@ impl carabiner_domain::port::MediaRecords for PgStore {
     fn find_media<'a>(
         &'a self,
         key: &'a MediaKey,
+        viewer: Option<AccountId>,
     ) -> BoxFuture<'a, Result<Option<Media>, Failure>> {
         run(async move {
             let row = queries::FindMedia::builder()
                 .key(key.as_str())
+                .viewer_id(viewer.map(AccountId::as_i64))
                 .build()
                 .query_opt(&self.pool.get().await?)
                 .await?;
@@ -1817,19 +1831,21 @@ impl carabiner_activitypub::FederationStore for PgStore {
     ) -> BoxFuture<'a, Result<bool, Failure>> {
         run(async move {
             let client = self.pool.get().await?;
+            let account_id = crate::activity_account_id(activity);
             queries::SaveActivity::builder()
+                .account_id(account_id)
                 .uri(uri)
-                .account_id(crate::activity_account_id(activity))
-                .activity(Some(&crate::encode_activity(activity)?))
+                .activity(&crate::encode_activity(activity)?)
                 .build()
                 .execute(&client)
                 .await?;
-            let saved = queries::FindActivity::builder()
+            let saved = queries::IsActivityLive::builder()
+                .account_id(account_id)
                 .uri(uri)
                 .build()
-                .query_opt(&client)
+                .query_one(&client)
                 .await?;
-            Ok(saved.is_some_and(|row| row.activity.is_some()))
+            Ok(saved.is_live)
         })
     }
 
@@ -1837,34 +1853,43 @@ impl carabiner_activitypub::FederationStore for PgStore {
         &'a self,
         uri: &'a str,
         account: AccountId,
+        now: std::time::SystemTime,
     ) -> BoxFuture<'a, Result<Option<ReceivedActivity>, Failure>> {
         run(async move {
-            let mut client = self.pool.get().await?;
-            let tx = client.transaction().await?;
-            queries::SaveActivity::builder()
-                .uri(uri)
+            let client = self.pool.get().await?;
+            let cancelled = queries::CancelActivity::builder()
                 .account_id(account.as_i64())
-                .activity(None)
-                .build()
-                .execute(&tx)
-                .await?;
-            let saved = queries::FindActivityOf::builder()
                 .uri(uri)
-                .account_id(account.as_i64())
+                .now(&now)
                 .build()
-                .query_opt(&tx)
+                .query_one(&client)
                 .await?;
-            queries::CancelActivity::builder()
-                .uri(uri)
+            let Some(record) = cancelled.activity else {
+                return Ok(None);
+            };
+            let activity = crate::decode_activity(&record)?;
+            let repeated = queries::IsActivityRepeated::builder()
                 .account_id(account.as_i64())
+                .activity(&record)
                 .build()
-                .execute(&tx)
+                .query_one(&client)
                 .await?;
-            tx.commit().await?;
-            saved
-                .and_then(|row| row.activity)
-                .map(|activity| crate::decode_activity(&activity))
-                .transpose()
+            let is_follow = matches!(activity, ReceivedActivity::Follow { .. });
+            Ok((is_follow || !repeated.is_repeated).then_some(activity))
+        })
+    }
+
+    fn forget_cancelled_activities(
+        &self,
+        cancelled_before: std::time::SystemTime,
+    ) -> BoxFuture<'_, Result<(), Failure>> {
+        run(async move {
+            queries::DeleteCancelledActivities::builder()
+                .cancelled_before(&cancelled_before)
+                .build()
+                .execute(&self.pool.get().await?)
+                .await?;
+            Ok(())
         })
     }
 }

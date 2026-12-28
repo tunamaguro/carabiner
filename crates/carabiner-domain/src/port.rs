@@ -236,19 +236,21 @@ pub trait Posts: Send + Sync {
         viewer: Option<AccountId>,
     ) -> BoxFuture<'_, Result<Option<crate::PostView>, Failure>>;
 
-    /// `id` の投稿の返信元を、保存されている限りさかのぼり、その最も古い投稿から始まる返信をすべて返す
+    /// `id` の投稿と、保存されている限りさかのぼった返信元と、`id` から続く返信を、`limit` 件まで返す
     ///
-    /// 順序は決めない。公開範囲によらず返し、見せてよいかは呼び出す側が決める。
+    /// 多すぎるときは、返信元、返信の順に、どちらも `id` に近いものから選ぶ。返す順序は決めない。
+    /// 公開範囲によらず返し、見せてよいかは呼び出す側が決める。
     /// 他のサーバーの投稿は、互いに返信し合って循環していることがある。同じ投稿は一度だけ返す。
     fn find_thread(
         &self,
         id: PostId,
         viewer: Option<AccountId>,
+        limit: u32,
     ) -> BoxFuture<'_, Result<Vec<crate::PostView>, Failure>>;
 
-    /// `viewer` 自身と、`viewer` がフォローしているアカウントの投稿とブーストを、位置の大きい順に返す
+    /// `viewer` 自身の投稿と、`viewer` がフォローしているアカウントの投稿とブーストを、位置の大きい順に返す
     ///
-    /// 承認待ちのフォローは含まない。投稿者かブーストした人を `viewer` がブロックかミュートしている項目は含まない。
+    /// `viewer` 自身のブーストと、承認待ちのフォローは含まない。投稿者かブーストした人を `viewer` がブロックかミュートしている項目は含まない。
     /// [`PostView::is_visible_to`](crate::PostView::is_visible_to) が成り立たない投稿も含まない。
     /// 同じ投稿を複数の人がブーストしていれば、それぞれを項目として返す。
     fn home_timeline(
@@ -365,9 +367,11 @@ pub trait Restrictions: Send + Sync {
 pub trait MediaRecords: Send + Sync {
     fn insert_media<'a>(&'a self, media: &'a crate::Media) -> BoxFuture<'a, Result<(), Failure>>;
 
+    /// 投稿にもアイコンにも使われていないファイルは、`viewer` がアップロードしたものだけを返す
     fn find_media<'a>(
         &'a self,
         key: &'a MediaKey,
+        viewer: Option<AccountId>,
     ) -> BoxFuture<'a, Result<Option<crate::Media>, Failure>>;
 
     /// `uploaded_before` より前にアップロードされ、投稿にもアイコンにも使われていないファイル
@@ -429,10 +433,19 @@ pub trait MediaCleaner: Send + Sync {
 pub trait Blobs: Send + Sync {
     fn put<'a>(&'a self, key: &'a MediaKey, bytes: Vec<u8>) -> BoxFuture<'a, Result<(), Failure>>;
 
-    fn get<'a>(&'a self, key: &'a MediaKey) -> BoxFuture<'a, Result<Option<Vec<u8>>, Failure>>;
+    fn get<'a>(
+        &'a self,
+        key: &'a MediaKey,
+    ) -> BoxFuture<'a, Result<Option<Box<dyn BlobReader>>, Failure>>;
 
     /// なければ何もしない
     fn delete<'a>(&'a self, key: &'a MediaKey) -> BoxFuture<'a, Result<(), Failure>>;
+}
+
+/// ファイルの中身を、先頭から少しずつ読む
+pub trait BlobReader: Send {
+    /// 続きを返す。最後まで読み終えていれば `None` を返す。
+    fn read(&mut self) -> BoxFuture<'_, Result<Option<Vec<u8>>, Failure>>;
 }
 
 pub trait PasswordHasher: Send + Sync {

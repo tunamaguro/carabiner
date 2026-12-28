@@ -1,4 +1,12 @@
+use std::time::Duration;
+
 use crate::{AccountId, Error, Rejection};
+
+/// アップロードしたファイルを、投稿かプロフィールに使えるようになってから、使えなくなるまでの時間
+const UPLOAD_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// 期限の直前に使い始めたファイルを、保存し終える前に消さないための余裕
+const CLEAN_UP_MARGIN: Duration = Duration::from_secs(60 * 60);
 
 /// 保存したファイルを指す、推測できない文字列
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -48,6 +56,12 @@ pub struct CleanMedia {
     pub bytes: Vec<u8>,
 }
 
+/// 読み始められるファイル
+pub struct OpenedMedia {
+    pub format: MediaFormat,
+    pub content: Box<dyn crate::port::BlobReader>,
+}
+
 /// 投稿に付いたファイル
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Attachment {
@@ -73,7 +87,7 @@ pub enum AttachmentKind {
 }
 
 impl crate::Instance {
-    /// ファイルを受け取って保存する。投稿かプロフィールで使わなければ、1 日後に消える。
+    /// ファイルを受け取って保存する。1 日以内に投稿かプロフィールに使わなければ、使えなくなり、やがて消える。
     pub async fn upload(&self, owner: AccountId, bytes: Vec<u8>) -> Result<StoredMedia, Error> {
         let limit = self.ports.store.settings().await?.max_upload_bytes;
         if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > limit {
@@ -107,33 +121,41 @@ impl crate::Instance {
     ) -> Result<StoredMedia, Error> {
         self.ports
             .store
-            .find_media(key)
+            .find_media(key, Some(owner))
             .await?
-            .filter(|media| media.owner == owner)
+            .filter(|media| {
+                media.owner == owner && media.uploaded_at + UPLOAD_LIFETIME > self.ports.clock.now()
+            })
             .map(|media| media.file)
             .ok_or(Rejection::MediaNotFound.into())
     }
 
-    /// 保存したファイルの形式と中身を返す。凍結か削除したアカウントのファイルは返さない。
-    pub async fn media(&self, key: &MediaKey) -> Result<CleanMedia, Error> {
+    /// 保存したファイルを開く。凍結か削除したアカウントのファイルは開けない。
+    ///
+    /// 投稿にもプロフィールにも使っていないファイルは、アップロードした本人だけが開ける。
+    pub async fn media(
+        &self,
+        key: &MediaKey,
+        viewer: Option<AccountId>,
+    ) -> Result<OpenedMedia, Error> {
         let media = self
             .ports
             .store
-            .find_media(key)
+            .find_media(key, viewer)
             .await?
             .ok_or(Rejection::MediaNotFound)?;
         if self.account(media.owner).await.is_err() {
             return Err(Rejection::MediaNotFound.into());
         }
-        let bytes = self
+        let content = self
             .ports
             .blobs
             .get(key)
             .await?
             .ok_or(Rejection::MediaNotFound)?;
-        Ok(CleanMedia {
+        Ok(OpenedMedia {
             format: media.file.format,
-            bytes,
+            content,
         })
     }
 
@@ -141,8 +163,8 @@ impl crate::Instance {
     pub async fn clean_up(&self) -> Result<(), Error> {
         let now = self.ports.clock.now();
         self.ports.store.delete_expired(now).await?;
-        let day_ago = now - std::time::Duration::from_secs(24 * 60 * 60);
-        for key in self.ports.store.unused_media(day_ago).await? {
+        let uploaded_before = now - UPLOAD_LIFETIME - CLEAN_UP_MARGIN;
+        for key in self.ports.store.unused_media(uploaded_before).await? {
             self.ports.blobs.delete(&key).await?;
             self.ports.store.delete_media(&key).await?;
         }

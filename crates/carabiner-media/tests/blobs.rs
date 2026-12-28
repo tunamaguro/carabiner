@@ -1,20 +1,27 @@
 use carabiner_domain::{MediaKey, port::Blobs};
 
+async fn read(blobs: &impl Blobs, key: &MediaKey) -> Option<Vec<u8>> {
+    let mut reader = blobs.get(key).await.expect("get must succeed")?;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = reader.read().await.expect("reading must succeed") {
+        bytes.extend(chunk);
+    }
+    Some(bytes)
+}
+
 async fn assert_stores_blobs(blobs: impl Blobs) {
     let key = MediaKey::parse("0123456789abcdef0123456789abcdef").expect("a valid key");
-    assert_eq!(blobs.get(&key).await.expect("get must succeed"), None);
+    assert_eq!(read(&blobs, &key).await, None);
 
+    let picture: Vec<u8> = (0..200_000_u32).map(|byte| byte as u8).collect();
     blobs
-        .put(&key, b"picture".to_vec())
+        .put(&key, picture.clone())
         .await
         .expect("put must succeed");
-    assert_eq!(
-        blobs.get(&key).await.expect("get must succeed").as_deref(),
-        Some(&b"picture"[..]),
-    );
+    assert!(read(&blobs, &key).await == Some(picture));
 
     blobs.delete(&key).await.expect("delete must succeed");
-    assert_eq!(blobs.get(&key).await.expect("get must succeed"), None);
+    assert_eq!(read(&blobs, &key).await, None);
     blobs
         .delete(&key)
         .await

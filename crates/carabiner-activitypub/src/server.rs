@@ -5,7 +5,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
-use carabiner_domain::{AccountId, Error, FollowId, Handle, Instance, PostId, PostView};
+use carabiner_domain::{AccountId, Error, Failure, FollowId, Handle, Instance, PostId, PostView};
 use carabiner_job_queue::{Enqueue, Json};
 use serde_json::{Value, json};
 
@@ -16,6 +16,9 @@ use crate::{Client, Signer};
 
 /// 保存した鍵で確かめられない署名が続いても、同じ鍵はこの間隔でしか取得し直さない
 const KEY_REFRESH_INTERVAL: Duration = Duration::from_secs(5 * 60);
+
+/// 相手がアクティビティを送り直し続ける時間より、十分に長くする
+const CANCELLATION_LIFETIME: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 /// 他のサーバーからの要求に答え、このインスタンスの出来事を他のサーバーに伝える
 #[derive(Clone)]
@@ -71,10 +74,20 @@ impl Server {
         jobs: Arc<dyn carabiner_job_queue::JobStore>,
     ) -> carabiner_job_queue::Worker<Self> {
         let deliveries = std::num::NonZeroUsize::new(16).expect("16 is not zero");
-        let fetches = std::num::NonZeroUsize::new(4).expect("4 is not zero");
+        // 答えないサーバーを待つ間も、ほかの投稿を取得できる数にする
+        let fetches = std::num::NonZeroUsize::new(16).expect("16 is not zero");
         carabiner_job_queue::Worker::new(jobs, self.clone())
             .register::<Json<crate::announce::Deliver>>(deliveries)
             .register::<Json<ReceivePost>>(fetches)
+    }
+
+    /// 遅れて届くアクティビティに備えた取り消しの記録のうち、もう要らないものを消す。定期的に呼ぶ。
+    pub async fn clean_up(&self) -> Result<(), Failure> {
+        let cancelled_before = self.client.clock.now() - CANCELLATION_LIFETIME;
+        self.client
+            .federation_store
+            .forget_cancelled_activities(cancelled_before)
+            .await
     }
 
     /// 要求に署名したアクターを返す
@@ -106,20 +119,33 @@ impl Server {
             return Err(PeerError::Blocked);
         }
         let store = &self.client.federation_store;
+        let mut saved = None;
         if let Some(id) = store.find_account_id_by_key(&signature.key_id).await?
             && let Some(actor) = store.find_actor(id).await?
         {
-            if signature.is_signed_by(&actor.public_key) {
-                return Ok(KnownActor { id, actor });
-            }
             let elapsed = now.duration_since(actor.fetched_at).unwrap_or_default();
-            if elapsed < KEY_REFRESH_INTERVAL {
+            if signature.is_signed_by(&actor.public_key) {
+                saved = Some(KnownActor { id, actor });
+            } else if elapsed < KEY_REFRESH_INTERVAL {
                 return Err(MISMATCH);
             }
         }
-        let known = self.client.fetch_key_owner(&signature.key_id).await?;
-        if !signature.is_signed_by(&known.actor.public_key) {
-            return Err(MISMATCH);
+        let known = match saved {
+            Some(known) => known,
+            None => {
+                let known = self.client.fetch_key_owner(&signature.key_id).await?;
+                if !signature.is_signed_by(&known.actor.public_key) {
+                    return Err(MISMATCH);
+                }
+                known
+            }
+        };
+        // 鍵のあるサーバーとハンドルのホストは、違うことがある
+        let account = self.client.store.find_account(known.id).await?;
+        if let Some(host) = account.and_then(|account| account.handle.host)
+            && !self.instance.federates_with(&host).await?
+        {
+            return Err(PeerError::Blocked);
         }
         Ok(known)
     }

@@ -75,18 +75,19 @@ test_both_stores! {
     only_posts_related_to_this_instance_are_relevant,
     deleted_received_post_cannot_be_saved_later,
     involved_accounts_are_returned_once,
-    thread_contains_each_connected_post_once,
+    thread_contains_ancestors_and_replies_once,
     home_timeline_pages_through_posts_and_boosts,
     lists_contain_only_posts_visible_to_viewer,
     hidden_accounts_are_left_out_of_lists,
     host_restrictions_reach_the_hosts_they_cover,
-    only_media_in_no_use_are_unused,
+    unused_media_are_listed_and_found_only_by_the_owner,
     settings_are_default_until_saved,
     actor_keeps_its_id_when_saved_again,
     post_id_belongs_to_one_uri,
     inboxes_are_returned_once,
     signing_key_and_follow_uri_are_kept,
     cancelled_activity_is_not_accepted_again,
+    repeated_reaction_and_boost_last_until_all_are_cancelled,
 }
 
 const NOTHING: Effects = Effects {
@@ -260,7 +261,7 @@ async fn insert_media(store: &impl TestStore, digit: &str, owner: AccountId) -> 
         uploaded_at: UNIX_EPOCH,
     };
     store.insert_media(&media).await.unwrap();
-    let saved = store.find_media(&file.key).await.unwrap();
+    let saved = store.find_media(&file.key, Some(owner)).await.unwrap();
     assert_eq!(saved, Some(media));
     file
 }
@@ -993,7 +994,7 @@ async fn involved_accounts_are_returned_once(store: &impl TestStore) {
     assert_eq!(involved, [alice(), bob(), carol()]);
 }
 
-async fn thread_contains_each_connected_post_once(store: &impl TestStore) {
+async fn thread_contains_ancestors_and_replies_once(store: &impl TestStore) {
     insert_local(store, alice(), "alice").await;
     for (id, in_reply_to) in [
         (1, Some(99)),
@@ -1009,8 +1010,16 @@ async fn thread_contains_each_connected_post_once(store: &impl TestStore) {
         add_post(store, &post(id, alice(), in_reply_to)).await;
     }
 
-    for (id, expected) in [(3, &[1, 2, 3, 4][..]), (13, &[11, 12, 13])] {
-        let thread = store.find_thread(PostId::from_i64(id), None).await.unwrap();
+    for (id, limit, expected) in [
+        (1, 9, &[1, 2, 3, 4][..]),
+        (3, 9, &[1, 2, 3]),
+        (13, 9, &[11, 12, 13]),
+        // 返信元を先に、返信は近いものから選ぶ
+        (2, 2, &[1, 2]),
+        (1, 3, &[1, 2, 4]),
+    ] {
+        let thread = store.find_thread(PostId::from_i64(id), None, limit);
+        let thread = thread.await.unwrap();
         let mut ids: Vec<_> = thread.iter().map(|view| view.post.id.as_i64()).collect();
         ids.sort_unstable();
         assert_eq!(ids, expected);
@@ -1046,6 +1055,7 @@ async fn home_timeline_pages_through_posts_and_boosts(store: &impl TestStore) {
         (8, carol(), 1),
         (9, bob(), 1),
         (10, bob(), 6),
+        (11, alice(), 5),
     ] {
         let boost = boost(id, account, post);
         store.insert_boost(&boost, NOTHING).await.unwrap();
@@ -1369,7 +1379,7 @@ async fn host_restrictions_reach_the_hosts_they_cover(store: &impl TestStore) {
     }
 }
 
-async fn only_media_in_no_use_are_unused(store: &impl TestStore) {
+async fn unused_media_are_listed_and_found_only_by_the_owner(store: &impl TestStore) {
     insert_local(store, alice(), "alice").await;
     let attached = insert_media(store, "a", alice()).await;
     let avatar = insert_media(store, "b", alice()).await;
@@ -1388,6 +1398,17 @@ async fn only_media_in_no_use_are_unused(store: &impl TestStore) {
     };
     store.update_profile(&profile, NOTHING).await.unwrap();
 
+    for (key, is_used) in [("a", true), ("b", true), ("c", false)] {
+        let key = carabiner_domain::MediaKey::parse(&key.repeat(32)).unwrap();
+        for (viewer, is_found) in [
+            (None, is_used),
+            (Some(bob()), is_used),
+            (Some(alice()), true),
+        ] {
+            let found = store.find_media(&key, viewer).await.unwrap();
+            assert_eq!(found.is_some(), is_found, "{key:?} {viewer:?}");
+        }
+    }
     let after_upload = UNIX_EPOCH + Duration::from_millis(1);
     let listed = store.unused_media(after_upload).await.unwrap();
     assert_eq!(listed, std::slice::from_ref(&unused.key));
@@ -1479,6 +1500,13 @@ async fn inboxes_are_returned_once(store: &impl TestStore) {
         (5, None),
         (6, None),
         (7, None),
+        (9, None),
+        (10, None),
+        (11, None),
+        (12, None),
+        (13, None),
+        (14, None),
+        (15, None),
     ] {
         let actor = RemoteActor {
             shared_inbox,
@@ -1494,6 +1522,25 @@ async fn inboxes_are_returned_once(store: &impl TestStore) {
     store.insert_follow(&pending, NOTHING).await.unwrap();
     add_follow(store, 7, alice(), AccountId::from_i64(7)).await;
     add_follow(store, 8, alice(), AccountId::from_i64(4)).await;
+    // フォローはなくても、投稿を通じて関わったアカウント
+    let [mentioned, replying, reacting, boosting, reacted, boosted] =
+        [10, 11, 12, 13, 14, 15].map(AccountId::from_i64);
+    let mentioning = Post {
+        mentions: vec![mentioned],
+        ..post(1, alice(), None)
+    };
+    add_post(store, &mentioning).await;
+    add_post(store, &post(2, replying, Some(1))).await;
+    add_post(store, &post(3, reacted, None)).await;
+    add_post(store, &post(4, boosted, None)).await;
+    for (id, account, post) in [(1, reacting, 1), (2, alice(), 3)] {
+        let reaction = reaction(id, account, post, None);
+        store.insert_reaction(&reaction, NOTHING).await.unwrap();
+    }
+    for (id, account, post) in [(1, boosting, 1), (2, alice(), 4)] {
+        let boost = boost(id, account, post);
+        store.insert_boost(&boost, NOTHING).await.unwrap();
+    }
 
     let mut followers = store.follower_inboxes(alice()).await.unwrap();
     let mut related = store.related_inboxes(alice()).await.unwrap();
@@ -1502,7 +1549,10 @@ async fn inboxes_are_returned_once(store: &impl TestStore) {
     related.sort_unstable();
     let inbox = |id| format!("https://remote.example/{id}/inbox");
     assert_eq!(followers, [&inbox(5), shared]);
-    assert_eq!(related, [&inbox(5), &inbox(6), &inbox(7), shared]);
+    let mut expected = [5, 6, 7, 10, 11, 12, 13, 14, 15].map(inbox).to_vec();
+    expected.push(shared.to_owned());
+    expected.sort_unstable();
+    assert_eq!(related, expected);
 }
 
 async fn signing_key_and_follow_uri_are_kept(store: &impl TestStore) {
@@ -1546,17 +1596,48 @@ async fn cancelled_activity_is_not_accepted_again(store: &impl TestStore) {
         },
     ];
 
+    let cancel = async |uri, account, at| {
+        let now = UNIX_EPOCH + Duration::from_secs(at);
+        store.cancel_activity(uri, account, now).await.unwrap()
+    };
     for (uri, activity) in ["a", "b", "c"].into_iter().zip(&activities) {
         for _ in 0..2 {
             assert!(store.save_activity(uri, activity).await.unwrap());
         }
-        assert_eq!(store.cancel_activity(uri, bob()).await.unwrap(), None);
-        let cancelled = store.cancel_activity(uri, alice()).await.unwrap();
-        assert_eq!(cancelled.as_ref(), Some(activity));
-        assert_eq!(store.cancel_activity(uri, alice()).await.unwrap(), None);
+        assert_eq!(cancel(uri, bob(), 1).await, None);
+        // 途中で止まった取り消しを、やり直せる
+        for at in [1, 9] {
+            assert_eq!(cancel(uri, alice(), at).await.as_ref(), Some(activity));
+        }
         assert!(!store.save_activity(uri, activity).await.unwrap());
     }
-    let early = store.cancel_activity("d", alice()).await.unwrap();
-    assert_eq!(early, None);
+    assert_eq!(cancel("d", alice(), 5).await, None);
     assert!(!store.save_activity("d", &activities[2]).await.unwrap());
+
+    let before = UNIX_EPOCH + Duration::from_secs(5);
+    store.forget_cancelled_activities(before).await.unwrap();
+    assert!(store.save_activity("a", &activities[0]).await.unwrap());
+    assert!(!store.save_activity("d", &activities[2]).await.unwrap());
+}
+
+async fn repeated_reaction_and_boost_last_until_all_are_cancelled(store: &impl TestStore) {
+    insert_remote(store, alice(), "alice").await;
+    let (account, post) = (alice(), PostId::from_i64(1));
+    let emoji = None;
+    let reaction = ReceivedActivity::Reaction {
+        account,
+        post,
+        emoji,
+    };
+    for activity in [reaction, ReceivedActivity::Boost { account, post }] {
+        for uri in ["a", "b"] {
+            assert!(store.save_activity(uri, &activity).await.unwrap());
+        }
+        for (uri, expected) in [("a", None), ("b", Some(&activity))] {
+            let cancelled = store.cancel_activity(uri, account, UNIX_EPOCH).await;
+            assert_eq!(cancelled.unwrap().as_ref(), expected);
+        }
+        let later = UNIX_EPOCH + Duration::from_secs(1);
+        store.forget_cancelled_activities(later).await.unwrap();
+    }
 }

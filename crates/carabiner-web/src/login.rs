@@ -154,6 +154,8 @@ pub async fn register_page(
     Path(token): Path<String>,
     headers: HeaderMap,
 ) -> Result<Html, PageError> {
+    let invite = Token::parse(&token).ok_or(Rejection::InviteUnusable)?;
+    app.instance.check_invite(&invite).await?;
     if current_user(&app, &headers).await?.is_some() {
         return Ok(view::plain_page(
             "招待リンク",
@@ -166,8 +168,6 @@ pub async fn register_page(
             },
         ));
     }
-    let invite = Token::parse(&token).ok_or(Rejection::InviteUnusable)?;
-    app.instance.check_invite(&invite).await?;
     Ok(register_form(&invite, "", None))
 }
 

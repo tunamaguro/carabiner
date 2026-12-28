@@ -407,6 +407,7 @@ dependencies = [
  "carabiner-domain",
  "carabiner-rusqlite",
  "carabiner-store",
+ "futures-util",
  "jiff",
  "maud",
  "rusqlite",

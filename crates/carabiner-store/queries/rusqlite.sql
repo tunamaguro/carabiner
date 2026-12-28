@@ -444,22 +444,25 @@ WHERE reactions.post_id IN (
 GROUP BY reactions.post_id, reactions.emoji
 ORDER BY reactions.post_id, min(reactions.id);
 
--- name: ThreadPostIDs :many
+-- name: AncestorIDs :many
 WITH RECURSIVE ancestors AS (
     SELECT post.id, post.in_reply_to FROM posts AS post WHERE post.id = sqlc.arg(id)
     UNION
     SELECT parent.id, parent.in_reply_to FROM posts AS parent
     INNER JOIN ancestors ON parent.id = ancestors.in_reply_to
-),
-
-thread AS (
-    SELECT ancestors.id FROM ancestors
-    UNION
-    SELECT reply.id FROM posts AS reply
-    INNER JOIN thread ON reply.in_reply_to = thread.id
 )
 
-SELECT thread.id FROM thread;
+SELECT ancestors.id FROM ancestors LIMIT sqlc.arg(max_posts);
+
+-- name: DescendantIDs :many
+WITH RECURSIVE descendants AS (
+    SELECT post.id FROM posts AS post WHERE post.id = sqlc.arg(id)
+    UNION
+    SELECT reply.id FROM posts AS reply
+    INNER JOIN descendants ON reply.in_reply_to = descendants.id
+)
+
+SELECT descendants.id FROM descendants LIMIT sqlc.arg(max_posts);
 
 -- Returns the home timeline of viewer_id when account_id is NULL.
 -- name: TimelineEntries :many
@@ -520,6 +523,9 @@ items AS (
         kinds.is_boost
     FROM sources
     CROSS JOIN (SELECT 0 AS is_boost UNION ALL SELECT 1 AS is_boost) AS kinds
+    WHERE kinds.is_boost = 0
+        OR CAST(sqlc.narg(account_id) AS INTEGER) IS NOT NULL
+        OR sources.id <> CAST(sqlc.narg(viewer_id) AS INTEGER)
     UNION ALL
     SELECT
         CASE items.is_boost
@@ -750,7 +756,16 @@ VALUES (
 );
 
 -- name: FindMedia :one
-SELECT * FROM media WHERE key = sqlc.arg(key);
+SELECT * FROM media
+WHERE media.key = sqlc.arg(key)
+    AND (
+        media.owner_id = CAST(sqlc.narg(viewer_id) AS INTEGER)
+        OR EXISTS (SELECT 1 FROM post_attachments WHERE post_attachments.media_key = media.key)
+        OR EXISTS (
+            SELECT 1 FROM accounts
+            WHERE accounts.id = media.owner_id AND accounts.avatar_key = media.key
+        )
+    );
 
 -- name: UnusedMediaKeys :many
 SELECT media.key FROM media
@@ -862,6 +877,30 @@ WHERE actor.account_id IN (
     SELECT follows.follower_id FROM follows WHERE follows.followee_id = sqlc.arg(account_id)
     UNION ALL
     SELECT follows.followee_id FROM follows WHERE follows.follower_id = sqlc.arg(account_id)
+    UNION ALL
+    SELECT mentions.account_id FROM posts
+    INNER JOIN post_mentions AS mentions ON mentions.post_id = posts.id
+    WHERE posts.author_id = sqlc.arg(account_id)
+    UNION ALL
+    SELECT replies.author_id FROM posts
+    INNER JOIN posts AS replies ON replies.in_reply_to = posts.id
+    WHERE posts.author_id = sqlc.arg(account_id)
+    UNION ALL
+    SELECT reactions.account_id FROM posts
+    INNER JOIN reactions ON reactions.post_id = posts.id
+    WHERE posts.author_id = sqlc.arg(account_id)
+    UNION ALL
+    SELECT boosts.account_id FROM posts
+    INNER JOIN boosts ON boosts.post_id = posts.id
+    WHERE posts.author_id = sqlc.arg(account_id)
+    UNION ALL
+    SELECT posts.author_id FROM reactions
+    INNER JOIN posts ON posts.id = reactions.post_id
+    WHERE reactions.account_id = sqlc.arg(account_id)
+    UNION ALL
+    SELECT posts.author_id FROM boosts
+    INNER JOIN posts ON posts.id = boosts.post_id
+    WHERE boosts.account_id = sqlc.arg(account_id)
 );
 
 -- name: SaveFollowURI :exec
@@ -874,17 +913,28 @@ SELECT uri FROM follow_uris
 WHERE follower_id = sqlc.arg(follower_id) AND followee_id = sqlc.arg(followee_id);
 
 -- name: SaveActivity :exec
-INSERT INTO received_activities (uri, account_id, activity)
-VALUES (sqlc.arg(uri), sqlc.arg(account_id), sqlc.narg(activity))
-ON CONFLICT (uri) DO NOTHING;
+INSERT INTO received_activities (account_id, uri, activity)
+VALUES (sqlc.arg(account_id), sqlc.arg(uri), CAST(sqlc.arg(activity) AS TEXT))
+ON CONFLICT (account_id, uri) DO NOTHING;
 
--- name: FindActivity :one
-SELECT activity FROM received_activities WHERE uri = sqlc.arg(uri);
+-- name: IsActivityLive :one
+SELECT CAST(cancelled_at IS NULL AS INTEGER) AS is_live FROM received_activities
+WHERE account_id = sqlc.arg(account_id) AND uri = sqlc.arg(uri);
 
--- name: FindActivityOf :one
-SELECT activity FROM received_activities
-WHERE uri = sqlc.arg(uri) AND account_id = sqlc.arg(account_id);
+-- name: CancelActivity :one
+INSERT INTO received_activities (account_id, uri, cancelled_at)
+VALUES (sqlc.arg(account_id), sqlc.arg(uri), CAST(sqlc.arg(now) AS INTEGER))
+ON CONFLICT (account_id, uri) DO UPDATE SET
+    cancelled_at = coalesce(received_activities.cancelled_at, excluded.cancelled_at)
+RETURNING activity;
 
--- name: CancelActivity :exec
-UPDATE received_activities SET activity = NULL
-WHERE uri = sqlc.arg(uri) AND account_id = sqlc.arg(account_id);
+-- name: IsActivityRepeated :one
+SELECT CAST(EXISTS (
+    SELECT 1 FROM received_activities
+    WHERE account_id = sqlc.arg(account_id)
+        AND activity = CAST(sqlc.arg(activity) AS TEXT)
+        AND cancelled_at IS NULL
+) AS INTEGER) AS is_repeated;
+
+-- name: DeleteCancelledActivities :exec
+DELETE FROM received_activities WHERE cancelled_at < CAST(sqlc.arg(cancelled_before) AS INTEGER);

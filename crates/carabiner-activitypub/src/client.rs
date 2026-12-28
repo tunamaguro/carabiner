@@ -146,6 +146,11 @@ impl Client {
         })
     }
 
+    /// このサーバーを公開するオリジン。末尾に `/` は付かず、既定のポート番号は省く。
+    pub fn origin(&self) -> &str {
+        &self.origin
+    }
+
     /// このインスタンスのハンドルに使うホスト
     pub fn host(&self) -> &Host {
         &self.host
@@ -204,10 +209,10 @@ impl Client {
         })
     }
 
-    /// 連合を遮断したホストの URL か
+    /// 連合を遮断したホストの URL か。遮断をすり抜けられないように、ホスト名として読めないものも遮断する。
     pub(crate) async fn is_blocked(&self, url: &Url) -> Result<bool, Failure> {
         let Some(host) = Host::parse(authority(url)) else {
-            return Ok(false);
+            return Ok(true);
         };
         let blocked = self.store.blocked_hosts().await?;
         Ok(blocked.iter().any(|blocked| blocked.covers(&host)))
@@ -541,7 +546,17 @@ impl port::Directory for Client {
                     carabiner_domain::AccountQuery::Handle(handle) => {
                         self.webfinger(handle).await?.actor_uri
                     }
-                    carabiner_domain::AccountQuery::Url(url) => url.as_str().to_owned(),
+                    carabiner_domain::AccountQuery::Url(url) => {
+                        let page = url.as_str().strip_prefix(&self.origin);
+                        let page = page.and_then(|path| path.strip_prefix('/'));
+                        if let Some(page) = page.filter(|page| page.starts_with('@'))
+                            && let Ok(handle) = page.parse::<Handle>()
+                        {
+                            let account = self.store.find_account_by_handle(&handle).await?;
+                            return Ok(account.filter(|account| !account.suspended));
+                        }
+                        url.as_str().to_owned()
+                    }
                 };
                 if let Some(account) = self.find_local_account(&uri).await? {
                     return Ok(Some(account));

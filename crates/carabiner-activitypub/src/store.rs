@@ -74,11 +74,18 @@ pub trait FederationStore: Send + Sync {
         followee: AccountId,
     ) -> BoxFuture<'_, Result<Option<String>, Failure>>;
 
-    /// `account` の削除を伝える inbox を、重複なく返す。フォロワーと、フォローしている相手の両方を含む。
+    /// `account` を知っていて、その削除を伝えるべき inbox を、重複なく返す
+    ///
+    /// 次のアカウントの inbox である。
+    ///
+    /// - `account` をフォローしているか、`account` がフォローしている。承認待ちを含む。
+    /// - `account` の投稿でメンションされたか、その投稿に返信、リアクション、ブーストをした。
+    /// - `account` がリアクションかブーストをした投稿の投稿者である。
     fn related_inboxes(&self, account: AccountId) -> BoxFuture<'_, Result<Vec<String>, Failure>>;
 
     /// 取り消せるアクティビティの URI を、それがしたことと一緒に覚える
     ///
+    /// URI は、アクティビティをしたアカウントごとに区別する。
     /// 同じ URI を覚えていれば何も変えない。すでに取り消された URI なら `false` を返す。
     fn save_activity<'a>(
         &'a self,
@@ -88,13 +95,23 @@ pub trait FederationStore: Send + Sync {
 
     /// `account` の、URI のアクティビティを取り消し済みにし、それがしたことを返す
     ///
-    /// まだ届いていないか、別のアカウントのアクティビティなら `None` を返す。届いていないときは、
-    /// あとから届いても [`save_activity`](Self::save_activity) が `false` を返すようにする。
+    /// すでに取り消し済みでも同じものを返すので、途中で止まった取り消しをやり直せる。
+    /// リアクションとブーストは、同じことをした別のアクティビティが取り消されずに残っていれば、`None` を返す。
+    ///
+    /// まだ届いていなければ `None` を返し、あとから届いても [`save_activity`](Self::save_activity) が
+    /// `false` を返すようにする。
     fn cancel_activity<'a>(
         &'a self,
         uri: &'a str,
         account: AccountId,
+        now: std::time::SystemTime,
     ) -> BoxFuture<'a, Result<Option<ReceivedActivity>, Failure>>;
+
+    /// `cancelled_before` より前に取り消し済みにしたアクティビティを忘れる
+    fn forget_cancelled_activities(
+        &self,
+        cancelled_before: std::time::SystemTime,
+    ) -> BoxFuture<'_, Result<(), Failure>>;
 }
 
 /// 署名に使う鍵の持ち主

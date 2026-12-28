@@ -136,6 +136,9 @@ CREATE TABLE post_attachments (
     CONSTRAINT post_attachments_kind CHECK (kind IN ('image', 'video', 'audio', 'other'))
 ) STRICT;
 
+CREATE INDEX post_attachments_media_key ON post_attachments (media_key)
+WHERE media_key IS NOT NULL;
+
 -- 削除が投稿よりも先に届いたときに、あとから届く投稿を保存しないために使う
 CREATE TABLE deleted_posts (
     post_id INTEGER NOT NULL,
@@ -212,9 +215,14 @@ CREATE TABLE settings (
     CONSTRAINT settings_id CHECK (id = 1)
 ) STRICT;
 
--- activity が NULL なら、取り消し済み
+-- まだ届いていないアクティビティが取り消されたら、activity は NULL になる
 CREATE TABLE received_activities (
-    uri TEXT NOT NULL PRIMARY KEY,
     account_id INTEGER NOT NULL REFERENCES accounts (id),
-    activity TEXT
+    uri TEXT NOT NULL,
+    activity TEXT,
+    cancelled_at INTEGER,
+    PRIMARY KEY (account_id, uri),
+    CONSTRAINT received_activities_activity CHECK (
+        activity IS NOT NULL OR cancelled_at IS NOT NULL
+    )
 ) STRICT;

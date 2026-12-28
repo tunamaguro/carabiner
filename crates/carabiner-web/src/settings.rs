@@ -130,13 +130,16 @@ pub async fn change_profile(
         avatar: None,
     };
     let mut refused = None;
+    let mut has_new_file = false;
     while let Some(field) = fields.next_field().await.map_err(|_| upload::BROKEN)? {
         match field.name().unwrap_or_default() {
             "display_name" => form.display_name = upload::read_text(field).await?,
             "bio" => form.bio = upload::read_text(field).await?,
             "remove_avatar" => form.removes_avatar = true,
             "avatar_media" => form.avatar = MediaKey::parse(&upload::read_text(field).await?),
-            "avatar" => {
+            // ファイルの欄は 1 つなので、続きは保存しない
+            "avatar" if !has_new_file => {
+                has_new_file = true;
                 match upload::store_file(&app, user.account.id, field, max_upload_bytes).await? {
                     Upload::Empty => {}
                     Upload::Stored(media) => {
@@ -209,14 +212,6 @@ fn password_form(user: &CurrentUser, is_saved: bool, error: Option<&str>) -> Htm
     )
 }
 
-/// 自分のパスワードを確かめるフォームで、断った理由を伝える文
-fn password_message(rejection: Rejection) -> &'static str {
-    match rejection {
-        Rejection::WrongCredentials => "今のパスワードが違います。",
-        rejection => view::message(rejection),
-    }
-}
-
 pub async fn change_password(
     State(app): State<App>,
     Viewer(user): Viewer,
@@ -233,7 +228,11 @@ pub async fn change_password(
             Ok(([(header::SET_COOKIE, cookie)], next).into_response())
         }
         Err(Error::Rejected(rejection)) => {
-            let page = password_form(&user, false, Some(password_message(rejection)));
+            let message = match rejection {
+                Rejection::WrongCredentials => "今のパスワードが違います。",
+                rejection => view::message(rejection),
+            };
+            let page = password_form(&user, false, Some(message));
             Ok((StatusCode::UNPROCESSABLE_ENTITY, page).into_response())
         }
         Err(error) => Err(error.into()),
@@ -491,7 +490,11 @@ pub async fn delete_account(
             Ok(([(header::SET_COOKIE, cookie)], page).into_response())
         }
         Err(Error::Rejected(rejection)) => {
-            let page = deletion_form(&user, Some(password_message(rejection)));
+            let message = match rejection {
+                Rejection::WrongCredentials => "今のパスワードが違います。",
+                rejection => view::message(rejection),
+            };
+            let page = deletion_form(&user, Some(message));
             Ok((StatusCode::UNPROCESSABLE_ENTITY, page).into_response())
         }
         Err(error) => Err(error.into()),

@@ -143,7 +143,7 @@ pub fn composer_form(
                             input type="file" name={ "image-" (index) } accept="image/jpeg,image/png,image/gif,image/webp" aria-label={ "画像 " (index + 1) " のファイル" };
                         }
                         label for={ "description-" (index) } { "代替テキスト" }
-                        input id={ "description-" (index) } name={ "description-" (index) } value=(image.description) dir="auto" placeholder="画像の内容を、見えない人にも伝わるように書く";
+                        textarea id={ "description-" (index) } name={ "description-" (index) } rows="2" dir="auto" placeholder="画像の内容を、見えない人にも伝わるように書く" { "\n" (image.description) }
                     }
                 }
             }
@@ -202,11 +202,14 @@ pub async fn publish(
             "media" => image.media = MediaKey::parse(&upload::read_text(field).await?),
             "remove" => image.media = None,
             "description" => image.description = upload::read_text(field).await?.trim().to_owned(),
-            "image" => match upload::store_file(&app, author, field, max_upload_bytes).await? {
-                Upload::Empty => {}
-                Upload::Stored(media) => image.media = Some(media),
-                Upload::Refused(rejection) => image.error = Some(rejection),
-            },
+            // 1 つの欄が受け取るファイルは 1 つなので、同じ欄の続きは保存しない
+            "image" if image.media.is_none() => {
+                match upload::store_file(&app, author, field, max_upload_bytes).await? {
+                    Upload::Empty => {}
+                    Upload::Stored(media) => image.media = Some(media),
+                    Upload::Refused(rejection) => image.error = Some(rejection),
+                }
+            }
             _ => {}
         }
     }

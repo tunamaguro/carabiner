@@ -27,7 +27,7 @@ mod view;
 pub fn router(instance: Instance, origin: String) -> axum::Router {
     let app = App { instance, origin };
     let upload = || DefaultBodyLimit::disable();
-    axum::Router::new()
+    let mut router = axum::Router::new()
         .route("/", get(post::home))
         .route("/login", get(login::login_page).post(login::log_in))
         .route("/logout", post(login::log_out))
@@ -90,18 +90,20 @@ pub fn router(instance: Instance, origin: String) -> axum::Router {
             "/admin/uploads",
             get(admin::upload_limit).post(admin::change_upload_limit),
         )
-        .route("/media/{key}", get(media))
-        .route(
-            "/assets/style.css",
-            get(|| async { asset("text/css", view::STYLE) }),
-        )
-        .route(
-            "/assets/icon.svg",
-            get(|| async { asset("image/svg+xml", include_str!("../assets/icon.svg")) }),
-        )
-        .fallback(|| async {
-            PageError::Refused(StatusCode::NOT_FOUND, "このページはありません。")
-        })
+        .route("/media/{key}", get(media));
+    let icon = include_str!("../assets/icon.svg");
+    for (path, content_type, content) in [
+        ("/assets/style.css", "text/css", view::STYLE),
+        ("/assets/icon.svg", "image/svg+xml", icon),
+    ] {
+        let headers = [
+            (header::CONTENT_TYPE, content_type),
+            (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+        ];
+        router = router.route(path, get(move || async move { (headers, content) }));
+    }
+    router
+        .fallback(|| async { NO_PAGE })
         .layer(axum::middleware::from_fn_with_state(app.clone(), guard))
         .with_state(app)
 }
@@ -111,6 +113,8 @@ struct App {
     instance: Instance,
     origin: String,
 }
+
+const NO_PAGE: PageError = PageError::Refused(StatusCode::NOT_FOUND, "このページはありません。");
 
 /// 他のサイトから送られた変更の要求を断り、応答にブラウザの保護を指示する
 async fn guard(
@@ -135,6 +139,16 @@ async fn guard(
         )
         .into_response()
     };
+    let content_type = response.headers().get(header::CONTENT_TYPE);
+    let is_page = content_type.is_some_and(|kind| kind.as_bytes().starts_with(b"text/html"));
+    if response.status().is_client_error() && !is_page {
+        // URL やフォームの形が正しくないとき、axum は開発者に向けた英語の文を返す
+        response = PageError::Refused(
+            response.status(),
+            "URL か、送信した内容が正しくありません。",
+        )
+        .into_response();
+    }
     let headers = response.headers_mut();
     for (name, value) in [
         (
@@ -159,40 +173,44 @@ async fn guard(
     response
 }
 
-const IMMUTABLE: &str = "public, max-age=31536000, immutable";
-
-fn asset(content_type: &'static str, content: &'static str) -> impl IntoResponse {
-    (
-        [
-            (header::CONTENT_TYPE, content_type),
-            (header::CACHE_CONTROL, IMMUTABLE),
-        ],
-        content,
-    )
-}
-
 async fn media(
     State(app): State<App>,
     axum::extract::Path(key): axum::extract::Path<String>,
+    headers: HeaderMap,
 ) -> Result<impl IntoResponse, PageError> {
     let key = carabiner_domain::MediaKey::parse(&key).ok_or(Rejection::MediaNotFound)?;
-    let media = app.instance.media(&key).await?;
+    let media = match app.instance.media(&key, None).await {
+        // 書きかけの投稿に付けた画像は、アップロードした本人だけが見られる
+        Err(Error::Rejected(rejection)) => match login::current_user(&app, &headers).await? {
+            Some(user) => app.instance.media(&key, Some(user.account.id)).await?,
+            None => return Err(rejection.into()),
+        },
+        media => media?,
+    };
     let content_type = match media.format {
         carabiner_domain::MediaFormat::Jpeg => "image/jpeg",
         carabiner_domain::MediaFormat::Png => "image/png",
         carabiner_domain::MediaFormat::Gif => "image/gif",
         carabiner_domain::MediaFormat::WebP => "image/webp",
     };
+    let content = futures_util::stream::try_unfold(media.content, |mut content| async {
+        let chunk = content.read().await.inspect_err(|failure| {
+            let error = failure as &dyn std::error::Error;
+            tracing::error!(error, "cannot read a file");
+        })?;
+        Ok::<_, carabiner_domain::Failure>(chunk.map(|chunk| (chunk, content)))
+    });
     Ok((
         [
             (header::CONTENT_TYPE, content_type),
-            (header::CACHE_CONTROL, IMMUTABLE),
+            // 途中のキャッシュに残ると、投稿を削除したあとも見えてしまう
+            (header::CACHE_CONTROL, "private, max-age=86400, immutable"),
             (
                 header::CONTENT_SECURITY_POLICY,
                 "default-src 'none'; sandbox",
             ),
         ],
-        media.bytes,
+        axum::body::Body::from_stream(content),
     ))
 }
 
@@ -244,7 +262,7 @@ impl IntoResponse for PageError {
     }
 }
 
-/// ログインしている利用者。ログインしていなければ、ログインのページへ移す。
+/// ログインしている利用者。ログインしていなければ、ページを開く要求はログインのページへ移し、変更の要求は断る。
 struct Viewer(CurrentUser);
 
 impl FromRequestParts<App> for Viewer {
@@ -261,7 +279,12 @@ impl FromRequestParts<App> for Viewer {
                 let query: String = next.bytes().map(|b| format!("%{b:02X}")).collect();
                 Err(Redirect::to(&format!("/login?next={query}")).into_response())
             }
-            Ok(None) => Err(Redirect::to("/login").into_response()),
+            // 移すと、書いた内容が消えてしまう
+            Ok(None) => Err(PageError::Refused(
+                StatusCode::UNAUTHORIZED,
+                "ログインが切れているため、受け付けませんでした。別のタブでログインしてから、このページを再読み込みすると、同じ内容を送り直せます。",
+            )
+            .into_response()),
             Err(error) => Err(error.into_response()),
         }
     }

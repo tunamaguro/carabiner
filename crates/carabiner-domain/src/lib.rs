@@ -26,12 +26,13 @@ mod instance;
 pub use instance::{Instance, Ports};
 mod media;
 pub use media::{
-    Attachment, AttachmentKind, CleanMedia, Media, MediaFormat, MediaKey, StoredMedia,
+    Attachment, AttachmentKind, CleanMedia, Media, MediaFormat, MediaKey, OpenedMedia, StoredMedia,
 };
 pub mod port;
 mod post;
 pub use post::{
-    AuthorRelation, Draft, DraftAttachment, Post, PostId, PostView, ReactionCount, Visibility,
+    AuthorRelation, Draft, DraftAttachment, Post, PostId, PostView, ReactionCount, Thread,
+    Visibility,
 };
 mod reaction;
 pub use reaction::{Emoji, Reaction, ReactionId};

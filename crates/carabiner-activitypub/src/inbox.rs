@@ -72,15 +72,25 @@ impl Server {
                     return Err(FORGED);
                 }
                 if object.is_string() {
-                    return self.enqueue(object_uri, None, None).await;
+                    // 見知らぬ相手に、取得の手間をかけさせられないようにする
+                    if self.client.store.has_local_followers(sender.id).await? {
+                        self.enqueue(object_uri, None, None).await?;
+                    }
+                    return Ok(());
                 }
-                let Some(post) = self.read_note(object, sender).await? else {
+                let Some(received) = self.read_note(object, sender).await? else {
                     return Ok(());
                 };
-                if self.find_missing_parent(&post).await?.is_some() {
+                if !self.instance.is_relevant(&received.post).await? {
+                    return Ok(());
+                }
+                if self.find_missing_parent(&received).await?.is_some() {
+                    // ID を付けておくと、返信元を待つ間に届いた削除も覚えられる
+                    self.reserve_post_id(&received.uri, received.post.published_at)
+                        .await?;
                     self.enqueue(object_uri, Some(object), None).await?;
                 } else {
-                    let post = self.identify(post).await?;
+                    let post = self.identify(received).await?;
                     self.instance.receive_post(&post).await?;
                 }
             }
@@ -114,10 +124,7 @@ impl Server {
                     follower: sender.id,
                     followee: followee.id,
                 };
-                if store.save_activity(id, &follow).await? {
-                    store.save_follow_uri(sender.id, followee.id, id).await?;
-                    self.instance.receive_follow(sender.id, followee.id).await?;
-                }
+                self.perform(id, sender.id, &follow).await?;
             }
             answer @ ("Accept" | "Reject") => {
                 if let Some(id) = self.client.local_id(object_uri, "follows") {
@@ -140,13 +147,9 @@ impl Server {
                 let reaction = ReceivedActivity::Reaction {
                     account: sender.id,
                     post,
-                    emoji: emoji.clone(),
+                    emoji,
                 };
-                if store.save_activity(id, &reaction).await? {
-                    self.instance
-                        .receive_reaction(sender.id, post, emoji)
-                        .await?;
-                }
+                self.perform(id, sender.id, &reaction).await?;
             }
             "Announce" => {
                 if let Some(post) = self.find_post_id(object_uri).await? {
@@ -154,9 +157,7 @@ impl Server {
                         account: sender.id,
                         post,
                     };
-                    if !store.save_activity(id, &boost).await?
-                        || self.instance.receive_boost(sender.id, post).await?
-                    {
+                    if self.perform(id, sender.id, &boost).await? {
                         return Ok(());
                     }
                 }
@@ -172,28 +173,7 @@ impl Server {
                 if !is_own(object_uri) {
                     return Err(FORGED);
                 }
-                match store.cancel_activity(object_uri, sender.id).await? {
-                    Some(ReceivedActivity::Follow { follower, followee }) => {
-                        // 取り消しが遅れて届くまでの間にフォローし直していれば、新しいフォローは残す
-                        let current = store.find_follow_uri(follower, followee).await?;
-                        if current.as_deref() == Some(object_uri) {
-                            self.instance.receive_unfollow(follower, followee).await?;
-                        }
-                    }
-                    Some(ReceivedActivity::Reaction {
-                        account,
-                        post,
-                        emoji,
-                    }) => {
-                        self.instance
-                            .receive_cancelled_reaction(account, post, emoji.as_ref())
-                            .await?;
-                    }
-                    Some(ReceivedActivity::Boost { account, post }) => {
-                        self.instance.receive_cancelled_boost(account, post).await?;
-                    }
-                    None => {}
-                }
+                self.cancel(object_uri, sender.id).await?;
             }
             "Block" => {
                 // 相手は、互いのフォローがもう外れていることを、ほかの方法では知らせない
@@ -208,6 +188,67 @@ impl Server {
                 }
             }
             kind => tracing::debug!(id, kind, "ignored an activity"),
+        }
+        Ok(())
+    }
+
+    /// `account` が、取り消せるアクティビティでしたことを保存する
+    ///
+    /// すでに取り消されていれば何もしない。まだ保存していない投稿のブーストなら、何もせずに `false` を返す。
+    async fn perform(
+        &self,
+        uri: &str,
+        account: AccountId,
+        activity: &ReceivedActivity,
+    ) -> Result<bool, PeerError> {
+        let store = &self.client.federation_store;
+        if !store.save_activity(uri, activity).await? {
+            return Ok(true);
+        }
+        let is_done = match activity {
+            ReceivedActivity::Follow { followee, .. } => {
+                store.save_follow_uri(account, *followee, uri).await?;
+                self.instance.receive_follow(account, *followee).await?;
+                true
+            }
+            ReceivedActivity::Reaction { post, emoji, .. } => {
+                self.instance
+                    .receive_reaction(account, *post, emoji.clone())
+                    .await?;
+                true
+            }
+            ReceivedActivity::Boost { post, .. } => {
+                self.instance.receive_boost(account, *post).await?
+            }
+        };
+        // 相手は、直後の取り消しを同時に送ってくる。保存する前に取り消しの処理が終わっていれば、やり直す。
+        if !store.save_activity(uri, activity).await? {
+            self.cancel(uri, account).await?;
+        }
+        Ok(is_done)
+    }
+
+    /// `account` のアクティビティを取り消す。まだ届いていなければ、届いても無視するようにする。
+    async fn cancel(&self, uri: &str, account: AccountId) -> Result<(), PeerError> {
+        let store = &self.client.federation_store;
+        let now = self.client.clock.now();
+        match store.cancel_activity(uri, account, now).await? {
+            Some(ReceivedActivity::Follow { followee, .. }) => {
+                // 取り消しが遅れて届くまでの間にフォローし直していれば、新しいフォローは残す
+                let current = store.find_follow_uri(account, followee).await?;
+                if current.as_deref() == Some(uri) {
+                    self.instance.receive_unfollow(account, followee).await?;
+                }
+            }
+            Some(ReceivedActivity::Reaction { post, emoji, .. }) => {
+                self.instance
+                    .receive_cancelled_reaction(account, post, emoji.as_ref())
+                    .await?;
+            }
+            Some(ReceivedActivity::Boost { post, .. }) => {
+                self.instance.receive_cancelled_boost(account, post).await?;
+            }
+            None => {}
         }
         Ok(())
     }
@@ -325,22 +366,31 @@ impl Server {
             .and_then(|time| time.parse::<jiff::Timestamp>().ok())
             .and_then(|time| SystemTime::try_from(time).ok())
             .map_or(now, |time| time.clamp(UNIX_EPOCH, now));
-        let parent =
-            uri_of(&note["inReplyTo"]).and_then(|uri| match self.client.local_id(uri, "posts") {
-                Some(id) => Some(Parent::Local(PostId::from_i64(id))),
-                None => parse_remote_uri(uri).map(|_| Parent::Remote(uri.to_owned())),
-            });
+        let known_id = self.client.federation_store.find_post_id(uri).await?;
+        let parent = uri_of(&note["inReplyTo"]);
+        let in_reply_to = match parent {
+            Some(parent) => self.find_post_id(parent).await?,
+            None => None,
+        };
+        let remote_parent = parent
+            .filter(|uri| self.client.local_id(uri, "posts").is_none())
+            .filter(|uri| parse_remote_uri(uri).is_some());
         Ok(Some(ReceivedPost {
             uri: uri.to_owned(),
-            author: author.id,
-            body,
-            visibility,
-            mentions,
-            attachments: attachments.take(MAX_ATTACHMENTS).collect(),
-            is_partial: kind != "Note" || quote_fields.iter().any(|field| !note[*field].is_null()),
-            published_at,
-            parent,
-            origin_url: page_url(note, uri),
+            remote_parent: remote_parent.map(str::to_owned),
+            post: Post {
+                id: known_id.unwrap_or_else(|| PostId::new(published_at, &*self.client.random)),
+                author: author.id,
+                body,
+                visibility,
+                in_reply_to,
+                mentions,
+                attachments: attachments.take(MAX_ATTACHMENTS).collect(),
+                is_partial: kind != "Note"
+                    || quote_fields.iter().any(|field| !note[*field].is_null()),
+                published_at,
+                origin_url: page_url(note, uri),
+            },
         }))
     }
 
@@ -354,9 +404,9 @@ impl Server {
     /// 他のサーバーにあり、まだ保存していない返信元の URI
     async fn find_missing_parent<'a>(
         &self,
-        post: &'a ReceivedPost,
+        received: &'a ReceivedPost,
     ) -> Result<Option<&'a str>, PeerError> {
-        let Some(Parent::Remote(uri)) = &post.parent else {
+        let Some(uri) = &received.remote_parent else {
             return Ok(None);
         };
         let is_saved = match self.client.federation_store.find_post_id(uri).await? {
@@ -367,28 +417,17 @@ impl Server {
     }
 
     /// 投稿と返信元に、このサーバーでの ID を付ける
-    async fn identify(&self, post: ReceivedPost) -> Result<Post, PeerError> {
-        let in_reply_to = match post.parent {
-            None => None,
-            Some(Parent::Local(id)) => Some(id),
-            Some(Parent::Remote(uri)) => {
-                // 取得できなかった返信元の時刻は分からないので、返信より少し前とみなす
-                let before = post.published_at - Duration::from_secs(1);
-                Some(self.reserve_post_id(&uri, before).await?)
-            }
-        };
-        Ok(Post {
-            id: self.reserve_post_id(&post.uri, post.published_at).await?,
-            author: post.author,
-            body: post.body,
-            visibility: post.visibility,
-            in_reply_to,
-            mentions: post.mentions,
-            attachments: post.attachments,
-            is_partial: post.is_partial,
-            published_at: post.published_at,
-            origin_url: post.origin_url,
-        })
+    async fn identify(&self, received: ReceivedPost) -> Result<Post, PeerError> {
+        let mut post = received.post;
+        post.id = self
+            .reserve_post_id(&received.uri, post.published_at)
+            .await?;
+        if let Some(uri) = received.remote_parent {
+            // 取得できなかった返信元の時刻は分からないので、返信より少し前とみなす
+            let before = post.published_at - Duration::from_secs(1);
+            post.in_reply_to = Some(self.reserve_post_id(&uri, before).await?);
+        }
+        Ok(post)
     }
 
     async fn reserve_post_id(
@@ -433,21 +472,10 @@ impl Server {
 /// 他のサーバーの文書から読み取った投稿
 struct ReceivedPost {
     uri: String,
-    author: AccountId,
-    body: RichText,
-    visibility: Visibility,
-    mentions: Vec<AccountId>,
-    attachments: Vec<Attachment>,
-    is_partial: bool,
-    published_at: SystemTime,
-    parent: Option<Parent>,
-    origin_url: Option<WebUrl>,
-}
-
-enum Parent {
-    Local(PostId),
-    /// 他のサーバーの投稿の URI
-    Remote(String),
+    /// 他のサーバーにある返信元の URI
+    remote_parent: Option<String>,
+    /// まだ ID を付けていない投稿では `id` は仮のもので、ID を付けていない返信元は `in_reply_to` に入れない
+    post: Post,
 }
 
 /// 投稿を、まだ保存していない返信元と一緒に保存する
@@ -504,6 +532,9 @@ impl Job for ReceivePost {
             let Some(first) = first.map_err(Failure::new)?? else {
                 return Ok(());
             };
+            if self.boost.is_none() && !server.instance.is_relevant(&first.post).await? {
+                return Ok(());
+            }
             let mut thread = vec![first];
             while thread.len() <= MAX_FETCHED_ANCESTORS
                 && let Some(last) = thread.last()
@@ -521,12 +552,13 @@ impl Job for ReceivePost {
                 }
             }
             // ID は、それぞれの投稿の時刻から作る。保存は、返信元が関わりのある投稿だと分かるように、返信を先にする。
-            for post in &thread {
-                server.reserve_post_id(&post.uri, post.published_at).await?;
+            for received in &thread {
+                let published_at = received.post.published_at;
+                server.reserve_post_id(&received.uri, published_at).await?;
             }
             let mut boost = self.boost;
-            for post in thread {
-                let post = server.identify(post).await?;
+            for received in thread {
+                let post = server.identify(received).await?;
                 let Some(boost) = boost.take() else {
                     server.instance.receive_post(&post).await?;
                     continue;
@@ -538,6 +570,7 @@ impl Job for ReceivePost {
                 };
                 if store.save_activity(&boost.activity, &activity).await? {
                     server.instance.receive_boosted_post(account, &post).await?;
+                    server.perform(&boost.activity, account, &activity).await?;
                 }
             }
             Ok(())

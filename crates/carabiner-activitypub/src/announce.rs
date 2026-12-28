@@ -27,28 +27,32 @@ pub(crate) struct Deliver {
 /// 送る直前に、まだ伝えるべき内容かを確かめる条件
 ///
 /// 再試行を待つ間に取り消したりやり直したりすると、古いアクティビティが相手の新しい状態を壊すことがある。
-/// `id` は、伝える時点で残っているはずのものの ID である。残っていないことを伝えるなら `None` にする。
+/// `id` は、伝える時点で残っているはずのものの ID である。
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 enum Condition {
+    /// 削除と取り消しは、いつでも伝える。伝えないと、相手に残ったものを消す方法がなくなる。
     Always,
+    /// アクティビティの `object` が、今のプロフィールと同じ
+    ProfileIsCurrent,
     PostExists {
         id: i64,
     },
     Follow {
         follower: i64,
         followee: i64,
+        /// フォローが残っていないことを伝えるなら `None`
         id: Option<i64>,
     },
     Reaction {
         account: i64,
         post: i64,
         emoji: Option<String>,
-        id: Option<i64>,
+        id: i64,
     },
     Boost {
         account: i64,
         post: i64,
-        id: Option<i64>,
+        id: i64,
     },
 }
 
@@ -58,8 +62,26 @@ impl Job for Deliver {
 
     async fn call(self, server: Server, _: &dyn Attempt) -> Result<(), JobFailure> {
         let store = &server.client.store;
+        let sender = AccountId::from_i64(self.sender);
+        // 削除したアカウントは見つからないが、削除そのものは伝える
+        let account = store.find_account(sender).await?;
+        let is_removal = matches!(
+            self.condition,
+            Condition::Always | Condition::Follow { id: None, .. }
+        );
+        // 凍結したアカウントのことは伝えないが、消したものは凍結したあとも相手に残さない
+        if !is_removal && account.as_ref().is_some_and(|account| account.suspended) {
+            return Ok(());
+        }
         let is_current = match self.condition {
             Condition::Always => true,
+            Condition::ProfileIsCurrent => match &account {
+                Some(account) => {
+                    let activity: Value = serde_json::from_str(&self.activity)?;
+                    activity["object"] == server.actor_document(account).await?
+                }
+                None => false,
+            },
             Condition::PostExists { id } => {
                 let post = store.find_post(PostId::from_i64(id), None).await?;
                 post.is_some()
@@ -82,21 +104,15 @@ impl Job for Deliver {
                 let account = AccountId::from_i64(account);
                 let emoji = emoji.as_deref().and_then(Emoji::parse);
                 let found = store.find_reaction(account, PostId::from_i64(post), emoji.as_ref());
-                found.await?.map(|reaction| reaction.id.as_i64()) == id
+                found.await?.map(|reaction| reaction.id.as_i64()) == Some(id)
             }
             Condition::Boost { account, post, id } => {
                 let account = AccountId::from_i64(account);
                 let found = store.find_boost(account, PostId::from_i64(post));
-                found.await?.map(|boost| boost.id.as_i64()) == id
+                found.await?.map(|boost| boost.id.as_i64()) == Some(id)
             }
         };
-        let sender = AccountId::from_i64(self.sender);
-        // 削除したアカウントは見つからないが、削除そのものは伝える
-        let is_suspended = store
-            .find_account(sender)
-            .await?
-            .is_some_and(|sender| sender.suspended);
-        if !is_current || is_suspended {
+        if !is_current {
             return Ok(());
         }
 
@@ -250,14 +266,16 @@ impl carabiner_domain::port::Federation for Server {
                         activity["content"] = emoji.into();
                         activity["_misskey_reaction"] = emoji.into();
                     }
-                    if is_cancelled {
+                    let condition = if is_cancelled {
                         activity = self.undo_document(reaction.account, &activity);
-                    }
-                    let condition = Condition::Reaction {
-                        account: reaction.account.as_i64(),
-                        post: reaction.post.as_i64(),
-                        emoji: emoji.map(str::to_owned),
-                        id: (!is_cancelled).then_some(reaction.id.as_i64()),
+                        Condition::Always
+                    } else {
+                        Condition::Reaction {
+                            account: reaction.account.as_i64(),
+                            post: reaction.post.as_i64(),
+                            emoji: emoji.map(str::to_owned),
+                            id: reaction.id.as_i64(),
+                        }
                     };
                     self.deliver(reaction.account, [author.inbox], &activity, condition)
                         .await
@@ -282,13 +300,15 @@ impl carabiner_domain::port::Federation for Server {
                         "to": to,
                         "cc": cc,
                     });
-                    if is_cancelled {
+                    let condition = if is_cancelled {
                         activity = self.undo_document(boost.account, &activity);
-                    }
-                    let condition = Condition::Boost {
-                        account: boost.account.as_i64(),
-                        post: boost.post.as_i64(),
-                        id: (!is_cancelled).then_some(boost.id.as_i64()),
+                        Condition::Always
+                    } else {
+                        Condition::Boost {
+                            account: boost.account.as_i64(),
+                            post: boost.post.as_i64(),
+                            id: boost.id.as_i64(),
+                        }
                     };
                     self.deliver(boost.account, inboxes, &activity, condition)
                         .await
@@ -309,7 +329,7 @@ impl carabiner_domain::port::Federation for Server {
                         "to": [PUBLIC],
                     });
                     let inboxes = self.audience(id, &[]).await?;
-                    self.deliver(id, inboxes, &activity, Condition::Always)
+                    self.deliver(id, inboxes, &activity, Condition::ProfileIsCurrent)
                         .await
                 }
                 Event::AccountDeleted(id) => {

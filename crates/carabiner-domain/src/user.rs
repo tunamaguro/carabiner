@@ -108,16 +108,19 @@ impl crate::Instance {
     }
 
     pub async fn log_in(&self, username: &str, password: &str) -> Result<Token, Error> {
-        let account = match self.local_account(username).await {
-            Ok(account) => account,
-            Err(Error::Rejected(_)) => {
-                // 応答の速さから、ユーザー名があるかどうかがわからないようにする
-                self.ports.password_hasher.hash(password.to_owned()).await?;
-                return Err(Rejection::WrongCredentials.into());
-            }
-            Err(error) => return Err(error),
+        let handle = crate::Handle {
+            username: username.to_owned(),
+            host: None,
+        };
+        let Some(account) = self.ports.store.find_account_by_handle(&handle).await? else {
+            // 応答の速さから、ユーザー名があるかどうかがわからないようにする
+            self.ports.password_hasher.hash(password.to_owned()).await?;
+            return Err(Rejection::WrongCredentials.into());
         };
         let hash = self.verified_hash(account.id, password).await?;
+        if account.suspended {
+            return Err(Rejection::AccountSuspended.into());
+        }
         self.new_session(account.id, &hash).await
     }
 

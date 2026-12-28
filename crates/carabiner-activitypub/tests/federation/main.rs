@@ -73,7 +73,10 @@ impl carabiner_domain::port::Blobs for Unused {
         unimplemented!()
     }
 
-    fn get<'a>(&'a self, _: &'a MediaKey) -> BoxFuture<'a, Result<Option<Vec<u8>>, Failure>> {
+    fn get<'a>(
+        &'a self,
+        _: &'a MediaKey,
+    ) -> BoxFuture<'a, Result<Option<Box<dyn carabiner_domain::port::BlobReader>>, Failure>> {
         unimplemented!()
     }
 
@@ -913,9 +916,15 @@ async fn a_received_reaction_or_boost_can_be_undone_by_its_uri() {
         app.receive(&peer, "alice", &activity).await;
         assert_eq!(count().await, expected, "{activity}");
 
-        let undo = undo(&peer, "alice", activity["id"].clone());
-        app.receive(&peer, "alice", &undo).await;
-        assert_eq!(count().await, (0, 0), "{activity}");
+        // 同じことを別のアクティビティでもう一度していれば、両方を取り消すまで残る
+        let mut again = activity.clone();
+        again["id"] = json!(format!("{}/again", activity["id"].as_str().unwrap()));
+        app.receive(&peer, "alice", &again).await;
+        for (activity, expected) in [(&activity, expected), (&again, (0, 0))] {
+            let undo = undo(&peer, "alice", activity["id"].clone());
+            app.receive(&peer, "alice", &undo).await;
+            assert_eq!(count().await, expected, "{activity}");
+        }
     }
 }
 
@@ -956,8 +965,13 @@ async fn what_a_user_does_to_a_remote_post_is_delivered_to_its_author() {
     let like = peer.wait_for_deliveries(1).await[0].json();
     app.instance.boost(app.bob, post).await.unwrap();
     let boost = peer.wait_for_deliveries(2).await[1].json();
+    // 続けてブーストし直しても、相手が覚えている前のブーストを取り消す
     app.instance.cancel_boost(app.bob, post).await.unwrap();
-    let undo = peer.wait_for_deliveries(3).await[2].json();
+    app.instance.boost(app.bob, post).await.unwrap();
+    let deliveries = peer.wait_for_deliveries(4).await;
+    let undo = deliveries[2..].iter().map(peer::Received::json);
+    let undo = undo.into_iter().find(|activity| activity["type"] == "Undo");
+    let undo = undo.expect("the first boost must be undone");
 
     assert_eq!(
         (&like["type"], &like["object"]),
@@ -965,7 +979,6 @@ async fn what_a_user_does_to_a_remote_post_is_delivered_to_its_author() {
     );
     assert_eq!(boost["type"], "Announce");
     assert_eq!(boost["object"], uri);
-    assert_eq!(undo["type"], "Undo");
     assert_eq!(undo["object"]["id"], boost["id"]);
 }
 
@@ -1088,6 +1101,49 @@ async fn a_blocked_host_is_neither_heard_nor_contacted() {
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(app.look_up(&peer.uri("alice")).await, None);
     assert!(peer.received().is_empty());
+}
+
+#[tokio::test]
+async fn an_account_with_a_handle_on_a_blocked_host_is_refused() {
+    let app = App::new(ORIGIN, true).await;
+    let server = Peer::start().await;
+    let domain = Peer::start().await;
+    server.add_actor("alice");
+    let on_domain = format!("alice@{}", domain.host());
+    let on_server = format!("alice@{}", server.host());
+    server.serve_webfinger(&on_server, &on_domain, &server.uri("alice"));
+    domain.serve_webfinger(&on_domain, &on_domain, &server.uri("alice"));
+    assert!(app.look_up(&server.uri("alice")).await.is_some());
+    let host = Host::parse(domain.host()).unwrap();
+    app.store.block_host(&host).await.unwrap();
+
+    let follow = follow_activity(&server, "alice");
+    let status = app.receive(&server, "alice", &follow).await;
+
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn an_unrelated_post_is_ignored_without_fetching_what_it_answers() {
+    let app = App::start().await;
+    let stranger = Peer::start().await;
+    let third = Peer::start().await;
+    stranger.add_actor("mallory");
+    let note = json!({ "tag": [], "inReplyTo": format!("{}/notes/0", third.origin) });
+    let create = create_activity(&stranger, "mallory", note);
+
+    app.receive(&stranger, "mallory", &create).await;
+    // 先に届いた投稿のジョブが残っていれば、これより前に始まる
+    stranger.add_actor("alice");
+    let note = json!({ "id": format!("{}/notes/2", stranger.origin), "inReplyTo": format!("{}/notes/3", stranger.origin) });
+    let related = create_activity(&stranger, "alice", note);
+    app.receive(&stranger, "alice", &related).await;
+    app.wait_for_received(related["object"]["id"].as_str().unwrap())
+        .await;
+
+    let uri = create["object"]["id"].as_str().unwrap();
+    assert_eq!(app.store.find_post_id(uri).await.unwrap(), None);
+    assert!(third.received().is_empty());
 }
 
 #[tokio::test]

@@ -976,13 +976,24 @@ impl carabiner_domain::port::Posts for SqliteStore {
         &self,
         id: PostId,
         viewer: Option<AccountId>,
+        limit: u32,
     ) -> BoxFuture<'_, Result<Vec<PostView>, Failure>> {
         self.call(move |conn| {
-            let rows = queries::ThreadPostIDs::builder()
+            let ancestors = queries::AncestorIDs::builder()
                 .id(id.as_i64())
+                .max_posts(limit.into())
                 .build()
                 .query_many(conn)?;
-            let ids: Vec<_> = rows.into_iter().map(|row| row.id).collect();
+            let descendants = queries::DescendantIDs::builder()
+                .id(id.as_i64())
+                .max_posts(limit.into())
+                .build()
+                .query_many(conn)?;
+            let ids = crate::merge_thread(
+                ancestors.into_iter().map(|row| row.id),
+                descendants.into_iter().map(|row| row.id),
+                limit,
+            );
             let views = load_views(conn, &ids, viewer, Vec::new())?;
             Ok(views.posts.into_values().collect())
         })
@@ -1330,11 +1341,13 @@ impl carabiner_domain::port::MediaRecords for SqliteStore {
     fn find_media<'a>(
         &'a self,
         key: &'a MediaKey,
+        viewer: Option<AccountId>,
     ) -> BoxFuture<'a, Result<Option<Media>, Failure>> {
         let key = key.clone();
         self.call(move |conn| {
             let row = queries::FindMedia::builder()
                 .key(key.as_str())
+                .viewer_id(viewer.map(AccountId::as_i64))
                 .build()
                 .query_opt(conn)?;
             row.map(|row| {
@@ -1708,17 +1721,19 @@ impl carabiner_activitypub::FederationStore for SqliteStore {
         let uri = uri.to_owned();
         let activity = activity.clone();
         self.call(move |conn| {
+            let account_id = crate::activity_account_id(&activity);
             queries::SaveActivity::builder()
+                .account_id(account_id)
                 .uri(&uri)
-                .account_id(crate::activity_account_id(&activity))
-                .activity(Some(&crate::encode_activity(&activity)?))
+                .activity(&crate::encode_activity(&activity)?)
                 .build()
                 .execute(conn)?;
-            let saved = queries::FindActivity::builder()
+            let saved = queries::IsActivityLive::builder()
+                .account_id(account_id)
                 .uri(&uri)
                 .build()
-                .query_opt(conn)?;
-            Ok(saved.is_some_and(|row| row.activity.is_some()))
+                .query_one(conn)?;
+            Ok(saved.is_live != 0)
         })
     }
 
@@ -1726,31 +1741,42 @@ impl carabiner_activitypub::FederationStore for SqliteStore {
         &'a self,
         uri: &'a str,
         account: AccountId,
+        now: std::time::SystemTime,
     ) -> BoxFuture<'a, Result<Option<ReceivedActivity>, Failure>> {
         let uri = uri.to_owned();
         self.call(move |conn| {
-            let tx = conn.transaction()?;
-            queries::SaveActivity::builder()
-                .uri(&uri)
+            let cancelled = queries::CancelActivity::builder()
                 .account_id(account.as_i64())
-                .activity(None)
-                .build()
-                .execute(&tx)?;
-            let saved = queries::FindActivityOf::builder()
                 .uri(&uri)
-                .account_id(account.as_i64())
+                .now(to_unix_millis(now)?)
                 .build()
-                .query_opt(&tx)?;
-            queries::CancelActivity::builder()
-                .uri(&uri)
+                .query_one(conn)?;
+            let Some(record) = cancelled.activity else {
+                return Ok(None);
+            };
+            let activity = crate::decode_activity(&record)?;
+            let is_repeated = queries::IsActivityRepeated::builder()
                 .account_id(account.as_i64())
+                .activity(&record)
                 .build()
-                .execute(&tx)?;
-            tx.commit()?;
-            saved
-                .and_then(|row| row.activity)
-                .map(|activity| crate::decode_activity(&activity))
-                .transpose()
+                .query_one(conn)?
+                .is_repeated
+                != 0;
+            let is_follow = matches!(activity, ReceivedActivity::Follow { .. });
+            Ok((is_follow || !is_repeated).then_some(activity))
+        })
+    }
+
+    fn forget_cancelled_activities(
+        &self,
+        cancelled_before: std::time::SystemTime,
+    ) -> BoxFuture<'_, Result<(), Failure>> {
+        self.call(move |conn| {
+            queries::DeleteCancelledActivities::builder()
+                .cancelled_before(to_unix_millis(cancelled_before)?)
+                .build()
+                .execute(conn)?;
+            Ok(())
         })
     }
 }

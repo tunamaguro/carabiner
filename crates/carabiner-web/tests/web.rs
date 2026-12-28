@@ -148,6 +148,25 @@ async fn published_image_is_shown_with_its_alternative_text() {
 }
 
 #[tokio::test]
+async fn image_can_be_opened_by_others_only_while_its_post_exists() {
+    let instance = instance().await;
+    let (alice, password) = instance.create_admin("alice").await.unwrap();
+    let mut browser = Browser::logged_in(&instance, "alice", &password).await;
+    browser.compose("散歩", b"\x89PNG picture", "").await;
+    let home = browser.open("/").await.body;
+    let url = home.split("<img src=\"").nth(1).unwrap();
+    let url = url.split('"').next().unwrap();
+    let mut stranger = Browser::new(&instance);
+    assert_eq!(stranger.open(url).await.status, StatusCode::OK);
+
+    let posts = instance.account_timeline(alice.id, None, None, 1).await;
+    let post = posts.unwrap()[0].view.post.id;
+    instance.delete_post(alice.id, post).await.unwrap();
+
+    assert_eq!(stranger.open(url).await.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
 async fn written_html_is_shown_as_text() {
     let instance = instance().await;
     let (_, password) = instance.create_admin("alice").await.unwrap();

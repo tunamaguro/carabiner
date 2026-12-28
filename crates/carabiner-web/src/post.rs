@@ -84,6 +84,9 @@ pub async fn reply_targets(
     Ok(targets)
 }
 
+/// 1 ページで見せる会話の長さの上限
+const MAX_THREAD_POSTS: u32 = 300;
+
 struct Reply<'a> {
     /// 開いている投稿への返信なら 0、その返信なら 1 と数える
     depth: usize,
@@ -93,10 +96,17 @@ struct Reply<'a> {
 pub async fn thread(
     State(app): State<App>,
     Viewer(user): Viewer,
-    Path((handle, id)): Path<(String, i64)>,
+    Path((handle, id)): Path<(String, String)>,
 ) -> Result<Response, PageError> {
-    let id = PostId::from_i64(id);
-    let views = app.instance.thread(id, Some(user.account.id)).await?;
+    if !handle.starts_with('@') {
+        return Err(crate::NO_PAGE);
+    }
+    let id = PostId::from_i64(id.parse().map_err(|_| Rejection::PostNotFound)?);
+    let thread = app
+        .instance
+        .thread(id, Some(user.account.id), MAX_THREAD_POSTS)
+        .await?;
+    let views = thread.posts;
     let focus = views
         .iter()
         .find(|view| view.post.id == id)
@@ -157,7 +167,7 @@ pub async fn thread(
             h1 .heading { "スレッド" }
             section .panel {
                 @if child.post.in_reply_to.is_some_and(|parent| !by_id.contains_key(&parent)) {
-                    p .missing { "この前の投稿は表示できません。削除されたか、このサーバーに届いていないか、見られる人が限られています。" }
+                    p .missing { "この前の投稿は表示できません。削除されたか、このサーバーに届いていないか、見られる人が限られているか、あなたがミュートかブロックをしている人の投稿です。" }
                 }
                 @for view in ancestors {
                     div .linked { (view::post(&user, view, &reply_targets, html! {})) }
@@ -173,6 +183,9 @@ pub async fn thread(
                 }
                 @for Reply { depth, view } in replies {
                     div .reply .(format!("depth{}", depth.min(3))) { (view::post(&user, view, &reply_targets, html! {})) }
+                }
+                @if thread.is_truncated {
+                    p .missing { "会話が長いため、一部だけを表示しています。続きは、返信のページを開くと見られます。" }
                 }
             }
             @if !others.is_empty() {
