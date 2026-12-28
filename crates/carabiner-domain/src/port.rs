@@ -1,7 +1,7 @@
 //! 外側から実装して渡す、外部の仕組みへの入り口
 //!
 //! 保存の操作は、一つの呼び出しの中の変更を、すべて保存するか何も保存しないかのどちらかにする。
-//! [`Effects`] を受け取る操作は、変更と一緒に出来事と通知を保存する。変更しなかったときは、どちらも保存しない。
+//! [`Effects`] を受け取る操作は、変更と一緒に出来事、通知、メールを保存する。変更しなかったときは、どれも保存しない。
 //! 通知のうち、宛先がこのインスタンスの利用者でないものと、宛先と `actor` が同じものは保存しない。
 
 use crate::{
@@ -13,10 +13,12 @@ use crate::{
 pub trait Store:
     Accounts
     + Users
+    + Applications
     + Follows
     + Posts
     + Reactions
     + Boosts
+    + Bookmarks
     + Notifications
     + Restrictions
     + MediaRecords
@@ -27,10 +29,12 @@ pub trait Store:
 impl<T> Store for T where
     T: Accounts
         + Users
+        + Applications
         + Follows
         + Posts
         + Reactions
         + Boosts
+        + Bookmarks
         + Notifications
         + Restrictions
         + MediaRecords
@@ -57,7 +61,7 @@ pub trait Accounts: Send + Sync {
         viewer: Option<AccountId>,
     ) -> BoxFuture<'_, Result<Option<crate::AccountView>, Failure>>;
 
-    /// 表示名、自己紹介、アイコン、承認の要否だけを `account` の内容に置き換える
+    /// 表示名、自己紹介、アイコン、承認の要否、ログインしていない人に見せる範囲だけを `account` の内容に置き換える
     fn update_profile<'a>(
         &'a self,
         account: &'a Account,
@@ -73,7 +77,7 @@ pub trait Accounts: Send + Sync {
         effects: Effects,
     ) -> BoxFuture<'_, Result<(), Failure>>;
 
-    /// アカウントの投稿、フォロー、リアクション、ブースト、通知、制限を消し、プロフィールを空にする
+    /// アカウントの投稿、フォロー、リアクション、ブースト、ブックマーク、通知、制限を消し、プロフィールを空にする
     ///
     /// アップロードしたファイルの記録は、[`MediaRecords::unused_media`] が返すように残す。二度呼んでもよい。
     fn purge_account(&self, id: AccountId) -> BoxFuture<'_, Result<(), Failure>>;
@@ -83,7 +87,13 @@ pub trait Accounts: Send + Sync {
 ///
 /// トークンは、保存した内容が漏れても使えないように、元に戻せない形に変えて保存する。
 pub trait Users: Send + Sync {
-    /// 利用者とそのアカウントを加える。ユーザー名が使用中か、削除したアカウントのものなら、何もせずに `false` を返す。
+    /// ユーザー名が使用中か、削除したアカウントのものか
+    fn is_username_used<'a>(
+        &'a self,
+        username: &'a crate::Username,
+    ) -> BoxFuture<'a, Result<bool, Failure>>;
+
+    /// 利用者とそのアカウントを加える。[使えないユーザー名](Self::is_username_used)なら、何もせずに `false` を返す。
     fn insert_user<'a>(
         &'a self,
         account: &'a Account,
@@ -105,7 +115,20 @@ pub trait Users: Send + Sync {
 
     fn set_role(&self, id: AccountId, role: crate::Role) -> BoxFuture<'_, Result<(), Failure>>;
 
-    /// ハッシュを置き換え、利用者のログインをすべて消す
+    /// パスワードを受け取った時刻を `now` にし、間違えた回数を 1 増やす
+    ///
+    /// 間違えた回数が `failed_logins` から変わっていれば、何もせずに `false` を返す。
+    fn count_failed_login(
+        &self,
+        id: AccountId,
+        failed_logins: u32,
+        now: std::time::SystemTime,
+    ) -> BoxFuture<'_, Result<bool, Failure>>;
+
+    /// 間違えた回数を 0 に戻す
+    fn clear_failed_logins(&self, id: AccountId) -> BoxFuture<'_, Result<(), Failure>>;
+
+    /// ハッシュを置き換え、間違えた回数を 0 に戻し、利用者のログインをすべて消す
     fn set_password_hash<'a>(
         &'a self,
         id: AccountId,
@@ -149,6 +172,55 @@ pub trait Users: Send + Sync {
     fn delete_expired(&self, now: std::time::SystemTime) -> BoxFuture<'_, Result<(), Failure>>;
 }
 
+/// 登録の申請
+pub trait Applications: Send + Sync {
+    /// 申請を、まだメールアドレスを確かめていないものとして加える
+    ///
+    /// 同じメールアドレスの申請があれば、何もせずに `false` を返す。`token` は、元に戻せない形に変えて保存する。
+    fn insert_application<'a>(
+        &'a self,
+        application: &'a crate::Application,
+        token: &'a Token,
+        effects: Effects,
+    ) -> BoxFuture<'a, Result<bool, Failure>>;
+
+    /// メールアドレスを確かめた申請も返す
+    fn find_application_by_token<'a>(
+        &'a self,
+        token: &'a Token,
+    ) -> BoxFuture<'a, Result<Option<crate::Application>, Failure>>;
+
+    /// メールアドレスを確かめたことにする
+    fn confirm_application(&self, id: crate::ApplicationId) -> BoxFuture<'_, Result<(), Failure>>;
+
+    /// メールアドレスを確かめた申請を、ID の小さい順に返す
+    fn list_applications(&self) -> BoxFuture<'_, Result<Vec<crate::Application>, Failure>>;
+
+    /// 申請を消して、利用者とそのアカウントを加える
+    ///
+    /// [使えないユーザー名](Users::is_username_used)か、申請がなければ、何もせずに `false` を返す。
+    fn insert_applied_user<'a>(
+        &'a self,
+        account: &'a Account,
+        user: &'a crate::User,
+        application: crate::ApplicationId,
+        effects: Effects,
+    ) -> BoxFuture<'a, Result<bool, Failure>>;
+
+    /// 申請を消す。なければ何もしない。
+    fn delete_application(
+        &self,
+        id: crate::ApplicationId,
+        effects: Effects,
+    ) -> BoxFuture<'_, Result<(), Failure>>;
+
+    /// `applied_before` より前に申請して、まだメールアドレスを確かめていない申請を消す
+    fn delete_unconfirmed_applications(
+        &self,
+        applied_before: std::time::SystemTime,
+    ) -> BoxFuture<'_, Result<(), Failure>>;
+}
+
 pub trait Follows: Send + Sync {
     fn find_follow(
         &self,
@@ -178,8 +250,39 @@ pub trait Follows: Send + Sync {
         effects: Effects,
     ) -> BoxFuture<'a, Result<bool, Failure>>;
 
-    /// フォローを承認済みにする。フォローがなければ何もしない。
-    fn accept_follow(&self, id: crate::FollowId) -> BoxFuture<'_, Result<(), Failure>>;
+    /// フォローを承認済みにする。承認待ちのフォローがなければ何もしない。
+    fn accept_follow(
+        &self,
+        id: crate::FollowId,
+        effects: Effects,
+    ) -> BoxFuture<'_, Result<(), Failure>>;
+
+    /// `account` への承認待ちのフォローを、ID の小さい順に返す。凍結か削除したアカウントからのものは含まない。
+    fn list_follow_requests(
+        &self,
+        account: AccountId,
+        limit: u32,
+    ) -> BoxFuture<'_, Result<Vec<crate::FollowEntry>, Failure>>;
+
+    /// `account` のフォロワーを、フォローの ID の大きい順に返す
+    ///
+    /// 承認待ちと、凍結か削除したアカウントと、連合を遮断したホストのアカウントは含まない。
+    fn list_followers(
+        &self,
+        account: AccountId,
+        before: Option<crate::FollowId>,
+        limit: u32,
+    ) -> BoxFuture<'_, Result<Vec<crate::FollowEntry>, Failure>>;
+
+    /// `account` がフォローしているアカウントを、フォローの ID の大きい順に返す
+    ///
+    /// 含まないものは、[`list_followers`](Self::list_followers) と同じである。
+    fn list_following(
+        &self,
+        account: AccountId,
+        before: Option<crate::FollowId>,
+        limit: u32,
+    ) -> BoxFuture<'_, Result<Vec<crate::FollowEntry>, Failure>>;
 
     /// フォローと、その通知を消す。フォローがなければ何もしない。
     fn delete_follow(
@@ -204,7 +307,16 @@ pub trait Posts: Send + Sync {
         effects: Effects,
     ) -> BoxFuture<'a, Result<bool, Failure>>;
 
-    /// 投稿と、それに付いたリアクション、ブースト、通知を消す。投稿がなければ何もしない。
+    /// 注意書き、本文、メンション、添付、[`Post::is_partial`]、編集した時刻だけを `post` の内容に置き換える
+    ///
+    /// 投稿がないか、保存されている編集の時刻が `post` と同じかそれより新しければ、何もしない。
+    fn update_post<'a>(
+        &'a self,
+        post: &'a Post,
+        effects: Effects,
+    ) -> BoxFuture<'a, Result<(), Failure>>;
+
+    /// 投稿と、それに付いたリアクション、ブースト、ブックマーク、通知を消す。投稿がなければ何もしない。
     fn delete_post(&self, id: PostId, effects: Effects) -> BoxFuture<'_, Result<(), Failure>>;
 
     /// 他のサーバーの `author` の投稿を、付いたものと一緒に消し、消した ID を覚える
@@ -261,6 +373,17 @@ pub trait Posts: Send + Sync {
         limit: u32,
     ) -> BoxFuture<'_, Result<Vec<crate::TimelineEntry>, Failure>>;
 
+    /// このインスタンスのアカウントの、公開範囲が [`Public`](crate::Visibility::Public) の投稿を、位置の大きい順に返す
+    ///
+    /// 投稿者を `viewer` がブロックかミュートしている投稿と、
+    /// [`PostView::is_visible_to`](crate::PostView::is_visible_to) が成り立たない投稿は含まない。
+    fn local_timeline(
+        &self,
+        viewer: AccountId,
+        before: Option<Position>,
+        limit: u32,
+    ) -> BoxFuture<'_, Result<Vec<crate::TimelineEntry>, Failure>>;
+
     /// `account` の投稿とブーストを、位置の大きい順に返す
     ///
     /// [`PostView::is_visible_to`](crate::PostView::is_visible_to) が成り立たない投稿は含まない。
@@ -304,6 +427,8 @@ pub trait Boosts: Send + Sync {
     ) -> BoxFuture<'_, Result<Option<crate::Boost>, Failure>>;
 
     /// 同じアカウントが同じ投稿をブーストしているか、投稿がないか、アカウントが削除済みなら何もしない
+    ///
+    /// 公開範囲を[絞った](crate::Visibility::is_open)投稿のブーストは渡されない。
     fn insert_boost<'a>(
         &'a self,
         boost: &'a crate::Boost,
@@ -318,7 +443,38 @@ pub trait Boosts: Send + Sync {
     ) -> BoxFuture<'_, Result<(), Failure>>;
 }
 
+pub trait Bookmarks: Send + Sync {
+    /// 同じ投稿をブックマークしているか、投稿がなければ何もしない
+    fn insert_bookmark<'a>(
+        &'a self,
+        bookmark: &'a crate::Bookmark,
+    ) -> BoxFuture<'a, Result<(), Failure>>;
+
+    fn delete_bookmark(
+        &self,
+        account: AccountId,
+        post: PostId,
+    ) -> BoxFuture<'_, Result<(), Failure>>;
+
+    /// `account` がブックマークした投稿を、ブックマークの ID の大きい順に返す。項目の位置は、ブックマークの ID である。
+    ///
+    /// [`PostView::is_visible_to`](crate::PostView::is_visible_to) が成り立たない投稿は含まない。
+    fn bookmarks(
+        &self,
+        account: AccountId,
+        before: Option<Position>,
+        limit: u32,
+    ) -> BoxFuture<'_, Result<Vec<crate::TimelineEntry>, Failure>>;
+}
+
 pub trait Notifications: Send + Sync {
+    /// 利用者が見た最も新しい通知を `latest` にする。すでに見た通知より古ければ何もしない。
+    fn mark_notifications_read(
+        &self,
+        recipient: AccountId,
+        latest: crate::NotificationId,
+    ) -> BoxFuture<'_, Result<(), Failure>>;
+
     /// `recipient` への通知を、ID の大きい順に返す
     ///
     /// 次のアカウントがした通知は含まない。`recipient` がブロックかミュートしているアカウント、凍結か削除したアカウント、
@@ -357,6 +513,24 @@ pub trait Restrictions: Send + Sync {
         account: AccountId,
     ) -> BoxFuture<'_, Result<Vec<crate::Restriction>, Failure>>;
 
+    /// 同じ言葉がすでにあれば何もしない
+    fn insert_muted_word<'a>(
+        &'a self,
+        account: AccountId,
+        word: &'a crate::MutedWord,
+    ) -> BoxFuture<'a, Result<(), Failure>>;
+
+    fn delete_muted_word<'a>(
+        &'a self,
+        account: AccountId,
+        word: &'a crate::MutedWord,
+    ) -> BoxFuture<'a, Result<(), Failure>>;
+
+    fn muted_words(
+        &self,
+        account: AccountId,
+    ) -> BoxFuture<'_, Result<Vec<crate::MutedWord>, Failure>>;
+
     /// どちらかが、もう一方をアカウントかホストでブロックしているか
     fn is_blocked_between(
         &self,
@@ -366,7 +540,15 @@ pub trait Restrictions: Send + Sync {
 }
 
 pub trait MediaRecords: Send + Sync {
-    fn insert_media<'a>(&'a self, media: &'a crate::Media) -> BoxFuture<'a, Result<(), Failure>>;
+    /// 持ち主のファイルの大きさの合計が `max_total` を超えるなら、何もせずに `false` を返す
+    fn insert_media<'a>(
+        &'a self,
+        media: &'a crate::Media,
+        max_total: Option<u64>,
+    ) -> BoxFuture<'a, Result<bool, Failure>>;
+
+    /// 持ち主のファイルの大きさの合計
+    fn total_upload_bytes(&self, owner: AccountId) -> BoxFuture<'_, Result<u64, Failure>>;
 
     /// 投稿にもアイコンにも使われていないファイルは、`viewer` がアップロードしたものだけを返す
     fn find_media<'a>(
@@ -389,13 +571,16 @@ pub trait Administration: Send + Sync {
     /// 保存していなければ、既定の設定を返す
     fn settings(&self) -> BoxFuture<'_, Result<crate::Settings, Failure>>;
 
-    fn save_settings(&self, settings: crate::Settings) -> BoxFuture<'_, Result<(), Failure>>;
+    fn save_settings<'a>(
+        &'a self,
+        settings: &'a crate::Settings,
+    ) -> BoxFuture<'a, Result<(), Failure>>;
 
     /// 凍結するときは、利用者のログインと、使われていない招待もすべて消す
     fn set_suspended(&self, id: AccountId, suspended: bool) -> BoxFuture<'_, Result<(), Failure>>;
 
-    /// 凍結したアカウントも含めて、ユーザー名の順に返す
-    fn list_local_accounts(&self) -> BoxFuture<'_, Result<Vec<Account>, Failure>>;
+    /// 凍結した利用者も含めて、ユーザー名の順に返す
+    fn list_local_users(&self) -> BoxFuture<'_, Result<Vec<crate::LocalUser>, Failure>>;
 
     /// 遮断するホストを加え、そのホストのアカウントとのフォローをすべて消す
     fn block_host<'a>(&'a self, host: &'a Host) -> BoxFuture<'a, Result<(), Failure>>;
@@ -403,6 +588,13 @@ pub trait Administration: Send + Sync {
     fn unblock_host<'a>(&'a self, host: &'a Host) -> BoxFuture<'a, Result<(), Failure>>;
 
     fn blocked_hosts(&self) -> BoxFuture<'_, Result<Vec<Host>, Failure>>;
+
+    /// 許可リストに加える。フォローなどは変えない。
+    fn allow_host<'a>(&'a self, host: &'a Host) -> BoxFuture<'a, Result<(), Failure>>;
+
+    fn disallow_host<'a>(&'a self, host: &'a Host) -> BoxFuture<'a, Result<(), Failure>>;
+
+    fn allowed_hosts(&self) -> BoxFuture<'_, Result<Vec<Host>, Failure>>;
 }
 
 /// 他のサーバーのアカウントを探す
@@ -422,9 +614,15 @@ pub trait Federation: Send + Sync {
     fn announce(&self, event: Event) -> BoxFuture<'_, Result<(), Failure>>;
 }
 
+/// メールを送る
+pub trait Mailer: Send + Sync {
+    /// 送信先に渡せたら成功とする。相手に届いたかはわからない。
+    fn send<'a>(&'a self, mail: &'a crate::Mail) -> BoxFuture<'a, Result<(), Failure>>;
+}
+
 /// アップロードされたファイルを、公開してよい内容にする
 pub trait MediaCleaner: Send + Sync {
-    /// 位置情報などの EXIF を取り除く。画像の見た目の向きは変えない。
+    /// 撮影した場所などの情報を取り除く。見た目の向きは変えない。
     ///
     /// 受け付ける形式でなければ `None` を返す。
     fn clean(&self, bytes: Vec<u8>) -> BoxFuture<'_, Result<Option<crate::CleanMedia>, Failure>>;
@@ -434,9 +632,11 @@ pub trait MediaCleaner: Send + Sync {
 pub trait Blobs: Send + Sync {
     fn put<'a>(&'a self, key: &'a MediaKey, bytes: Vec<u8>) -> BoxFuture<'a, Result<(), Failure>>;
 
+    /// `range` のバイトを読み始める。`range` は空ではなく、ファイルの大きさを超えない。
     fn get<'a>(
         &'a self,
         key: &'a MediaKey,
+        range: std::ops::Range<u64>,
     ) -> BoxFuture<'a, Result<Option<Box<dyn BlobReader>>, Failure>>;
 
     /// なければ何もしない

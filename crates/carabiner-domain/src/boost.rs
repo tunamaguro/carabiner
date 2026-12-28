@@ -1,6 +1,4 @@
-use crate::{
-    AccountId, Effects, Error, Event, NotificationKind, Post, PostId, Rejection, Visibility,
-};
+use crate::{AccountId, Effects, Error, Event, NotificationKind, Post, PostId, Rejection};
 
 crate::define_id! {
     /// ブーストの ID。取り消してブーストし直すと新しくなる。
@@ -19,7 +17,7 @@ impl crate::Instance {
     /// このインスタンスの `account` が、投稿をブーストする。すでにブーストしていれば何もしない。
     pub async fn boost(&self, account: AccountId, post: PostId) -> Result<(), Error> {
         let view = self.view_post(post, Some(account)).await?;
-        if view.post.visibility == Visibility::Followers {
+        if !view.post.visibility.is_open() {
             return Err(Rejection::CannotBoost.into());
         }
         let boost = Boost {
@@ -34,6 +32,7 @@ impl crate::Instance {
                 account,
                 NotificationKind::Boosted(post),
             )],
+            ..Effects::default()
         };
         self.ports.store.insert_boost(&boost, effects).await?;
         Ok(())
@@ -59,7 +58,7 @@ impl crate::Instance {
         let Some(view) = self.ports.store.find_post(post, Some(account)).await? else {
             return Ok(false);
         };
-        if view.post.visibility == Visibility::Followers || !view.is_visible_to(Some(account)) {
+        if !view.post.visibility.is_open() || !view.is_visible_to(Some(account)) {
             return Ok(true);
         }
         let boost = Boost {
@@ -83,11 +82,9 @@ impl crate::Instance {
     ///
     /// `account` にこのインスタンスのフォロワーがいなければ、投稿もブーストも保存しない。
     pub async fn receive_boosted_post(&self, account: AccountId, post: &Post) -> Result<(), Error> {
-        if self.ports.store.has_local_followers(account).await?
-            && post.visibility != Visibility::Followers
-        {
+        if self.ports.store.has_local_followers(account).await? && post.visibility.is_open() {
             let effects = Effects {
-                notifications: self.notify_mentioned(post),
+                notifications: self.notify_mentioned(post, &[]),
                 ..Effects::default()
             };
             self.ports.store.insert_post(post, effects).await?;

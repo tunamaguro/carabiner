@@ -15,7 +15,14 @@ pub enum Rejection {
     PasswordTooShort,
     WrongCredentials,
     AccountSuspended,
+    TooManyAttempts,
     InviteUnusable,
+    RegistrationClosed,
+    InvalidEmailAddress,
+    AlreadyApplied,
+    ApplicationNotFound,
+    MailNotConfigured,
+    MessageTooLong,
     NotPermitted,
     AccountNotFound,
     PostNotFound,
@@ -32,8 +39,10 @@ pub enum Rejection {
     CannotSuspendSelf,
     MediaNotFound,
     MediaTooLarge,
+    StorageFull,
     UnsupportedMedia,
     InvalidHost,
+    InvalidWord,
 }
 
 /// 外部の仕組みの失敗。原因は `source()` でたどれる。
@@ -70,11 +79,20 @@ impl std::fmt::Display for Rejection {
             Self::WrongCredentials => "the username or the password is wrong",
             Self::AccountSuspended => "the account is suspended",
             Self::InviteUnusable => "the invite does not exist, has expired, or was already used",
+            Self::TooManyAttempts => "too many wrong passwords, try again later",
+            Self::RegistrationClosed => "this server does not accept this kind of registration",
+            Self::InvalidEmailAddress => "the email address is not valid",
+            Self::AlreadyApplied => "there is already an application with this email address",
+            Self::ApplicationNotFound => "the application does not exist or has expired",
+            Self::MailNotConfigured => "this server is not configured to send mail",
+            Self::MessageTooLong => "the text is too long",
             Self::NotPermitted => "the user is not permitted to do this",
             Self::AccountNotFound => "the account does not exist",
             Self::PostNotFound => "the post does not exist",
             Self::EmptyPost => "a post must have a text or an attachment",
-            Self::PostTooLong => "a post must not be longer than 5000 characters",
+            Self::PostTooLong => {
+                "a post must not be longer than 5000 characters, including its warning"
+            }
             Self::TooManyAttachments => "a post must not have more than 4 attachments",
             Self::DescriptionTooLong => "a description must not be longer than 1500 characters",
             Self::DisplayNameTooLong => "a display name must not be longer than 50 characters",
@@ -86,8 +104,10 @@ impl std::fmt::Display for Rejection {
             Self::CannotSuspendSelf => "an administrator cannot suspend their own account",
             Self::MediaNotFound => "the uploaded file does not exist",
             Self::MediaTooLarge => "the file is larger than the limit of this server",
-            Self::UnsupportedMedia => "the file is not an image that this server can handle",
+            Self::StorageFull => "the user has no storage left for the file",
+            Self::UnsupportedMedia => "the file is not of a kind that can be used here",
             Self::InvalidHost => "the host name is not valid",
+            Self::InvalidWord => "a muted word must be 1 to 100 characters",
         })
     }
 }

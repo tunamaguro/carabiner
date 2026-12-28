@@ -22,6 +22,31 @@ pub enum RestrictionKind {
     Block,
 }
 
+/// 利用者が見たくない言葉。大文字と小文字を区別しない。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MutedWord(String);
+
+impl MutedWord {
+    pub fn parse(word: &str) -> Result<Self, Rejection> {
+        let word = word.trim().to_lowercase();
+        if !(1..=100).contains(&word.chars().count()) {
+            return Err(Rejection::InvalidWord);
+        }
+        Ok(Self(word))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// `viewer` に `post` を見せないか。自分の投稿は、いつでも見せる。
+    pub(crate) fn hides(&self, viewer: AccountId, post: &crate::Post) -> bool {
+        let is_in = |text: &str| text.to_lowercase().contains(&self.0);
+        post.author != viewer
+            && (is_in(post.body.text()) || post.warning.as_deref().is_some_and(is_in))
+    }
+}
+
 impl crate::Instance {
     /// 利用者 `account` が、相手をブロックかミュートする。すでに同じ制限があれば何もしない。
     pub async fn restrict(
@@ -70,6 +95,19 @@ impl crate::Instance {
             .store
             .delete_restriction(account, restriction)
             .await?)
+    }
+
+    /// 言葉をミュートする。その言葉を本文か注意書きに含む投稿は、一覧、スレッド、通知に出なくなる。
+    pub async fn mute_word(&self, account: AccountId, word: &MutedWord) -> Result<(), Error> {
+        Ok(self.ports.store.insert_muted_word(account, word).await?)
+    }
+
+    pub async fn unmute_word(&self, account: AccountId, word: &MutedWord) -> Result<(), Error> {
+        Ok(self.ports.store.delete_muted_word(account, word).await?)
+    }
+
+    pub async fn muted_words(&self, account: AccountId) -> Result<Vec<MutedWord>, Error> {
+        Ok(self.ports.store.muted_words(account).await?)
     }
 
     pub async fn restrictions(&self, account: AccountId) -> Result<Vec<Restriction>, Error> {

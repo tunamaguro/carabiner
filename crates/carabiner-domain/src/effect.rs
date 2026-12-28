@@ -5,6 +5,8 @@ use crate::{AccountId, Follow, PostId};
 pub struct Effects {
     pub events: Vec<Event>,
     pub notifications: Vec<Notification>,
+    /// 送信先に渡せるまで、保存先が責任を持って送り直すメール
+    pub mails: Vec<crate::Mail>,
 }
 
 /// 他のサーバーに伝えることがあるかもしれない出来事
@@ -14,10 +16,12 @@ pub struct Effects {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     PostPublished(PostId),
+    PostEdited(PostId),
     /// 投稿はもう残っていないので、伝える相手を決めるのに要るものを持つ
     PostDeleted {
         id: PostId,
         author: AccountId,
+        visibility: crate::Visibility,
         /// メンションされたか、返信、リアクション、ブーストをしたアカウント
         involved: Vec<AccountId>,
     },
@@ -68,6 +72,15 @@ pub struct NotificationView {
     pub post: Option<crate::PostView>,
 }
 
+/// 新しい順に並ぶ通知の、ひと続きの部分
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotificationPage {
+    /// ミュートした言葉を含む投稿についての通知を除くので、求めた件数より少ないことがある
+    pub notifications: Vec<NotificationView>,
+    /// より古い通知が残っていれば、続きを求めるときに `before` に渡す ID
+    pub next: Option<NotificationId>,
+}
+
 impl crate::Instance {
     /// `recipient` への通知を新しい順に返す。`before` を渡すと、それより古い通知だけを返す。
     pub async fn notifications(
@@ -75,12 +88,37 @@ impl crate::Instance {
         recipient: AccountId,
         before: Option<NotificationId>,
         limit: u32,
-    ) -> Result<Vec<NotificationView>, crate::Error> {
-        Ok(self
-            .ports
-            .store
-            .list_notifications(recipient, before, limit)
-            .await?)
+    ) -> Result<NotificationPage, crate::Error> {
+        let store = &self.ports.store;
+        let mut notifications = store
+            .list_notifications(recipient, before, limit + 1)
+            .await?;
+        let has_older = notifications.len() > limit as usize;
+        notifications.truncate(limit as usize);
+        let last = notifications.last().filter(|_| has_older);
+        let next = last.map(|view| view.notification.id);
+        let muted_words = store.muted_words(recipient).await?;
+        notifications.retain(|view| {
+            view.post.as_ref().is_none_or(|view| {
+                !muted_words
+                    .iter()
+                    .any(|word| word.hides(recipient, &view.post))
+            })
+        });
+        Ok(NotificationPage {
+            notifications,
+            next,
+        })
+    }
+
+    /// `latest` までの通知を、見たことにする
+    pub async fn mark_notifications_read(
+        &self,
+        recipient: AccountId,
+        latest: NotificationId,
+    ) -> Result<(), crate::Error> {
+        let store = &self.ports.store;
+        Ok(store.mark_notifications_read(recipient, latest).await?)
     }
 
     pub(crate) fn notification(

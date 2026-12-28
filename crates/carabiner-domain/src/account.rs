@@ -138,10 +138,20 @@ pub struct Account {
     pub avatar: Option<Avatar>,
     /// フォローに承認が必要か
     pub approves_followers: bool,
-    /// 管理者が凍結しているか
+    pub shown_to_visitors: VisitorAccess,
+    /// 管理者かモデレーターが凍結しているか
     pub suspended: bool,
     /// 他のサーバーにあるプロフィールのページ。このインスタンスのアカウントなら `None`。
     pub origin_url: Option<crate::WebUrl>,
+}
+
+/// ログインしていない人に見せる、自分の投稿の範囲
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum VisitorAccess {
+    #[default]
+    PublicOnly,
+    PublicAndUnlisted,
+    Nothing,
 }
 
 impl Account {
@@ -184,6 +194,8 @@ pub struct ProfileChange {
     pub display_name: String,
     pub bio: String,
     pub avatar: AvatarChange,
+    pub approves_followers: bool,
+    pub shown_to_visitors: VisitorAccess,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -281,9 +293,15 @@ impl crate::Instance {
             AvatarChange::Keep => {}
             AvatarChange::Remove => account.avatar = None,
             AvatarChange::Set(key) => {
-                account.avatar = Some(Avatar::Stored(self.owned_media(account.id, &key).await?));
+                let file = self.owned_media(account.id, &key).await?;
+                if file.format.kind() != crate::AttachmentKind::Image {
+                    return Err(crate::Rejection::UnsupportedMedia.into());
+                }
+                account.avatar = Some(Avatar::Stored(file));
             }
         }
+        account.approves_followers = change.approves_followers;
+        account.shown_to_visitors = change.shown_to_visitors;
         let effects = crate::Effects {
             events: vec![crate::Event::ProfileUpdated(account.id)],
             ..crate::Effects::default()

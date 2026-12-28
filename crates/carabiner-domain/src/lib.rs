@@ -8,42 +8,50 @@
 mod account;
 pub use account::{
     Account, AccountId, AccountQuery, AccountView, Avatar, AvatarChange, Handle, Host,
-    ProfileChange, Relationship, Username,
+    ProfileChange, Relationship, Username, VisitorAccess,
 };
 mod admin;
-pub use admin::Settings;
+pub use admin::{LocalUser, Settings, federates_with};
+mod bookmark;
+pub use bookmark::{Bookmark, BookmarkId};
 mod boost;
 pub use boost::{Boost, BoostId};
 mod effect;
 pub use effect::{
-    Effects, Event, Notification, NotificationId, NotificationKind, NotificationView,
+    Effects, Event, Notification, NotificationId, NotificationKind, NotificationPage,
+    NotificationView,
 };
 mod error;
 pub use error::{Error, Failure, Rejection};
 mod follow;
-pub use follow::{Follow, FollowId, FollowState};
+pub use follow::{Follow, FollowEntry, FollowId, FollowList, FollowState};
 mod instance;
 pub use instance::{Instance, Ports};
 mod media;
 pub use media::{
-    Attachment, AttachmentKind, CleanMedia, Media, MediaFormat, MediaKey, OpenedMedia, StoredMedia,
+    Attachment, AttachmentKind, CleanMedia, Media, MediaFormat, MediaKey, StoredMedia,
 };
 pub mod port;
 mod post;
 pub use post::{
-    AuthorRelation, Draft, DraftAttachment, Post, PostId, PostView, ReactionCount, Thread,
+    AuthorRelation, Draft, DraftAttachment, Edit, Post, PostId, PostView, ReactionCount, Thread,
     Visibility,
 };
 mod reaction;
 pub use reaction::{Emoji, Reaction, ReactionId};
+mod registration;
+pub use registration::{
+    Application, ApplicationForm, ApplicationId, Confirmed, EmailAddress, Mail, MailContent,
+    RegistrationMode,
+};
 mod restriction;
-pub use restriction::{Restriction, RestrictionKind, RestrictionTarget};
+pub use restriction::{MutedWord, Restriction, RestrictionKind, RestrictionTarget};
 mod text;
 pub use text::{RichText, Span, SpanKind, WebUrl};
 mod timeline;
-pub use timeline::{Position, TimelineEntry};
+pub use timeline::{Position, Timeline, TimelineEntry};
 mod user;
-pub use user::{CurrentUser, Invite, Role, Session, Token, User};
+pub use user::{CurrentUser, Invite, News, Role, Session, Token, User};
 
 type BoxFuture<'a, T> = std::pin::Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 

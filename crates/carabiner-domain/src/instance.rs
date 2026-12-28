@@ -20,6 +20,8 @@ pub struct Ports {
     pub directory: Arc<dyn port::Directory>,
     pub media_cleaner: Arc<dyn port::MediaCleaner>,
     pub blobs: Arc<dyn port::Blobs>,
+    /// `None` なら、メールの要る登録方式を選べない
+    pub mailer: Option<Arc<dyn port::Mailer>>,
     pub password_hasher: Arc<dyn port::PasswordHasher>,
     pub clock: Arc<dyn port::Clock>,
     pub random: Arc<dyn port::Random>,

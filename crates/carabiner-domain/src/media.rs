@@ -31,6 +31,21 @@ pub enum MediaFormat {
     Png,
     Gif,
     WebP,
+    Mp4,
+    WebM,
+    Mp3,
+    M4a,
+    Ogg,
+}
+
+impl MediaFormat {
+    pub fn kind(self) -> AttachmentKind {
+        match self {
+            Self::Jpeg | Self::Png | Self::Gif | Self::WebP => AttachmentKind::Image,
+            Self::Mp4 | Self::WebM => AttachmentKind::Video,
+            Self::Mp3 | Self::M4a | Self::Ogg => AttachmentKind::Audio,
+        }
+    }
 }
 
 /// このサーバーに保存したファイル
@@ -54,12 +69,6 @@ pub struct Media {
 pub struct CleanMedia {
     pub format: MediaFormat,
     pub bytes: Vec<u8>,
-}
-
-/// 読み始められるファイル
-pub struct OpenedMedia {
-    pub format: MediaFormat,
-    pub content: Box<dyn crate::port::BlobReader>,
 }
 
 /// 投稿に付いたファイル
@@ -89,8 +98,8 @@ pub enum AttachmentKind {
 impl crate::Instance {
     /// ファイルを受け取って保存する。1 日以内に投稿かプロフィールに使わなければ、使えなくなり、やがて消える。
     pub async fn upload(&self, owner: AccountId, bytes: Vec<u8>) -> Result<StoredMedia, Error> {
-        let limit = self.ports.store.settings().await?.max_upload_bytes;
-        if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > limit {
+        let settings = self.ports.store.settings().await?;
+        if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > settings.max_upload_bytes {
             return Err(Rejection::MediaTooLarge.into());
         }
         let clean = self
@@ -109,7 +118,10 @@ impl crate::Instance {
             uploaded_at: self.ports.clock.now(),
         };
         // 途中で止まっても消し残しが出ないように、記録を先に保存する
-        self.ports.store.insert_media(&media).await?;
+        let max_total = settings.max_total_upload_bytes;
+        if !self.ports.store.insert_media(&media, max_total).await? {
+            return Err(Rejection::StorageFull.into());
+        }
         self.ports.blobs.put(&media.file.key, clean.bytes).await?;
         Ok(media.file)
     }
@@ -130,14 +142,10 @@ impl crate::Instance {
             .ok_or(Rejection::MediaNotFound.into())
     }
 
-    /// 保存したファイルを開く。凍結か削除したアカウントのファイルは開けない。
+    /// 保存したファイルを探す。凍結か削除したアカウントのファイルは見つからない。
     ///
-    /// 投稿にもプロフィールにも使っていないファイルは、アップロードした本人だけが開ける。
-    pub async fn media(
-        &self,
-        key: &MediaKey,
-        viewer: Option<AccountId>,
-    ) -> Result<OpenedMedia, Error> {
+    /// 投稿にもプロフィールにも使っていないファイルは、アップロードした本人だけが見つけられる。
+    pub async fn media(&self, key: &MediaKey, viewer: Option<AccountId>) -> Result<Media, Error> {
         let media = self
             .ports
             .store
@@ -147,22 +155,32 @@ impl crate::Instance {
         if self.account(media.owner).await.is_err() {
             return Err(Rejection::MediaNotFound.into());
         }
-        let content = self
-            .ports
-            .blobs
-            .get(key)
-            .await?
-            .ok_or(Rejection::MediaNotFound)?;
-        Ok(OpenedMedia {
-            format: media.file.format,
-            content,
-        })
+        Ok(media)
     }
 
-    /// 期限の過ぎたログインと招待と、使われなかったファイルを消す。定期的に呼ぶ。
+    /// 見つけたファイルの中身のうち、`range` のバイトを読み始める
+    pub async fn open_media(
+        &self,
+        media: &Media,
+        range: std::ops::Range<u64>,
+    ) -> Result<Box<dyn crate::port::BlobReader>, Error> {
+        self.ports
+            .blobs
+            .get(&media.file.key, range)
+            .await?
+            .ok_or(Rejection::MediaNotFound.into())
+    }
+
+    /// 利用者がアップロードしたファイルの大きさの合計
+    pub async fn total_upload_bytes(&self, owner: AccountId) -> Result<u64, Error> {
+        Ok(self.ports.store.total_upload_bytes(owner).await?)
+    }
+
+    /// 期限の過ぎたログイン、招待、登録の申請と、使われなかったファイルを消す。定期的に呼ぶ。
     pub async fn clean_up(&self) -> Result<(), Error> {
         let now = self.ports.clock.now();
         self.ports.store.delete_expired(now).await?;
+        self.delete_unconfirmed_applications().await?;
         let uploaded_before = now - UPLOAD_LIFETIME - CLEAN_UP_MARGIN;
         for key in self.ports.store.unused_media(uploaded_before).await? {
             self.ports.blobs.delete(&key).await?;

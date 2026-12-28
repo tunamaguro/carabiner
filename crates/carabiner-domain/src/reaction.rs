@@ -112,6 +112,7 @@ impl crate::Instance {
                 account,
                 NotificationKind::Reacted(post, emoji),
             )],
+            ..Effects::default()
         };
         self.ports.store.insert_reaction(&reaction, effects).await?;
         Ok(())
