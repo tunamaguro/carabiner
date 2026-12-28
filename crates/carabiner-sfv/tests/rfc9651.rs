@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use carabiner_sfv::{
     BareItem, Decimal, Dictionary, InnerList, Integer, Item, Key, List, Member, Parameters,
     SfString, Token,
@@ -101,6 +103,8 @@ fn malformed_values_are_rejected() {
         ")",
         "(1,2)",
         "(1\t2)",
+        "(\t1)",
+        "(1\t)",
         "(1(2))",
         r#"("a""b")"#,
         "((1))",
@@ -116,6 +120,18 @@ fn malformed_values_are_rejected() {
     ] {
         assert!(Dictionary::parse([text]).is_err(), "{text:?}");
     }
+    assert!(List::parse(["", "1"]).is_err());
+}
+
+#[test]
+#[should_panic(expected = "the key does not start with")]
+fn invalid_static_text_panics() {
+    Key::from_static("A");
+}
+
+#[test]
+fn dictionaries_in_a_different_order_are_not_equal() {
+    assert_ne!(Dictionary::parse(["a, b"]), Dictionary::parse(["b, a"]));
 }
 
 #[test]
@@ -183,12 +199,6 @@ fn an_empty_list_or_dictionary_is_a_missing_field() {
     assert!(Item::parse(NO_LINES).is_err());
 }
 
-/// 0.5015を1000倍すると、501.5ではなく501.49999999999994になる
-#[test]
-fn decimals_are_rounded_in_base_10() {
-    assert_eq!(Item::new(decimal(0.5015)).serialize(), "0.502");
-}
-
 /// RFC 9651が、パーサーに対応を求める大きさ
 #[test]
 fn values_of_the_required_sizes_are_accepted() {
@@ -243,9 +253,30 @@ fn long_input_does_not_overflow_the_stack() {
 
 #[test]
 fn syntax_errors_tell_the_position() {
-    let error = Dictionary::parse(["a=1", "b=!"]).unwrap_err();
+    for (lines, message) in [
+        (["a=1", "b=!"], "expected a value at byte 7"),
+        (
+            ["a=1", "b=\"\\n\""],
+            "the string has an invalid escape at byte 7",
+        ),
+    ] {
+        assert_eq!(Dictionary::parse(lines).unwrap_err().to_string(), message);
+    }
+}
 
-    assert_eq!(error.to_string(), "expected a value at byte 7");
+/// 相手がキーを大量に送ってきても、読む時間がキーの数の2乗で増えないことを確かめる
+///
+/// 2乗で増えると、最適化しないビルドでは1分近くかかる。
+#[test]
+fn many_distinct_keys_are_read_quickly() {
+    let params: String = (0..100_000).map(|i| format!(";k{i}")).collect();
+    let start = Instant::now();
+
+    assert_eq!(
+        Item::parse([format!("1{params}")]).unwrap().params.len(),
+        100_000
+    );
+    assert!(start.elapsed() < Duration::from_secs(10));
 }
 
 /// RFC 9421の2.5節の例

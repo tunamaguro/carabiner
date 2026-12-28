@@ -33,7 +33,8 @@ impl Dictionary {
 }
 
 impl Member {
-    fn serialize(&self) -> String {
+    /// [`List`]か[`Dictionary`]の要素として書くときの表記を作る
+    pub fn serialize(&self) -> String {
         match self {
             Self::Item(item) => item.serialize(),
             Self::InnerList(inner_list) => inner_list.serialize(),
@@ -51,7 +52,7 @@ impl Item {
 }
 
 impl InnerList {
-    /// [`List`]か[`Dictionary`]の要素として書くときの表記を作る
+    /// [`Member::serialize`]と同じ表記を作る
     ///
     /// HTTP Message Signatures（RFC 9421）の`@signature-params`の値も、この表記である。
     pub fn serialize(&self) -> String {

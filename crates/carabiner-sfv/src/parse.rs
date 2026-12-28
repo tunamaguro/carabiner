@@ -1,9 +1,7 @@
-use std::collections::HashMap;
-
 use crate::value::{is_key_char, is_token_char};
 use crate::{
-    BareItem, Decimal, Dictionary, Error, InnerList, Integer, Item, Key, List, Member, OrderedMap,
-    Parameters, SfString, Token,
+    BareItem, Decimal, Dictionary, Error, InnerList, Integer, Item, Key, List, Member, Parameters,
+    SfString, Token,
 };
 
 impl List {
@@ -11,6 +9,10 @@ impl List {
     ///
     /// `lines`には、同じ名前のフィールドの値を、届いた順にすべて渡す。
     /// フィールドがなければ空の`lines`を渡す。そのときは空の値を返す。
+    ///
+    /// # Errors
+    ///
+    /// 値の一部でも仕様に合わないとき。
     pub fn parse<L: AsRef<[u8]>>(lines: impl IntoIterator<Item = L>) -> Result<Self, Error> {
         parse(lines, |parser| parser.list())
     }
@@ -23,6 +25,10 @@ impl Dictionary {
     /// フィールドがなければ空の`lines`を渡す。そのときは空の値を返す。
     ///
     /// 同じキーが複数あれば、最初の位置に最後の値を残す。
+    ///
+    /// # Errors
+    ///
+    /// 値の一部でも仕様に合わないとき。
     pub fn parse<L: AsRef<[u8]>>(lines: impl IntoIterator<Item = L>) -> Result<Self, Error> {
         parse(lines, |parser| parser.dictionary())
     }
@@ -32,7 +38,10 @@ impl Item {
     /// 1つのフィールドの値を読む
     ///
     /// `lines`には、同じ名前のフィールドの値を、届いた順にすべて渡す。
-    /// フィールドがないときと、値が複数あるときは、エラーになる。
+    ///
+    /// # Errors
+    ///
+    /// 値の一部でも仕様に合わないとき。フィールドがないときと、値が複数あるときを含む。
     pub fn parse<L: AsRef<[u8]>>(lines: impl IntoIterator<Item = L>) -> Result<Self, Error> {
         parse(lines, |parser| parser.item())
     }
@@ -74,16 +83,11 @@ struct Parser<'a> {
 
 impl<'a> Parser<'a> {
     fn list(&mut self) -> Result<List, Error> {
-        let mut members = Vec::new();
-        self.comma_separated(|parser| {
-            members.push(parser.member()?);
-            Ok(())
-        })?;
+        let members = self.comma_separated(Self::member)?;
         Ok(List { members })
     }
 
     fn dictionary(&mut self) -> Result<Dictionary, Error> {
-        let mut members = MapBuilder::new();
         self.comma_separated(|parser| {
             let key = parser.key()?;
             let member = if parser.eat(b'=') {
@@ -94,31 +98,31 @@ impl<'a> Parser<'a> {
                     params: parser.parameters()?,
                 })
             };
-            members.insert(key, member);
-            Ok(())
-        })?;
-        Ok(members.build())
+            Ok((key, member))
+        })
     }
 
     /// `,`で区切った要素を、`read`で1つずつ読む
     ///
     /// 末尾に`,`があると、続く要素を`read`が読めずにエラーになる。
-    fn comma_separated(
+    fn comma_separated<T, C: FromIterator<T>>(
         &mut self,
-        mut read: impl FnMut(&mut Self) -> Result<(), Error>,
-    ) -> Result<(), Error> {
-        if self.peek().is_none() {
-            return Ok(());
-        }
-        loop {
-            read(self)?;
-            self.skip_optional_whitespace();
-            if self.peek().is_none() {
-                return Ok(());
+        read: impl Fn(&mut Self) -> Result<T, Error>,
+    ) -> Result<C, Error> {
+        let mut is_first = true;
+        std::iter::from_fn(|| {
+            self.peek()?;
+            if !std::mem::take(&mut is_first) {
+                if let Err(error) = self.expect(b',', "expected `,`") {
+                    return Some(Err(error));
+                }
+                self.skip_optional_whitespace();
             }
-            self.expect(b',', "expected `,`")?;
+            let member = read(self);
             self.skip_optional_whitespace();
-        }
+            Some(member)
+        })
+        .collect()
     }
 
     fn member(&mut self) -> Result<Member, Error> {
@@ -130,7 +134,7 @@ impl<'a> Parser<'a> {
     }
 
     fn inner_list(&mut self) -> Result<InnerList, Error> {
-        self.expect(b'(', "expected `(`")?;
+        self.skip_first();
         let mut items = Vec::new();
         loop {
             self.skip_spaces();
@@ -153,25 +157,25 @@ impl<'a> Parser<'a> {
     }
 
     fn parameters(&mut self) -> Result<Parameters, Error> {
-        let mut params = MapBuilder::new();
-        while self.eat(b';') {
-            self.skip_spaces();
-            let key = self.key()?;
-            let value = if self.eat(b'=') {
-                self.bare_item()?
-            } else {
-                BareItem::Boolean(true)
-            };
-            params.insert(key, value);
-        }
-        Ok(params.build())
+        std::iter::from_fn(|| self.eat(b';').then(|| self.parameter())).collect()
     }
 
-    fn key(&mut self) -> Result<(&'a str, Key), Error> {
+    /// `;`に続くキーと値を読む
+    fn parameter(&mut self) -> Result<(Key, BareItem), Error> {
+        self.skip_spaces();
+        let key = self.key()?;
+        let value = if self.eat(b'=') {
+            self.bare_item()?
+        } else {
+            BareItem::Boolean(true)
+        };
+        Ok((key, value))
+    }
+
+    fn key(&mut self) -> Result<Key, Error> {
         let start = self.position;
         let text = self.take_while(is_key_char);
-        let key = Key::try_from(text).map_err(|_| Error::syntax("expected a key", start))?;
-        Ok((text, key))
+        Key::try_from(text).map_err(|_| Error::syntax("expected a key", start))
     }
 
     fn bare_item(&mut self) -> Result<BareItem, Error> {
@@ -218,7 +222,7 @@ impl<'a> Parser<'a> {
 
     fn string(&mut self) -> Result<SfString, Error> {
         let start = self.position;
-        self.expect(b'"', "expected `\"`")?;
+        self.skip_first();
         let mut output = String::new();
         loop {
             match self.next() {
@@ -243,7 +247,7 @@ impl<'a> Parser<'a> {
 
     fn byte_sequence(&mut self) -> Result<Vec<u8>, Error> {
         let start = self.position;
-        self.expect(b':', "expected `:`")?;
+        self.skip_first();
         let encoded = self.take_while(|c| c != b':');
         self.expect(b':', "expected a closing `:`")?;
         crate::base64::decode(encoded)
@@ -251,7 +255,7 @@ impl<'a> Parser<'a> {
     }
 
     fn boolean(&mut self) -> Result<bool, Error> {
-        self.expect(b'?', "expected `?`")?;
+        self.skip_first();
         if self.eat(b'1') {
             Ok(true)
         } else if self.eat(b'0') {
@@ -262,7 +266,7 @@ impl<'a> Parser<'a> {
     }
 
     fn date(&mut self) -> Result<Integer, Error> {
-        self.expect(b'@', "expected `@`")?;
+        self.skip_first();
         let start = self.position;
         match self.number()? {
             BareItem::Integer(seconds) => Ok(seconds),
@@ -272,7 +276,7 @@ impl<'a> Parser<'a> {
 
     fn display_string(&mut self) -> Result<String, Error> {
         let start = self.position;
-        self.expect(b'%', "expected `%`")?;
+        self.skip_first();
         self.expect(b'"', "expected `\"` after `%`")?;
         let mut output = Vec::new();
         loop {
@@ -311,6 +315,11 @@ impl<'a> Parser<'a> {
         Some(c)
     }
 
+    /// 値の種類を決めるために、呼び出し側が確かめた先頭の文字を読み飛ばす
+    fn skip_first(&mut self) {
+        self.position += 1;
+    }
+
     fn eat(&mut self, expected: u8) -> bool {
         let found = self.peek() == Some(expected);
         if found {
@@ -345,36 +354,6 @@ impl<'a> Parser<'a> {
 
     fn error(&self, message: &'static str) -> Error {
         Error::syntax(message, self.position)
-    }
-}
-
-/// 読みながら[`OrderedMap`]を作る
-///
-/// [`OrderedMap::insert`]はキーの数に比例する時間がかかる。
-/// 相手が大量のキーを送ってきても読む時間が入力の長さに比例するように、キーの位置を別に覚える。
-struct MapBuilder<'a, V> {
-    entries: Vec<(Key, V)>,
-    positions: HashMap<&'a str, usize>,
-}
-
-impl<'a, V> MapBuilder<'a, V> {
-    fn new() -> Self {
-        Self {
-            entries: Vec::new(),
-            positions: HashMap::new(),
-        }
-    }
-
-    fn insert(&mut self, (text, key): (&'a str, Key), value: V) {
-        let position = *self.positions.entry(text).or_insert(self.entries.len());
-        match self.entries.get_mut(position) {
-            Some((_, existing)) => *existing = value,
-            None => self.entries.push((key, value)),
-        }
-    }
-
-    fn build(self) -> OrderedMap<V> {
-        OrderedMap::from_unique_entries(self.entries)
     }
 }
 

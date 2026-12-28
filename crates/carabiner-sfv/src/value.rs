@@ -135,20 +135,32 @@ impl From<Decimal> for f64 {
     }
 }
 
+/// `$start`に合う形で始まり、`$is_char`を満たす文字だけが続く文字列の型を作る
 macro_rules! text_type {
-    ($(#[$attribute:meta])* $name:ident, $is_valid:ident, $error:literal) => {
+    ($(#[$attribute:meta])* $name:ident, $start:pat, $is_char:ident, $error:literal) => {
         $(#[$attribute])*
         #[derive(Debug, Clone, PartialEq, Eq, Hash)]
         pub struct $name(Cow<'static, str>);
 
         impl $name {
+            const fn is_valid(text: &[u8]) -> bool {
+                let mut rest = text;
+                while let [c, tail @ ..] = rest {
+                    if !$is_char(*c) {
+                        return false;
+                    }
+                    rest = tail;
+                }
+                matches!(text, $start)
+            }
+
             /// ソースコードに書いた文字列から作る
             ///
             /// # Panics
             ///
             /// 使えない文字を含むとき。`const`の中で呼ぶと、コンパイルエラーになる。
             pub const fn from_static(text: &'static str) -> Self {
-                assert!($is_valid(text.as_bytes()), $error);
+                assert!(Self::is_valid(text.as_bytes()), $error);
                 Self(Cow::Borrowed(text))
             }
 
@@ -161,7 +173,7 @@ macro_rules! text_type {
             type Error = Error;
 
             fn try_from(text: String) -> Result<Self, Error> {
-                if !$is_valid(text.as_bytes()) {
+                if !Self::is_valid(text.as_bytes()) {
                     return Err(Error::invalid_value($error));
                 }
                 Ok(Self(Cow::Owned(text)))
@@ -183,14 +195,16 @@ text_type!(
     ///
     /// 英小文字か`*`で始まり、英小文字、数字、`_`、`-`、`.`、`*`が続く。
     Key,
-    is_key,
+    [b'a'..=b'z' | b'*', ..],
+    is_key_char,
     "the key does not start with a lowercase letter or `*`, or has an invalid character"
 );
 
 text_type!(
     /// ASCIIの印字可能な文字（空白を含む）だけの文字列
     SfString,
-    is_string,
+    _,
+    is_string_char,
     "the string has a character that is not printable ASCII"
 );
 
@@ -199,51 +213,17 @@ text_type!(
     ///
     /// 英字か`*`で始まり、英数字と一部の記号が続く。
     Token,
-    is_token,
+    [b'A'..=b'Z' | b'a'..=b'z' | b'*', ..],
+    is_token_char,
     "the token does not start with a letter or `*`, or has an invalid character"
 );
 
-const fn is_key(text: &[u8]) -> bool {
-    let [b'a'..=b'z' | b'*', rest @ ..] = text else {
-        return false;
-    };
-    let mut rest = rest;
-    while let [c, tail @ ..] = rest {
-        if !is_key_char(*c) {
-            return false;
-        }
-        rest = tail;
-    }
-    true
-}
-
-const fn is_string(text: &[u8]) -> bool {
-    let mut rest = text;
-    while let [c, tail @ ..] = rest {
-        if !matches!(c, b' '..=b'~') {
-            return false;
-        }
-        rest = tail;
-    }
-    true
-}
-
-const fn is_token(text: &[u8]) -> bool {
-    let [b'A'..=b'Z' | b'a'..=b'z' | b'*', rest @ ..] = text else {
-        return false;
-    };
-    let mut rest = rest;
-    while let [c, tail @ ..] = rest {
-        if !is_token_char(*c) {
-            return false;
-        }
-        rest = tail;
-    }
-    true
-}
-
 pub(crate) const fn is_key_char(c: u8) -> bool {
     matches!(c, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-' | b'.' | b'*')
+}
+
+const fn is_string_char(c: u8) -> bool {
+    matches!(c, b' '..=b'~')
 }
 
 /// RFC 9110の`tchar`と、`:`と`/`

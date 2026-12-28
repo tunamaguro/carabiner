@@ -22,12 +22,17 @@ fn token() -> impl Strategy<Value = Token> {
     "[A-Za-z*][A-Za-z0-9!#$%&'*+.^_`|~:/-]{0,16}".prop_map(|text| Token::try_from(text).unwrap())
 }
 
+/// 一様に選ぶと小さい値がほとんど出ないので、別に選ぶ
+fn up_to_15_digits() -> impl Strategy<Value = i64> {
+    prop_oneof![-MAX_INTEGER..=MAX_INTEGER, -2000..=2000_i64]
+}
+
 fn integer() -> impl Strategy<Value = Integer> {
-    (-MAX_INTEGER..=MAX_INTEGER).prop_map(|value| Integer::try_from(value).unwrap())
+    up_to_15_digits().prop_map(|value| Integer::try_from(value).unwrap())
 }
 
 fn decimal() -> impl Strategy<Value = Decimal> {
-    (-MAX_INTEGER..=MAX_INTEGER).prop_map(decimal_from_thousandths)
+    up_to_15_digits().prop_map(decimal_from_thousandths)
 }
 
 fn decimal_from_thousandths(thousandths: i64) -> Decimal {
@@ -78,19 +83,30 @@ fn dictionary() -> impl Strategy<Value = Dictionary> {
     vec((key(), member()), 0..4).prop_map(Dictionary::from_iter)
 }
 
-fn serialize_member(member: &Member) -> String {
-    match member {
-        Member::Item(item) => item.serialize(),
-        Member::InnerList(inner_list) => inner_list.serialize(),
-    }
+/// 正しい値の1文字を置き換えた入力
+fn almost_valid_input() -> impl Strategy<Value = Vec<u8>> {
+    let text = prop_oneof![
+        list().prop_map(|list| list.serialize()),
+        dictionary().prop_map(|dictionary| dictionary.serialize()),
+    ];
+    (text, any::<Index>(), b' '..=b'~').prop_map(|(text, index, c)| {
+        let mut input = text.unwrap_or_default().into_bytes();
+        if !input.is_empty() {
+            let position = index.index(input.len());
+            input[position] = c;
+        }
+        input
+    })
 }
 
 // 書いた値を読むと、元の値に戻る
 
 proptest! {
     #[test]
-    fn items_round_trip(item in item()) {
-        prop_assert_eq!(Item::parse([item.serialize()]), Ok(item));
+    fn items_round_trip(item in item(), spaces in " {0,2}") {
+        let text = format!("{spaces}{}{spaces}", item.serialize());
+
+        prop_assert_eq!(Item::parse([text]), Ok(item));
     }
 
     #[test]
@@ -113,11 +129,11 @@ proptest! {
         rest in vec(("[ \t]{0,2},[ \t]{0,2}", member()), 0..4),
         (leading, trailing) in (" {0,2}", "[ \t]{0,2}"),
     ) {
-        let mut text = format!("{leading}{}", serialize_member(&first));
+        let mut text = format!("{leading}{}", first.serialize());
         let mut members = vec![first];
         for (separator, member) in rest {
             text += &separator;
-            text += &serialize_member(&member);
+            text += &member.serialize();
             members.push(member);
         }
         text += &trailing;
@@ -252,12 +268,18 @@ proptest! {
 
     #[test]
     fn decimals_are_close_to_the_original_f64(
-        value in prop_oneof![proptest::num::f64::ANY, -2e12..2e12],
+        value in prop_oneof![
+            proptest::num::f64::ANY,
+            -2e12..2e12,
+            999_999_999_999.999..1_000_000_000_000.001,
+        ],
     ) {
-        match Decimal::try_from(value) {
+        let decimal = Decimal::try_from(value);
+
+        prop_assert_eq!(decimal.is_ok(), value.abs() < 999_999_999_999.999_5);
+        if let Ok(decimal) = decimal {
             // 0.0005は丸めの誤差、残りは12桁の整数部を持つ`f64`の誤差
-            Ok(decimal) => prop_assert!((f64::from(decimal) - value).abs() <= 0.0005 + 0.0002),
-            Err(_) => prop_assert!(value.is_nan() || value.abs() >= 999_999_999_999.999_5),
+            prop_assert!((f64::from(decimal) - value).abs() <= 0.0005 + 0.0002);
         }
     }
 
@@ -291,7 +313,7 @@ proptest! {
     }
 
     #[test]
-    fn unknown_escapes_are_rejected(text in r#"[a-z]{0,4}\\[^"\\][a-z]{0,4}"#) {
+    fn unknown_escapes_are_rejected(text in r"[a-z]{0,4}\\[ !#-\[\]-~][a-z]{0,4}") {
         prop_assert_eq!(Item::parse([format!("\"{text}\"")]).ok(), None);
     }
 
@@ -345,6 +367,7 @@ proptest! {
         input in prop_oneof![
             vec(any::<u8>(), 0..32),
             "[ \t,;=()\"\\\\%:?@.0-3a-dA-D*+/-]{0,24}".prop_map(String::into_bytes),
+            almost_valid_input(),
         ],
     ) {
         if let Ok(item) = Item::parse([&input]) {
@@ -375,6 +398,11 @@ proptest! {
             prop_assert_eq!(previous, values.insert(key.as_str(), *value));
         }
 
+        let collected = entries
+            .iter()
+            .map(|(key, value)| (Key::try_from(key.as_str()).unwrap(), *value))
+            .collect();
+        prop_assert_eq!(&map, &collected);
         prop_assert_eq!(map.len(), order.len());
         for (i, key) in order.into_iter().enumerate() {
             let value = &values[key];

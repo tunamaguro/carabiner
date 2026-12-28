@@ -1,3 +1,6 @@
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+
 use crate::Key;
 
 /// 追加した順序を保つ、重複のない[`Key`]と値の対応表
@@ -15,11 +18,6 @@ impl<V> OrderedMap<V> {
         }
     }
 
-    /// `entries`のキーは重複していてはならない
-    pub(crate) fn from_unique_entries(entries: Vec<(Key, V)>) -> Self {
-        Self { entries }
-    }
-
     pub fn len(&self) -> usize {
         self.entries.len()
     }
@@ -28,6 +26,7 @@ impl<V> OrderedMap<V> {
         self.entries.is_empty()
     }
 
+    /// キーの数に比例する時間がかかる
     pub fn get(&self, key: &str) -> Option<&V> {
         self.iter().find(|(k, _)| k.as_str() == key).map(|(_, v)| v)
     }
@@ -38,6 +37,8 @@ impl<V> OrderedMap<V> {
     }
 
     /// 同じキーがすでにあれば、位置を変えずに値を置き換え、前の値を返す
+    ///
+    /// キーの数に比例する時間がかかる。まとめて作るときは[`FromIterator`]を使う。
     pub fn insert(&mut self, key: Key, value: V) -> Option<V> {
         if let Some((_, existing)) = self.entries.iter_mut().find(|(k, _)| *k == key) {
             return Some(std::mem::replace(existing, value));
@@ -58,13 +59,22 @@ impl<V> Default for OrderedMap<V> {
 }
 
 impl<V> FromIterator<(Key, V)> for OrderedMap<V> {
-    /// 同じキーが複数あれば、[`insert`](OrderedMap::insert)と同じく最後の値を残す
+    /// 同じキーが複数あれば、[`insert`](OrderedMap::insert)と同じく、最初の位置に最後の値を残す
+    ///
+    /// 相手が大量のキーを送ってきても遅くならないように、要素の数に比例する時間で作る。
     fn from_iter<I: IntoIterator<Item = (Key, V)>>(iter: I) -> Self {
-        let mut map = Self::new();
+        let mut entries: Vec<(Key, V)> = Vec::new();
+        let mut positions: HashMap<Key, usize> = HashMap::new();
         for (key, value) in iter {
-            map.insert(key, value);
+            match positions.entry(key) {
+                Entry::Occupied(position) => entries[*position.get()].1 = value,
+                Entry::Vacant(position) => {
+                    entries.push((position.key().clone(), value));
+                    position.insert(entries.len() - 1);
+                }
+            }
         }
-        map
+        Self { entries }
     }
 }
 
