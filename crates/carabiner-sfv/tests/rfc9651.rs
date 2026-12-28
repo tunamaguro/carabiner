@@ -5,37 +5,37 @@ use carabiner_sfv::{
     SfString, Token,
 };
 
-fn integer(value: i64) -> BareItem {
+fn integer(value: i64) -> BareItem<'static> {
     Integer::try_from(value).unwrap().into()
 }
 
-fn decimal(value: f64) -> BareItem {
+fn decimal(value: f64) -> BareItem<'static> {
     Decimal::try_from(value).unwrap().into()
 }
 
-fn string(value: &str) -> BareItem {
+fn string(value: &str) -> BareItem<'_> {
     SfString::try_from(value).unwrap().into()
 }
 
-fn token(value: &str) -> BareItem {
+fn token(value: &str) -> BareItem<'_> {
     Token::try_from(value).unwrap().into()
 }
 
-fn params<const N: usize>(params: [(&'static str, BareItem); N]) -> Parameters {
+fn params<'a, const N: usize>(params: [(&'static str, BareItem<'a>); N]) -> Parameters<'a> {
     params
         .into_iter()
         .map(|(key, value)| (Key::from_static(key), value))
         .collect()
 }
 
-fn inner_list<const N: usize>(items: [BareItem; N]) -> InnerList {
+fn inner_list<const N: usize>(items: [BareItem<'_>; N]) -> InnerList<'_> {
     InnerList {
         items: items.map(Item::new).into(),
         params: Parameters::new(),
     }
 }
 
-fn parse_bare_item(value: &str) -> BareItem {
+fn parse_bare_item(value: &str) -> BareItem<'_> {
     let item = Item::parse([value]).unwrap_or_else(|e| panic!("{value:?}: {e}"));
     assert!(item.params.is_empty(), "{value:?}");
     item.bare_item
@@ -60,7 +60,7 @@ fn bare_items_are_read_and_written() {
         ),
         (
             r#"%"%22%25\ for %c3%bcsers.%0a""#,
-            BareItem::DisplayString("\"%\\ for üsers.\n".to_owned()),
+            BareItem::DisplayString("\"%\\ for üsers.\n".into()),
         ),
     ] {
         assert_eq!(parse_bare_item(text), value, "{text:?}");
@@ -120,7 +120,9 @@ fn malformed_values_are_rejected() {
     ] {
         assert!(Dictionary::parse([text]).is_err(), "{text:?}");
     }
-    assert!(List::parse(["", "1"]).is_err());
+    for lines in [["", "1"], ["1", ""], ["\"a", "b\""]] {
+        assert!(List::parse(lines).is_err(), "{lines:?}");
+    }
 }
 
 #[test]
@@ -209,14 +211,16 @@ fn values_of_the_required_sizes_are_accepted() {
     let params: String = (0..256).map(|i| format!(";{long_key}{i}={i}")).collect();
     let bytes = BareItem::ByteSequence(vec![0xa5; 16384]);
 
-    assert_eq!(List::parse([list]).unwrap().members.len(), 1024);
-    let Member::InnerList(inner_list) = &List::parse([inner_list]).unwrap().members[0] else {
+    assert_eq!(List::parse([&list]).unwrap().members.len(), 1024);
+    let Member::InnerList(inner_list) = &List::parse([&inner_list]).unwrap().members[0] else {
         panic!("not an inner list");
     };
     assert_eq!(inner_list.items.len(), 256);
-    let dictionary = Dictionary::parse([dictionary.join(",")]).unwrap();
+    let dictionary = dictionary.join(",");
+    let dictionary = Dictionary::parse([&dictionary]).unwrap();
     assert_eq!(dictionary.len(), 1024);
-    let item = Item::parse([format!("1{params}")]).unwrap();
+    let item = format!("1{params}");
+    let item = Item::parse([&item]).unwrap();
     assert_eq!(item.params.len(), 256);
     assert_eq!(
         parse_bare_item(&format!("\"{}\"", "a".repeat(1024))),
@@ -254,10 +258,10 @@ fn long_input_does_not_overflow_the_stack() {
 #[test]
 fn syntax_errors_tell_the_position() {
     for (lines, message) in [
-        (["a=1", "b=!"], "expected a value at byte 7"),
+        (["a=1", "b=!"], "expected a value at line 2, column 3"),
         (
             ["a=1", "b=\"\\n\""],
-            "the string has an invalid escape at byte 7",
+            "the string has an invalid escape at line 2, column 3",
         ),
     ] {
         assert_eq!(Dictionary::parse(lines).unwrap_err().to_string(), message);
@@ -270,12 +274,10 @@ fn syntax_errors_tell_the_position() {
 #[test]
 fn many_distinct_keys_are_read_quickly() {
     let params: String = (0..100_000).map(|i| format!(";k{i}")).collect();
+    let item = format!("1{params}");
     let start = Instant::now();
 
-    assert_eq!(
-        Item::parse([format!("1{params}")]).unwrap().params.len(),
-        100_000
-    );
+    assert_eq!(Item::parse([&item]).unwrap().params.len(), 100_000);
     assert!(start.elapsed() < Duration::from_secs(10));
 }
 
@@ -283,7 +285,8 @@ fn many_distinct_keys_are_read_quickly() {
 #[test]
 fn signature_params_are_reproduced_from_signature_input() {
     let params = r#"("@method" "@authority" "@path" "content-digest" "content-length" "content-type");created=1618884473;keyid="test-key-rsa-pss""#;
-    let signature_input = Dictionary::parse([format!("sig1={params}")]).unwrap();
+    let signature_input = format!("sig1={params}");
+    let signature_input = Dictionary::parse([&signature_input]).unwrap();
 
     let Some(Member::InnerList(input)) = signature_input.get("sig1") else {
         panic!("sig1 is not an inner list");

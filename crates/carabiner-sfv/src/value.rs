@@ -4,11 +4,11 @@ use crate::Error;
 
 /// パラメーターの付かない値
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BareItem {
+pub enum BareItem<'a> {
     Integer(Integer),
     Decimal(Decimal),
-    String(SfString),
-    Token(Token),
+    String(SfString<'a>),
+    Token(Token<'a>),
     ByteSequence(Vec<u8>),
     Boolean(bool),
     /// 1970-01-01T00:00:00Zからの秒数。うるう秒は数えない
@@ -16,40 +16,40 @@ pub enum BareItem {
     /// ASCII以外の文字も含められる、利用者に見せるための文字列
     ///
     /// 相手から受け取った値は、制御文字を含めてどんな文字も含みうる。
-    DisplayString(String),
+    DisplayString(Cow<'a, str>),
 }
 
-impl From<Integer> for BareItem {
+impl From<Integer> for BareItem<'_> {
     fn from(value: Integer) -> Self {
         Self::Integer(value)
     }
 }
 
-impl From<Decimal> for BareItem {
+impl From<Decimal> for BareItem<'_> {
     fn from(value: Decimal) -> Self {
         Self::Decimal(value)
     }
 }
 
-impl From<SfString> for BareItem {
-    fn from(value: SfString) -> Self {
+impl<'a> From<SfString<'a>> for BareItem<'a> {
+    fn from(value: SfString<'a>) -> Self {
         Self::String(value)
     }
 }
 
-impl From<Token> for BareItem {
-    fn from(value: Token) -> Self {
+impl<'a> From<Token<'a>> for BareItem<'a> {
+    fn from(value: Token<'a>) -> Self {
         Self::Token(value)
     }
 }
 
-impl From<Vec<u8>> for BareItem {
+impl From<Vec<u8>> for BareItem<'_> {
     fn from(value: Vec<u8>) -> Self {
         Self::ByteSequence(value)
     }
 }
 
-impl From<bool> for BareItem {
+impl From<bool> for BareItem<'_> {
     fn from(value: bool) -> Self {
         Self::Boolean(value)
     }
@@ -140,9 +140,9 @@ macro_rules! text_type {
     ($(#[$attribute:meta])* $name:ident, $start:pat, $is_char:ident, $error:literal) => {
         $(#[$attribute])*
         #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-        pub struct $name(Cow<'static, str>);
+        pub struct $name<'a>(Cow<'a, str>);
 
-        impl $name {
+        impl<'a> $name<'a> {
             const fn is_valid(text: &[u8]) -> bool {
                 let mut rest = text;
                 while let [c, tail @ ..] = rest {
@@ -164,27 +164,31 @@ macro_rules! text_type {
                 Self(Cow::Borrowed(text))
             }
 
+            pub(crate) fn new(text: Cow<'a, str>) -> Result<Self, Error> {
+                if !Self::is_valid(text.as_bytes()) {
+                    return Err(Error::invalid_value($error));
+                }
+                Ok(Self(text))
+            }
+
             pub fn as_str(&self) -> &str {
                 &self.0
             }
         }
 
-        impl TryFrom<String> for $name {
+        impl TryFrom<String> for $name<'_> {
             type Error = Error;
 
             fn try_from(text: String) -> Result<Self, Error> {
-                if !Self::is_valid(text.as_bytes()) {
-                    return Err(Error::invalid_value($error));
-                }
-                Ok(Self(Cow::Owned(text)))
+                Self::new(Cow::Owned(text))
             }
         }
 
-        impl TryFrom<&str> for $name {
+        impl<'a> TryFrom<&'a str> for $name<'a> {
             type Error = Error;
 
-            fn try_from(text: &str) -> Result<Self, Error> {
-                Self::try_from(text.to_owned())
+            fn try_from(text: &'a str) -> Result<Self, Error> {
+                Self::new(Cow::Borrowed(text))
             }
         }
     };

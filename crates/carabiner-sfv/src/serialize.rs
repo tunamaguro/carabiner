@@ -1,6 +1,6 @@
 use crate::{BareItem, Decimal, Dictionary, InnerList, Item, List, Member, Parameters};
 
-impl List {
+impl List<'_> {
     /// フィールドの値を作る
     ///
     /// 要素がなければ`None`を返す。そのときは、フィールドそのものを送らない。
@@ -10,7 +10,7 @@ impl List {
     }
 }
 
-impl Dictionary {
+impl Dictionary<'_> {
     /// フィールドの値を作る
     ///
     /// 要素がなければ`None`を返す。そのときは、フィールドそのものを送らない。
@@ -32,7 +32,7 @@ impl Dictionary {
     }
 }
 
-impl Member {
+impl Member<'_> {
     /// [`List`]か[`Dictionary`]の要素として書くときの表記を作る
     pub fn serialize(&self) -> String {
         match self {
@@ -42,7 +42,7 @@ impl Member {
     }
 }
 
-impl Item {
+impl Item<'_> {
     /// フィールドの値を作る
     pub fn serialize(&self) -> String {
         let mut output = serialize_bare_item(&self.bare_item);
@@ -51,7 +51,7 @@ impl Item {
     }
 }
 
-impl InnerList {
+impl InnerList<'_> {
     /// [`Member::serialize`]と同じ表記を作る
     ///
     /// HTTP Message Signatures（RFC 9421）の`@signature-params`の値も、この表記である。

@@ -1,8 +1,6 @@
 use std::fmt;
 
 /// フィールドの値を読めなかったとき、または値が仕様の範囲にないときのエラー
-///
-/// 読めなかったときのメッセージには、すべての行を`, `でつないだ値の先頭から数えた位置（0始まりのバイト数）が付く。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Error(Kind);
 
@@ -10,14 +8,20 @@ pub struct Error(Kind);
 enum Kind {
     Syntax {
         message: &'static str,
-        position: usize,
+        line: usize,
+        column: usize,
     },
     InvalidValue(&'static str),
 }
 
 impl Error {
-    pub(crate) fn syntax(message: &'static str, position: usize) -> Self {
-        Self(Kind::Syntax { message, position })
+    /// `line`と`column`は1から数える
+    pub(crate) fn syntax(message: &'static str, line: usize, column: usize) -> Self {
+        Self(Kind::Syntax {
+            message,
+            line,
+            column,
+        })
     }
 
     pub(crate) fn invalid_value(message: &'static str) -> Self {
@@ -28,7 +32,11 @@ impl Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.0 {
-            Kind::Syntax { message, position } => write!(f, "{message} at byte {position}"),
+            Kind::Syntax {
+                message,
+                line,
+                column,
+            } => write!(f, "{message} at line {line}, column {column}"),
             Kind::InvalidValue(message) => f.write_str(message),
         }
     }

@@ -10,15 +10,15 @@ use proptest::sample::Index;
 
 const MAX_INTEGER: i64 = 999_999_999_999_999;
 
-fn key() -> impl Strategy<Value = Key> {
+fn key() -> impl Strategy<Value = Key<'static>> {
     "[a-z*][a-z0-9_.*-]{0,8}".prop_map(|text| Key::try_from(text).unwrap())
 }
 
-fn string() -> impl Strategy<Value = SfString> {
+fn string() -> impl Strategy<Value = SfString<'static>> {
     "[ -~]{0,16}".prop_map(|text| SfString::try_from(text).unwrap())
 }
 
-fn token() -> impl Strategy<Value = Token> {
+fn token() -> impl Strategy<Value = Token<'static>> {
     "[A-Za-z*][A-Za-z0-9!#$%&'*+.^_`|~:/-]{0,16}".prop_map(|text| Token::try_from(text).unwrap())
 }
 
@@ -39,7 +39,7 @@ fn decimal_from_thousandths(thousandths: i64) -> Decimal {
     Decimal::try_from(thousandths as f64 / 1000.0).unwrap()
 }
 
-fn bare_item() -> impl Strategy<Value = BareItem> {
+fn bare_item() -> impl Strategy<Value = BareItem<'static>> {
     prop_oneof![
         integer().prop_map(BareItem::Integer),
         decimal().prop_map(BareItem::Decimal),
@@ -48,7 +48,7 @@ fn bare_item() -> impl Strategy<Value = BareItem> {
         vec(any::<u8>(), 0..32).prop_map(BareItem::ByteSequence),
         any::<bool>().prop_map(BareItem::Boolean),
         integer().prop_map(BareItem::Date),
-        display_string().prop_map(BareItem::DisplayString),
+        display_string().prop_map(|text| BareItem::DisplayString(text.into())),
     ]
 }
 
@@ -56,30 +56,30 @@ fn display_string() -> impl Strategy<Value = String> {
     vec(any::<char>(), 0..16).prop_map(String::from_iter)
 }
 
-fn params() -> impl Strategy<Value = Parameters> {
+fn params() -> impl Strategy<Value = Parameters<'static>> {
     vec((key(), bare_item()), 0..4).prop_map(Parameters::from_iter)
 }
 
-fn item() -> impl Strategy<Value = Item> {
+fn item() -> impl Strategy<Value = Item<'static>> {
     (bare_item(), params()).prop_map(|(bare_item, params)| Item { bare_item, params })
 }
 
-fn inner_list() -> impl Strategy<Value = InnerList> {
+fn inner_list() -> impl Strategy<Value = InnerList<'static>> {
     (vec(item(), 0..4), params()).prop_map(|(items, params)| InnerList { items, params })
 }
 
-fn member() -> impl Strategy<Value = Member> {
+fn member() -> impl Strategy<Value = Member<'static>> {
     prop_oneof![
         item().prop_map(Member::Item),
         inner_list().prop_map(Member::InnerList),
     ]
 }
 
-fn list() -> impl Strategy<Value = List> {
+fn list() -> impl Strategy<Value = List<'static>> {
     vec(member(), 0..4).prop_map(|members| List { members })
 }
 
-fn dictionary() -> impl Strategy<Value = Dictionary> {
+fn dictionary() -> impl Strategy<Value = Dictionary<'static>> {
     vec((key(), member()), 0..4).prop_map(Dictionary::from_iter)
 }
 
@@ -106,17 +106,21 @@ proptest! {
     fn items_round_trip(item in item(), spaces in " {0,2}") {
         let text = format!("{spaces}{}{spaces}", item.serialize());
 
-        prop_assert_eq!(Item::parse([text]), Ok(item));
+        prop_assert_eq!(Item::parse([&text]), Ok(item));
     }
 
     #[test]
     fn lists_round_trip(list in list()) {
-        prop_assert_eq!(List::parse(list.serialize()), Ok(list));
+        let text = list.serialize();
+
+        prop_assert_eq!(List::parse(&text), Ok(list));
     }
 
     #[test]
     fn dictionaries_round_trip(dictionary in dictionary()) {
-        prop_assert_eq!(Dictionary::parse(dictionary.serialize()), Ok(dictionary));
+        let text = dictionary.serialize();
+
+        prop_assert_eq!(Dictionary::parse(&text), Ok(dictionary));
     }
 }
 
@@ -138,7 +142,7 @@ proptest! {
         }
         text += &trailing;
 
-        prop_assert_eq!(List::parse([text]), Ok(List { members }));
+        prop_assert_eq!(List::parse([&text]), Ok(List { members }));
     }
 
     #[test]
@@ -158,7 +162,7 @@ proptest! {
             params: Parameters::new(),
         };
 
-        prop_assert_eq!(List::parse([text]), Ok(List { members: vec![inner_list.into()] }));
+        prop_assert_eq!(List::parse([&text]), Ok(List { members: vec![inner_list.into()] }));
     }
 
     /// 真の値を省略しない表記と、同じキーの繰り返しも読める
@@ -176,7 +180,7 @@ proptest! {
             .collect();
         let bare_item = Integer::try_from(1).unwrap().into();
 
-        prop_assert_eq!(Item::parse([text]), Ok(Item { bare_item, params }));
+        prop_assert_eq!(Item::parse([&text]), Ok(Item { bare_item, params }));
     }
 
     #[test]
@@ -187,10 +191,10 @@ proptest! {
 
         for n in 0..=padding {
             let text = format!(":{data}{}:", "=".repeat(n));
-            prop_assert_eq!(Item::parse([text]), Ok(Item::new(bytes.clone())));
+            prop_assert_eq!(Item::parse([&text]), Ok(Item::new(bytes.clone())));
         }
         let text = format!(":{data}{}:", "=".repeat(padding + 1));
-        prop_assert_eq!(Item::parse([text]).ok(), None);
+        prop_assert_eq!(Item::parse([&text]).ok(), None);
     }
 
     #[test]
@@ -199,16 +203,38 @@ proptest! {
         dictionaries in vec(dictionary(), 0..4),
         item in item(),
     ) {
-        let lines = lists.iter().filter_map(List::serialize);
-        let combined = List::parse(lines);
+        let lines: Vec<String> = lists.iter().filter_map(List::serialize).collect();
         let members = lists.into_iter().flat_map(|list| list.members).collect();
-        prop_assert_eq!(combined, Ok(List { members }));
+        prop_assert_eq!(List::parse(&lines), Ok(List { members }));
 
-        let lines = dictionaries.iter().filter_map(Dictionary::serialize);
-        let combined = Dictionary::parse(lines);
-        prop_assert_eq!(combined, Ok(dictionaries.into_iter().flatten().collect()));
+        let lines: Vec<String> = dictionaries.iter().filter_map(Dictionary::serialize).collect();
+        let combined = dictionaries.into_iter().flatten().collect();
+        prop_assert_eq!(Dictionary::parse(&lines), Ok(combined));
 
-        prop_assert_eq!(Item::parse([item.serialize(), item.serialize()]).ok(), None);
+        let line = item.serialize();
+        prop_assert_eq!(Item::parse([&line, &line]).ok(), None);
+    }
+
+    /// RFC 9651の4.2節は、行をつないでから読むように定めている
+    ///
+    /// 文字列の途中で行が分かれているときだけは、エラーにすることを認めている。
+    #[test]
+    fn field_lines_are_read_as_if_joined(
+        lines in vec(
+            prop_oneof!["[ \t]{0,2}(a(=1)?)?[ \t,]{0,2}", "[ \t,;=()\"a1]{0,8}"],
+            0..4,
+        ),
+    ) {
+        let joined = lines.join(", ");
+
+        match List::parse(&lines) {
+            Ok(list) => prop_assert_eq!(Ok(list), List::parse([&joined])),
+            Err(_) => prop_assert!(joined.contains('"') || List::parse([&joined]).is_err()),
+        }
+        match Dictionary::parse(&lines) {
+            Ok(dictionary) => prop_assert_eq!(Ok(dictionary), Dictionary::parse([&joined])),
+            Err(_) => prop_assert!(joined.contains('"') || Dictionary::parse([&joined]).is_err()),
+        }
     }
 }
 
@@ -228,13 +254,14 @@ proptest! {
         prop_assert_eq!(integer.is_ok(), value.unsigned_abs() <= MAX_INTEGER.unsigned_abs());
 
         let text = format!("{sign}{digits}");
+        let date = format!("@{text}");
         let expected = (digits.len() <= 15)
             .then(|| Integer::try_from(text.parse::<i64>().unwrap()).unwrap());
         prop_assert_eq!(
-            Item::parse([format!("@{text}")]).ok(),
+            Item::parse([&date]).ok(),
             expected.map(|value| Item { bare_item: BareItem::Date(value), params: Parameters::new() })
         );
-        prop_assert_eq!(Item::parse([text]).ok(), expected.map(Item::new));
+        prop_assert_eq!(Item::parse([&text]).ok(), expected.map(Item::new));
     }
 
     #[test]
@@ -248,8 +275,9 @@ proptest! {
         let expected =
             is_valid.then(|| Item::new(Decimal::try_from(text.parse::<f64>().unwrap()).unwrap()));
 
-        prop_assert_eq!(Item::parse([format!("@{text}")]).ok(), None);
-        prop_assert_eq!(Item::parse([text]).ok(), expected);
+        let date = format!("@{text}");
+        prop_assert_eq!(Item::parse([&date]).ok(), None);
+        prop_assert_eq!(Item::parse([&text]).ok(), expected);
     }
 
     #[test]
@@ -308,13 +336,16 @@ proptest! {
     #[test]
     fn strings_with_an_unprintable_character_are_rejected(text in "[a-z]{0,4}[^ -~][a-z]{0,4}") {
         prop_assert!(SfString::try_from(text.as_str()).is_err());
-        prop_assert_eq!(Item::parse([format!("\"{text}\"")]).ok(), None);
-        prop_assert_eq!(Item::parse([format!("%\"{text}\"")]).ok(), None);
+        let quoted = format!("\"{text}\"");
+        prop_assert_eq!(Item::parse([&quoted]).ok(), None);
+        let quoted = format!("%\"{text}\"");
+        prop_assert_eq!(Item::parse([&quoted]).ok(), None);
     }
 
     #[test]
     fn unknown_escapes_are_rejected(text in r"[a-z]{0,4}\\[ !#-\[\]-~][a-z]{0,4}") {
-        prop_assert_eq!(Item::parse([format!("\"{text}\"")]).ok(), None);
+        let quoted = format!("\"{text}\"");
+        prop_assert_eq!(Item::parse([&quoted]).ok(), None);
     }
 
     #[test]
@@ -324,21 +355,24 @@ proptest! {
         let lower: String = bytes.iter().map(|byte| format!("%{byte:02x}")).collect();
         let upper = lower.to_uppercase();
         let expected = String::from_utf8(bytes).ok().map(|value| Item {
-            bare_item: BareItem::DisplayString(value),
+            bare_item: BareItem::DisplayString(value.into()),
             params: Parameters::new(),
         });
 
         if upper != lower {
-            prop_assert_eq!(Item::parse([format!("%\"{upper}\"")]).ok(), None);
+            let quoted = format!("%\"{upper}\"");
+            prop_assert_eq!(Item::parse([&quoted]).ok(), None);
         }
-        prop_assert_eq!(Item::parse([format!("%\"{lower}\"")]).ok(), expected);
+        let text = format!("%\"{lower}\"");
+        prop_assert_eq!(Item::parse([&text]).ok(), expected);
     }
 
     #[test]
     fn byte_sequences_with_an_invalid_character_are_rejected(
         text in "[A-Za-z0-9+/]{0,8}[^A-Za-z0-9+/=:][A-Za-z0-9+/]{0,8}",
     ) {
-        prop_assert_eq!(Item::parse([format!(":{text}:")]).ok(), None);
+        let encoded = format!(":{text}:");
+        prop_assert_eq!(Item::parse([&encoded]).ok(), None);
     }
 }
 
@@ -349,7 +383,7 @@ proptest! {
     fn truncated_values_are_rejected(
         value in prop_oneof![
             string().prop_map(BareItem::String),
-            display_string().prop_map(BareItem::DisplayString),
+            display_string().prop_map(|text| BareItem::DisplayString(text.into())),
             vec(any::<u8>(), 0..32).prop_map(BareItem::ByteSequence),
         ].prop_map(|value| Item::new(value).serialize()),
         items in vec(item(), 0..4),
@@ -371,13 +405,16 @@ proptest! {
         ],
     ) {
         if let Ok(item) = Item::parse([&input]) {
-            prop_assert_eq!(Item::parse([item.serialize()]), Ok(item));
+            let text = item.serialize();
+            prop_assert_eq!(Item::parse([&text]), Ok(item));
         }
         if let Ok(list) = List::parse([&input]) {
-            prop_assert_eq!(List::parse(list.serialize()), Ok(list));
+            let text = list.serialize();
+            prop_assert_eq!(List::parse(&text), Ok(list));
         }
         if let Ok(dictionary) = Dictionary::parse([&input]) {
-            prop_assert_eq!(Dictionary::parse(dictionary.serialize()), Ok(dictionary));
+            let text = dictionary.serialize();
+            prop_assert_eq!(Dictionary::parse(&text), Ok(dictionary));
         }
     }
 }

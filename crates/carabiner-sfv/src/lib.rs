@@ -11,41 +11,41 @@ mod value;
 pub use value::{BareItem, Decimal, Integer, Key, SfString, Token};
 
 /// [`Item`]か[`InnerList`]に付くパラメーター
-pub type Parameters = OrderedMap<BareItem>;
+pub type Parameters<'a> = OrderedMap<'a, BareItem<'a>>;
 
 /// トップレベルの値の1つ。キーと[`Member`]の、順序を保つ対応表
-pub type Dictionary = OrderedMap<Member>;
+pub type Dictionary<'a> = OrderedMap<'a, Member<'a>>;
 
 /// トップレベルの値の1つ。0個以上の[`Member`]の並び
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct List {
-    pub members: Vec<Member>,
+pub struct List<'a> {
+    pub members: Vec<Member<'a>>,
 }
 
 /// トップレベルの値の1つ。[`List`]、[`Dictionary`]、[`InnerList`]の要素にもなる
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Item {
-    pub bare_item: BareItem,
-    pub params: Parameters,
+pub struct Item<'a> {
+    pub bare_item: BareItem<'a>,
+    pub params: Parameters<'a>,
 }
 
 /// [`List`]か[`Dictionary`]の要素になる、[`Item`]の並び
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct InnerList {
-    pub items: Vec<Item>,
-    pub params: Parameters,
+pub struct InnerList<'a> {
+    pub items: Vec<Item<'a>>,
+    pub params: Parameters<'a>,
 }
 
 /// [`List`]か[`Dictionary`]の要素
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Member {
-    Item(Item),
-    InnerList(InnerList),
+pub enum Member<'a> {
+    Item(Item<'a>),
+    InnerList(InnerList<'a>),
 }
 
-impl Item {
+impl<'a> Item<'a> {
     /// パラメーターのない値を作る
-    pub fn new(bare_item: impl Into<BareItem>) -> Self {
+    pub fn new(bare_item: impl Into<BareItem<'a>>) -> Self {
         Self {
             bare_item: bare_item.into(),
             params: Parameters::new(),
@@ -53,14 +53,14 @@ impl Item {
     }
 }
 
-impl From<Item> for Member {
-    fn from(item: Item) -> Self {
+impl<'a> From<Item<'a>> for Member<'a> {
+    fn from(item: Item<'a>) -> Self {
         Self::Item(item)
     }
 }
 
-impl From<InnerList> for Member {
-    fn from(inner_list: InnerList) -> Self {
+impl<'a> From<InnerList<'a>> for Member<'a> {
+    fn from(inner_list: InnerList<'a>) -> Self {
         Self::InnerList(inner_list)
     }
 }
