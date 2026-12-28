@@ -15,7 +15,7 @@ pub struct AcctUri {
 }
 
 impl AcctUri {
-    /// `user`はパーセントエンコーディングをしていない値、`host`は[`host`](Self::host)と同じ形の値
+    /// `user`にはパーセントエンコーディングをしていないユーザー名を、`host`には[`host`](Self::host)と同じ形のホストを渡す
     ///
     /// # Errors
     ///

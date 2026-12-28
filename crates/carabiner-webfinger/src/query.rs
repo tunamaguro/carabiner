@@ -4,7 +4,7 @@ use crate::{Error, Link, percent};
 
 /// 問い合わせのURLの、`?`より後の部分
 ///
-/// `+`は空白ではなく`+`と読む。フォームの形式ではなく、RFC 3986のパーセントエンコーディングを使うためである。
+/// `+`は空白ではなく`+`と読む。WebFingerのクエリは、`+`を空白とするフォームの形式ではなく、RFC 3986のパーセントエンコーディングで書くためである。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Query {
     /// 調べる対象のURI

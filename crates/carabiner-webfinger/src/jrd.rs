@@ -16,7 +16,7 @@ pub struct Jrd {
     /// 対象についての情報。キーは情報の種類を表すURI
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub properties: BTreeMap<String, Option<String>>,
-    /// 同じ`rel`のリンクが複数あれば、前にあるものほど優先する
+    /// 同じ`rel`のリンクが複数あれば、前にあるものほど優先度が高い
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<Link>,
 }
