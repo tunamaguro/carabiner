@@ -87,7 +87,11 @@ pub struct Decimal {
 
 impl Decimal {
     /// `thousandths`を1000で割った値を作る
-    pub(crate) fn from_thousandths(thousandths: i64) -> Result<Self, Error> {
+    ///
+    /// # Errors
+    ///
+    /// `thousandths`が15桁を超えるとき
+    pub fn from_thousandths(thousandths: i64) -> Result<Self, Error> {
         if !(-MAX_15_DIGITS..=MAX_15_DIGITS).contains(&thousandths) {
             return Err(Error::invalid_value(
                 "the integer part of the decimal has more than 12 digits",
@@ -96,36 +100,9 @@ impl Decimal {
         Ok(Self { thousandths })
     }
 
-    pub(crate) fn thousandths(self) -> i64 {
+    /// 1000倍した値
+    pub fn thousandths(self) -> i64 {
         self.thousandths
-    }
-}
-
-impl TryFrom<f64> for Decimal {
-    type Error = Error;
-
-    /// 小数第3位までに丸める。ちょうど中間の値は、末尾が偶数になる側に丸める
-    fn try_from(value: f64) -> Result<Self, Error> {
-        if !value.is_finite() || value.abs() >= 1e12 {
-            return Err(Error::invalid_value(
-                "the decimal is not a number whose integer part has at most 12 digits",
-            ));
-        }
-        // 1000倍して丸めると、2進数の誤差で0.5015のような中間の値を取り違える。
-        // `f64`の10進表記は末尾に余分な0がないので、4桁目以降は文字列のまま5と比べられる。
-        let text = value.abs().to_string();
-        let (integer, fraction) = text.split_once('.').unwrap_or((&text, ""));
-        let (fraction, rest) = fraction.split_at(fraction.len().min(3));
-        let thousandths: i64 = format!("{integer}{fraction:0<3}")
-            .parse()
-            .expect("at most 15 digits fit in i64");
-        let rounds_up = rest > "5" || (rest == "5" && thousandths % 2 == 1);
-        let thousandths = thousandths + i64::from(rounds_up);
-        Self::from_thousandths(if value < 0.0 {
-            -thousandths
-        } else {
-            thousandths
-        })
     }
 }
 

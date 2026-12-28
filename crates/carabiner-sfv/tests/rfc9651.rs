@@ -9,8 +9,8 @@ fn integer(value: i64) -> BareItem<'static> {
     Integer::try_from(value).unwrap().into()
 }
 
-fn decimal(value: f64) -> BareItem<'static> {
-    Decimal::try_from(value).unwrap().into()
+fn decimal(thousandths: i64) -> BareItem<'static> {
+    Decimal::from_thousandths(thousandths).unwrap().into()
 }
 
 fn string(value: &str) -> BareItem<'_> {
@@ -45,7 +45,7 @@ fn parse_bare_item(value: &str) -> BareItem<'_> {
 fn bare_items_are_read_and_written() {
     for (text, value) in [
         ("42", integer(42)),
-        ("-4.5", decimal(-4.5)),
+        ("-4.5", decimal(-4500)),
         (r#""b\\a\"r""#, string(r#"b\a"r"#)),
         ("foo123/456", token("foo123/456")),
         (

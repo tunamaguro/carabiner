@@ -55,18 +55,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn encodes_and_decodes_the_rfc4648_test_vectors() {
-        for (decoded, encoded) in [
-            ("", ""),
-            ("f", "Zg=="),
-            ("fo", "Zm8="),
-            ("foo", "Zm9v"),
-            ("foob", "Zm9vYg=="),
-            ("fooba", "Zm9vYmE="),
-            ("foobar", "Zm9vYmFy"),
-        ] {
-            assert_eq!(encode(decoded.as_bytes()), encoded);
-            assert_eq!(decode(encoded).as_deref(), Some(decoded.as_bytes()));
+    fn encodes_and_decodes_known_values() {
+        let values: [(&[u8], &str); 8] = [
+            // RFC 4648の10節の例
+            (b"", ""),
+            (b"f", "Zg=="),
+            (b"fo", "Zm8="),
+            (b"foo", "Zm9v"),
+            (b"foob", "Zm9vYg=="),
+            (b"fooba", "Zm9vYmE="),
+            (b"foobar", "Zm9vYmFy"),
+            // RFC 4648の例にない`+`と`/`
+            (&[0xfb, 0xef, 0xff], "++//"),
+        ];
+        for (decoded, encoded) in values {
+            assert_eq!(encode(decoded), encoded);
+            assert_eq!(decode(encoded).as_deref(), Some(decoded));
         }
     }
 

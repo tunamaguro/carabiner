@@ -32,11 +32,7 @@ fn integer() -> impl Strategy<Value = Integer> {
 }
 
 fn decimal() -> impl Strategy<Value = Decimal> {
-    up_to_15_digits().prop_map(decimal_from_thousandths)
-}
-
-fn decimal_from_thousandths(thousandths: i64) -> Decimal {
-    Decimal::try_from(thousandths as f64 / 1000.0).unwrap()
+    up_to_15_digits().prop_map(|thousandths| Decimal::from_thousandths(thousandths).unwrap())
 }
 
 fn bare_item() -> impl Strategy<Value = BareItem<'static>> {
@@ -109,18 +105,23 @@ proptest! {
         prop_assert_eq!(Item::parse([&text]), Ok(item));
     }
 
+    /// 行が1つなら、書いた値を読むと元の値に戻ることになる
     #[test]
-    fn lists_round_trip(list in list()) {
-        let text = list.serialize();
+    fn field_lines_are_combined(
+        lists in vec(list(), 0..4),
+        dictionaries in vec(dictionary(), 0..4),
+        item in item(),
+    ) {
+        let lines: Vec<String> = lists.iter().filter_map(List::serialize).collect();
+        let members = lists.into_iter().flat_map(|list| list.members).collect();
+        prop_assert_eq!(List::parse(&lines), Ok(List { members }));
 
-        prop_assert_eq!(List::parse(&text), Ok(list));
-    }
+        let lines: Vec<String> = dictionaries.iter().filter_map(Dictionary::serialize).collect();
+        let combined = dictionaries.into_iter().flatten().collect();
+        prop_assert_eq!(Dictionary::parse(&lines), Ok(combined));
 
-    #[test]
-    fn dictionaries_round_trip(dictionary in dictionary()) {
-        let text = dictionary.serialize();
-
-        prop_assert_eq!(Dictionary::parse(&text), Ok(dictionary));
+        let line = item.serialize();
+        prop_assert_eq!(Item::parse([&line, &line]).ok(), None);
     }
 }
 
@@ -197,24 +198,6 @@ proptest! {
         prop_assert_eq!(Item::parse([&text]).ok(), None);
     }
 
-    #[test]
-    fn field_lines_are_combined(
-        lists in vec(list(), 0..4),
-        dictionaries in vec(dictionary(), 0..4),
-        item in item(),
-    ) {
-        let lines: Vec<String> = lists.iter().filter_map(List::serialize).collect();
-        let members = lists.into_iter().flat_map(|list| list.members).collect();
-        prop_assert_eq!(List::parse(&lines), Ok(List { members }));
-
-        let lines: Vec<String> = dictionaries.iter().filter_map(Dictionary::serialize).collect();
-        let combined = dictionaries.into_iter().flatten().collect();
-        prop_assert_eq!(Dictionary::parse(&lines), Ok(combined));
-
-        let line = item.serialize();
-        prop_assert_eq!(Item::parse([&line, &line]).ok(), None);
-    }
-
     /// RFC 9651の4.2節は、行をつないでから読むように定めている
     ///
     /// 文字列の途中で行が分かれているときだけは、エラーにすることを認めている。
@@ -266,48 +249,25 @@ proptest! {
 
     #[test]
     fn decimals_have_at_most_12_integer_and_3_fraction_digits(
-        sign in "-?",
-        integer in "0{0,7}[0-9]{1,7}",
-        fraction in "[0-9]{0,5}",
+        thousandths in prop_oneof![
+            any::<i64>(),
+            MAX_INTEGER - 2..=MAX_INTEGER + 2,
+            -MAX_INTEGER - 2..=-MAX_INTEGER + 2,
+        ],
+        (sign, integer, fraction) in ("-?", "0{0,7}[0-9]{1,7}", "[0-9]{0,5}"),
     ) {
-        let text = format!("{sign}{integer}.{fraction}");
-        let is_valid = integer.len() <= 12 && (1..=3).contains(&fraction.len());
-        let expected =
-            is_valid.then(|| Item::new(Decimal::try_from(text.parse::<f64>().unwrap()).unwrap()));
+        let decimal = Decimal::from_thousandths(thousandths);
+        prop_assert_eq!(decimal.is_ok(), thousandths.unsigned_abs() <= MAX_INTEGER.unsigned_abs());
 
+        let text = format!("{sign}{integer}.{fraction}");
+        let value: f64 = text.parse().unwrap();
+        let expected = (integer.len() <= 12 && (1..=3).contains(&fraction.len()))
+            .then(|| Decimal::from_thousandths((value * 1000.0).round() as i64).unwrap());
         let date = format!("@{text}");
         prop_assert_eq!(Item::parse([&date]).ok(), None);
-        prop_assert_eq!(Item::parse([&text]).ok(), expected);
-    }
-
-    #[test]
-    fn decimals_are_rounded_to_three_places_with_ties_to_even(
-        thousandths in -MAX_INTEGER / 10..=MAX_INTEGER / 10,
-        last_digit in prop_oneof![Just(5), 0..10_i64],
-    ) {
-        let value = (thousandths * 10 + last_digit) as f64 / 10000.0;
-        let rounds_up = last_digit > 5 || (last_digit == 5 && thousandths % 2 != 0);
-
-        prop_assert_eq!(
-            Decimal::try_from(value),
-            Ok(decimal_from_thousandths(thousandths + i64::from(rounds_up)))
-        );
-    }
-
-    #[test]
-    fn decimals_are_close_to_the_original_f64(
-        value in prop_oneof![
-            proptest::num::f64::ANY,
-            -2e12..2e12,
-            999_999_999_999.999..1_000_000_000_000.001,
-        ],
-    ) {
-        let decimal = Decimal::try_from(value);
-
-        prop_assert_eq!(decimal.is_ok(), value.abs() < 999_999_999_999.999_5);
-        if let Ok(decimal) = decimal {
-            // 0.0005は丸めの誤差、残りは12桁の整数部を持つ`f64`の誤差
-            prop_assert!((f64::from(decimal) - value).abs() <= 0.0005 + 0.0002);
+        prop_assert_eq!(Item::parse([&text]).ok(), expected.map(Item::new));
+        if let Some(decimal) = expected {
+            prop_assert_eq!(f64::from(decimal), value);
         }
     }
 
