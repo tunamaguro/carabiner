@@ -13,7 +13,7 @@ struct Cli {
 
 #[derive(clap::Subcommand)]
 enum Command {
-    /// サーバーを動かす。始める前にデータベースを最新の形にする。
+    /// サーバーを動かす
     Serve {
         /// 待ち受けるアドレス
         #[arg(long, env = "CARABINER_LISTEN", default_value = "127.0.0.1:3000")]
@@ -61,7 +61,6 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let app = App::open(&cli.config).await?;
     match cli.command {
         Command::Serve { listen } => {
-            app.migrate().await?;
             let listener = tokio::net::TcpListener::bind(listen).await?;
             let mut terminate =
                 tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;

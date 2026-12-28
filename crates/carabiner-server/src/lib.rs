@@ -2,17 +2,26 @@
 
 use std::sync::Arc;
 
+use rustls_platform_verifier::ConfigVerifierExt;
+
 use carabiner_domain::Instance;
 use carabiner_store::{PgStore, SqliteStore};
 
-mod clean_up;
+use crate::cloud_tasks::CloudTasks;
+use crate::workers::Workers;
+
+mod cloud_tasks;
+pub use cloud_tasks::CloudTasksConfig;
 mod system;
+mod workers;
+
+const MAX_IDLE_TIME: std::time::Duration = std::time::Duration::from_secs(30);
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 #[derive(Debug, Clone, clap::Args)]
 pub struct Config {
-    /// 保存先。`sqlite:<ファイル>` か `postgres://...`
+    /// 保存先。`sqlite:<ファイル>` か `postgres://...`。`?sslmode=require` を付けると、証明書を確かめて TLS で接続する。
     #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
     pub database_url: String,
     /// サーバーを公開する URL。`https://carabiner.example` のように、パスを付けずに書く。連合を始めたら変えない。
@@ -26,6 +35,8 @@ pub struct Config {
     pub media_dir: std::path::PathBuf,
     #[command(flatten)]
     pub s3: Option<S3Config>,
+    #[command(flatten)]
+    pub cloud_tasks: Option<CloudTasksConfig>,
 }
 
 /// アップロードされたファイルを、S3 互換のサービスに保存するための設定
@@ -56,6 +67,7 @@ pub struct S3Config {
 pub struct App {
     pub instance: Instance,
     origin: String,
+    cloud_tasks: Option<CloudTasksConfig>,
     federation: Arc<carabiner_activitypub::Server>,
     jobs: Arc<dyn carabiner_job_queue::JobStore>,
     database: Database,
@@ -85,11 +97,25 @@ impl App {
             jobs = Arc::new(carabiner_job_queue::RusqliteQueue::new(conn.clone()));
             database = Database::Sqlite(sqlite, conn);
         } else {
-            let manager = deadpool_postgres::Manager::new(
-                config.database_url.parse()?,
-                deadpool_postgres::tokio_postgres::NoTls,
-            );
-            let pool = deadpool_postgres::Pool::builder(manager).build()?;
+            let pg_config: tokio_postgres::Config = config.database_url.parse()?;
+            let manager = if pg_config.get_ssl_mode() == tokio_postgres::config::SslMode::Require {
+                let tls = rustls::ClientConfig::with_platform_verifier()?;
+                let tls = tokio_postgres_rustls::MakeRustlsConnect::new(tls);
+                deadpool_postgres::Manager::new(pg_config, tls)
+            } else {
+                deadpool_postgres::Manager::new(pg_config, tokio_postgres::NoTls)
+            };
+            // 要求がなくて止まっていた間に、気付かないうちに切れた接続を使わない
+            let is_fresh = deadpool_postgres::Hook::sync_fn(|_, metrics| {
+                if metrics.last_used() < MAX_IDLE_TIME {
+                    Ok(())
+                } else {
+                    Err(deadpool_postgres::HookError::message("idle for too long"))
+                }
+            });
+            let pool = deadpool_postgres::Pool::builder(manager)
+                .pre_recycle(is_fresh)
+                .build()?;
             let postgres = PgStore::new(pool.clone());
             store = Arc::new(postgres.clone());
             federation_store = Arc::new(postgres.clone());
@@ -141,6 +167,7 @@ impl App {
             )),
             instance,
             origin,
+            cloud_tasks: config.cloud_tasks.clone(),
             jobs,
             database,
         })
@@ -157,12 +184,17 @@ impl App {
 
     /// `shutdown` が完了するまで、HTTP の要求に答え、ジョブを実行する
     ///
+    /// [`cloud_tasks`](Config::cloud_tasks) を指定していなければ、始める前に [`migrate`](Self::migrate) と同じ処理をする。
+    ///
     /// 受け付けた要求と実行中のジョブが終わってから戻る。
     pub async fn serve(
         self,
         listener: tokio::net::TcpListener,
         shutdown: impl Future<Output = ()> + Send + 'static,
     ) -> Result<(), BoxError> {
+        if self.cloud_tasks.is_none() {
+            self.migrate().await?;
+        }
         let (stop, stopped) = tokio::sync::watch::channel(false);
         tokio::spawn(async move {
             shutdown.await;
@@ -179,24 +211,33 @@ impl App {
             Database::Postgres(store) => store.event_worker(self.federation.clone()),
         };
         let deliveries = self.federation.worker(self.jobs.clone());
-        let clean_ups = clean_up::worker(
-            self.instance.clone(),
-            self.federation.clone(),
-            self.jobs.clone(),
-        )
-        .await?;
-        let web = carabiner_web::router(self.instance.clone(), self.origin);
-        let http = axum::serve(listener, self.federation.router().merge(web))
-            .with_graceful_shutdown(until_stopped());
-        let (http, (), (), ()) = tokio::join!(
-            async { http.await },
-            events.run_with_graceful_shutdown(until_stopped()),
-            deliveries.run_with_graceful_shutdown(until_stopped()),
-            clean_ups.run_with_graceful_shutdown(until_stopped()),
+        let web = carabiner_web::router(self.instance.clone(), self.origin.clone());
+        let router = self.federation.router().merge(web);
+        let workers = Workers::new(
+            events,
+            deliveries,
+            self.instance,
+            self.federation,
+            self.jobs,
         );
+        let serve = async |router| {
+            axum::serve(listener, router)
+                .with_graceful_shutdown(until_stopped())
+                .await
+        };
+        let served = match self.cloud_tasks {
+            Some(config) => {
+                let cloud_tasks = CloudTasks::new(config, self.origin, workers)?;
+                serve(cloud_tasks.attach(router)).await
+            }
+            None => {
+                workers.schedule_clean_up().await?;
+                tokio::join!(serve(router), workers.run_until(until_stopped())).0
+            }
+        };
         if let Database::Sqlite(_, conn) = self.database {
             conn.close().await;
         }
-        Ok(http?)
+        Ok(served?)
     }
 }

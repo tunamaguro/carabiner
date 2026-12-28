@@ -22,12 +22,25 @@ carabiner-web = { workspace = true }
 clap = { workspace = true, features = ["derive", "env"] }
 deadpool-postgres = { workspace = true }
 getrandom = { workspace = true }
+jiff = { workspace = true }
+reqwest = { workspace = true, features = ["json"] }
 rusqlite = { workspace = true }
+rustls = { workspace = true }
+rustls-platform-verifier = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
 tokio = { workspace = true, features = [
   "macros",
   "net",
   "rt-multi-thread",
   "signal",
 ] }
+tokio-postgres = { workspace = true }
+tokio-postgres-rustls = { workspace = true, features = ["aws-lc-rs"] }
+tokio-util = { workspace = true }
+tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
+
+[dev-dependencies]
+axum = { workspace = true, features = ["json"] }
+tokio = { workspace = true, features = ["process", "time"] }

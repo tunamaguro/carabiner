@@ -1,18 +1,79 @@
-//! いらなくなったものを、定期的に消す
+//! ジョブを実行するワーカーをまとめて動かす
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use carabiner_job_queue::{Attempt, Error, Job, JobFailure, JobStore, Json, NewJob, Worker};
 
-const INTERVAL: Duration = Duration::from_secs(60 * 60);
+const CLEAN_UP_INTERVAL: Duration = Duration::from_secs(60 * 60);
 const FAILED_JOB_LIFETIME: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
+pub struct Workers {
+    events: Worker<Arc<dyn carabiner_domain::port::Federation>>,
+    deliveries: Worker<carabiner_activitypub::Server>,
+    clean_ups: Worker<CleanUpContext>,
+    jobs: Arc<dyn JobStore>,
+}
+
+impl Workers {
+    pub fn new(
+        events: Worker<Arc<dyn carabiner_domain::port::Federation>>,
+        deliveries: Worker<carabiner_activitypub::Server>,
+        instance: carabiner_domain::Instance,
+        federation: Arc<carabiner_activitypub::Server>,
+        jobs: Arc<dyn JobStore>,
+    ) -> Self {
+        let context = CleanUpContext {
+            instance,
+            federation,
+            jobs: jobs.clone(),
+        };
+        Self {
+            events,
+            deliveries,
+            clean_ups: Worker::new(jobs.clone(), context)
+                .register::<Json<CleanUp>>(std::num::NonZeroUsize::MIN),
+            jobs,
+        }
+    }
+
+    /// `signal` が完了するまでジョブを実行し、実行中のジョブが終わってから戻る
+    pub async fn run_until(&self, signal: impl Future<Output = ()>) {
+        let stopping = tokio_util::sync::CancellationToken::new();
+        tokio::join!(
+            self.events.run_with_graceful_shutdown(stopping.cancelled()),
+            self.deliveries
+                .run_with_graceful_shutdown(stopping.cancelled()),
+            self.clean_ups
+                .run_with_graceful_shutdown(stopping.cancelled()),
+            async {
+                signal.await;
+                stopping.cancel();
+            },
+        );
+    }
+
+    pub async fn next_run_in(&self) -> Result<Option<Duration>, Error> {
+        let next = [
+            self.events.next_run_in().await?,
+            self.deliveries.next_run_in().await?,
+            self.clean_ups.next_run_in().await?,
+        ];
+        Ok(next.into_iter().flatten().min())
+    }
+
+    /// 掃除が予定されていなければ、すぐに始める
+    pub async fn schedule_clean_up(&self) -> Result<(), Error> {
+        schedule_clean_up(&*self.jobs, Duration::ZERO).await
+    }
+}
+
+/// いらなくなったものを消す。終わりなく、間を置いて繰り返す。
 #[derive(serde::Serialize, serde::Deserialize)]
 struct CleanUp;
 
 #[derive(Clone)]
-pub struct Context {
+struct CleanUpContext {
     instance: carabiner_domain::Instance,
     federation: Arc<carabiner_activitypub::Server>,
     jobs: Arc<dyn JobStore>,
@@ -20,11 +81,11 @@ pub struct Context {
 
 impl Job for CleanUp {
     const QUEUE_NAME: &'static str = "clean_up";
-    type Context = Context;
+    type Context = CleanUpContext;
 
-    async fn call(self, context: Context, _: &dyn Attempt) -> Result<(), JobFailure> {
+    async fn call(self, context: CleanUpContext, _: &dyn Attempt) -> Result<(), JobFailure> {
         // 掃除に失敗しても次回が来るように、次回の分を先に登録する
-        schedule(&*context.jobs, INTERVAL).await?;
+        schedule_clean_up(&*context.jobs, CLEAN_UP_INTERVAL).await?;
         context.instance.clean_up().await?;
         context.federation.clean_up().await?;
         context.jobs.delete_failed(FAILED_JOB_LIFETIME).await?;
@@ -32,22 +93,7 @@ impl Job for CleanUp {
     }
 }
 
-/// 掃除を実行する `Worker` を作り、最初の掃除を登録する
-pub async fn worker(
-    instance: carabiner_domain::Instance,
-    federation: Arc<carabiner_activitypub::Server>,
-    jobs: Arc<dyn JobStore>,
-) -> Result<Worker<Context>, Error> {
-    schedule(&*jobs, Duration::ZERO).await?;
-    let context = Context {
-        instance,
-        federation,
-        jobs: jobs.clone(),
-    };
-    Ok(Worker::new(jobs, context).register::<Json<CleanUp>>(std::num::NonZeroUsize::MIN))
-}
-
-async fn schedule(jobs: &dyn JobStore, delay: Duration) -> Result<(), Error> {
+async fn schedule_clean_up(jobs: &dyn JobStore, delay: Duration) -> Result<(), Error> {
     let job = NewJob {
         delay,
         unique_key: Some(CleanUp::QUEUE_NAME.to_owned()),

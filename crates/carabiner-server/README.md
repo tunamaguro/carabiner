@@ -13,7 +13,7 @@ carabiner admin create alice
 carabiner serve
 ```
 
-- `DATABASE_URL`には、`sqlite:<ファイル>`か`postgres://...`を指定する。
+- `DATABASE_URL`には、`sqlite:<ファイル>`か`postgres://...`を指定する。`postgres://...?sslmode=require`とすると、証明書を確かめてTLSで接続する。
 - `CARABINER_ORIGIN`には、サーバーを公開するURLを指定する。他のサーバーはこのURLでアカウントと投稿を覚えるので、連合を始めたら変えない。
 - `serve`は`127.0.0.1:3000`で待ち受ける。`CARABINER_LISTEN`で変えられる。HTTPSは、手前に置くリバースプロキシで受ける。
 - `serve`は、始める前に`migrate`と同じ処理をする。
@@ -34,6 +34,31 @@ export CARABINER_S3_SECRET_KEY=...
 ```
 
 バケット名をホスト名に入れられないサービスでは、`CARABINER_S3_PATH_STYLE=true`も指定する。
+
+## コンテナ系クラウドで動かす
+
+Google CloudのCloud Runで、最小インスタンス数を0にして動かせる。DBにはPostgreSQLを、ファイルの保存先にはS3互換のサービスを使う。
+
+コンテナイメージは`nix build .#container`で作る。`0.0.0.0:8080`で待ち受ける。
+
+インスタンスが動いていない間は、Cloud Tasksに起こしてもらってジョブを実行する。次の環境変数を両方指定する。
+
+```sh
+export CARABINER_CLOUD_TASKS_QUEUE=projects/<プロジェクト>/locations/<リージョン>/queues/<キュー>
+export CARABINER_JOBS_TOKEN=...  # 推測できない文字列
+```
+
+- `serve`は`migrate`をしない。新しい版を配置する前に、`carabiner migrate`を単独で実行する。
+- 起こすための要求は、`CARABINER_ORIGIN`の`/internal/run-jobs`に届く。`CARABINER_JOBS_TOKEN`が付いていない要求は断る。
+- サービスアカウントには、キューにタスクを追加する権限（`roles/cloudtasks.enqueuer`）を付ける。
+- 要求の制限時間は、既定の300秒より短くしない。
+
+DBには、次のように接続する。
+
+- Neon：`postgres://<ユーザー>:<パスワード>@<ホスト>/<DB>?sslmode=require`
+- Cloud SQL：`postgres://<ユーザー>:<パスワード>@/<DB>?host=/cloudsql/<接続名>`
+
+Cloud Storageは、HMACキーを作ると、S3互換のサービスとして使える。`CARABINER_S3_ENDPOINT`に`https://storage.googleapis.com`を、`CARABINER_S3_REGION`に`auto`を指定する。
 
 ## 管理者
 
