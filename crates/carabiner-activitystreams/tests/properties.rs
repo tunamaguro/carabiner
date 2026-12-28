@@ -303,6 +303,25 @@ proptest! {
     }
 
     #[test]
+    fn a_struct_reads_a_document_as_the_enum_does(document in document(1)) {
+        macro_rules! compare {
+            ($($name:ident),*) => {
+                match read(&document) {
+                    ObjectOrLink::Iri(_) => unreachable!(),
+                    $(ObjectOrLink::$name(expected) => {
+                        let read: carabiner_activitystreams::$name = serde_json::from_value(document).unwrap();
+                        prop_assert_eq!(read, *expected);
+                    })*
+                }
+            };
+        }
+        compare!(
+            Link, Object, Activity, Question, Actor, Collection, CollectionPage, Relationship,
+            Place, Profile, Tombstone
+        );
+    }
+
+    #[test]
     fn equivalent_spellings_are_equal(document in document(1)) {
         let respelled = rewrite(&document, &|kind, value| match (kind, value) {
             (Texts | Nodes | NodeList | Closed, Value::Array(mut values)) if values.len() == 1 => {
