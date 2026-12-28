@@ -17,6 +17,7 @@ carabiner-job-queue = { path = "crates/carabiner-job-queue" }
 carabiner-domain = { path = "crates/carabiner-domain" }
 carabiner-activitypub = { path = "crates/carabiner-activitypub" }
 carabiner-store = { path = "crates/carabiner-store" }
+carabiner-media = { path = "crates/carabiner-media" }
 carabiner-test-db = { path = "crates/carabiner-test-db" }
 
 tokio = "1.55.0"
@@ -27,6 +28,9 @@ tracing = "0.1.45"
 axum = { version = "0.8.9", default-features = false }
 reqwest = { version = "0.13.5", default-features = false, features = [
   "rustls",
+] }
+rusty-s3 = { version = "0.12.0", default-features = false, features = [
+  "aws-lc-rs",
 ] }
 url = "2.5.9"
 sfv = "0.17.0"
@@ -54,6 +58,7 @@ syn = "3.0.10"
 
 pretty_assertions = "1.4.1"
 rstest = "0.29.1"
+tempfile = "3.27.0"
 proptest = "1.12.0"
 test-context = "0.5.8"
 trybuild = "1.0.128"

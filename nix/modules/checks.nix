@@ -27,6 +27,7 @@
               pkgs.cacert
               pkgs.postgresql_19
               pkgs.postgresqlTestHook
+              pkgs.versitygw
             ];
             postgresqlTestUserOptions = "LOGIN CREATEDB";
             postgresqlTestSetupPost = ''

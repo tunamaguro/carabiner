@@ -14,6 +14,7 @@
           pkgs.cargo-flamegraph
           pkgs.sqlc
           pkgs.postgresql_19
+          pkgs.versitygw
         ];
         POSTGRES_DATABASE_URL = "postgres://root:password@127.0.0.1:5432/app";
         # Atlas は空のデータベースを必要とするので、アプリが使わない `postgres` を渡す
