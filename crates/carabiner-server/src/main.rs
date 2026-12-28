@@ -3,6 +3,7 @@ use clap::Parser;
 
 /// 少人数で使う ActivityPub 対応のマイクロブログ
 #[derive(clap::Parser)]
+#[command(name = "carabiner")]
 struct Cli {
     #[command(flatten)]
     config: Config,

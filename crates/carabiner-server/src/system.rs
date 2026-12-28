@@ -46,4 +46,22 @@ impl port::PasswordHasher for Argon2Hasher {
             .map_err(|error| Failure::new(error.to_string()))
         })
     }
+
+    fn verify(&self, password: String, hash: String) -> BoxFuture<'_, Result<bool, Failure>> {
+        Box::pin(async move {
+            let _permit = self.0.acquire().await.map_err(Failure::new)?;
+            tokio::task::spawn_blocking(move || {
+                use argon2::PasswordVerifier;
+                let hash = argon2::PasswordHash::new(&hash)?;
+                match argon2::Argon2::default().verify_password(password.as_bytes(), &hash) {
+                    Ok(()) => Ok(true),
+                    Err(argon2::password_hash::Error::PasswordInvalid) => Ok(false),
+                    Err(error) => Err(error),
+                }
+            })
+            .await
+            .map_err(Failure::new)?
+            .map_err(|error| Failure::new(error.to_string()))
+        })
+    }
 }

@@ -5,6 +5,7 @@ use std::sync::Arc;
 use carabiner_domain::Instance;
 use carabiner_store::{PgStore, SqliteStore};
 
+mod clean_up;
 mod system;
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
@@ -12,7 +13,7 @@ type BoxError = Box<dyn std::error::Error + Send + Sync>;
 #[derive(Debug, Clone, clap::Args)]
 pub struct Config {
     /// 保存先。`sqlite:<ファイル>` か `postgres://...`
-    #[arg(long, env = "DATABASE_URL")]
+    #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
     pub database_url: String,
     /// サーバーを公開する URL。`https://carabiner.example` のように、パスを付けずに書く。連合を始めたら変えない。
     #[arg(long, env = "CARABINER_ORIGIN")]
@@ -20,11 +21,41 @@ pub struct Config {
     /// 公開されていないアドレスや `http` のサーバーとの連合を許す。開発のときだけ使う。
     #[arg(long, env = "CARABINER_ALLOW_INSECURE_PEERS")]
     pub allow_insecure_peers: bool,
+    /// アップロードされたファイルを保存するディレクトリ。S3 互換のサービスに保存するときは使わない。
+    #[arg(long, env = "CARABINER_MEDIA_DIR", default_value = "media")]
+    pub media_dir: std::path::PathBuf,
+    #[command(flatten)]
+    pub s3: Option<S3Config>,
+}
+
+/// アップロードされたファイルを、S3 互換のサービスに保存するための設定
+#[derive(Debug, Clone, clap::Args)]
+pub struct S3Config {
+    /// `https://s3.ap-northeast-1.amazonaws.com` のような、バケット名を含まない URL
+    #[arg(long, env = "CARABINER_S3_ENDPOINT", required = false)]
+    pub s3_endpoint: String,
+    #[arg(long, env = "CARABINER_S3_REGION", required = false)]
+    pub s3_region: String,
+    #[arg(long, env = "CARABINER_S3_BUCKET", required = false)]
+    pub s3_bucket: String,
+    #[arg(long, env = "CARABINER_S3_ACCESS_KEY", required = false)]
+    pub s3_access_key: String,
+    #[arg(
+        long,
+        env = "CARABINER_S3_SECRET_KEY",
+        hide_env_values = true,
+        required = false
+    )]
+    pub s3_secret_key: String,
+    /// バケット名を、ホスト名ではなく URL のパスに入れる
+    #[arg(long, env = "CARABINER_S3_PATH_STYLE")]
+    pub s3_path_style: bool,
 }
 
 /// 組み立てた carabiner
 pub struct App {
     pub instance: Instance,
+    origin: String,
     federation: Arc<carabiner_activitypub::Server>,
     jobs: Arc<dyn carabiner_job_queue::JobStore>,
     database: Database,
@@ -77,10 +108,25 @@ impl App {
                 random: random.clone(),
             },
         )?);
+        let blobs: Arc<dyn carabiner_domain::port::Blobs> = match &config.s3 {
+            Some(s3) => Arc::new(carabiner_media::S3Blobs::new(
+                carabiner_media::S3Settings {
+                    endpoint: s3.s3_endpoint.clone(),
+                    region: s3.s3_region.clone(),
+                    bucket: s3.s3_bucket.clone(),
+                    access_key: s3.s3_access_key.clone(),
+                    secret_key: s3.s3_secret_key.clone(),
+                    path_style: s3.s3_path_style,
+                },
+            )?),
+            None => Arc::new(carabiner_media::FileBlobs::new(&config.media_dir)),
+        };
         let instance = Instance::new(carabiner_domain::Ports {
             host: client.host().clone(),
             store,
             directory: client.clone(),
+            media_cleaner: Arc::new(carabiner_media::ImageCleaner::default()),
+            blobs,
             password_hasher: Arc::new(system::Argon2Hasher::new()),
             clock,
             random,
@@ -92,6 +138,7 @@ impl App {
                 jobs.clone(),
             )),
             instance,
+            origin: config.origin.clone(),
             jobs,
             database,
         })
@@ -130,12 +177,15 @@ impl App {
             Database::Postgres(store) => store.event_worker(self.federation.clone()),
         };
         let deliveries = self.federation.worker(self.jobs.clone());
-        let http =
-            axum::serve(listener, self.federation.router()).with_graceful_shutdown(until_stopped());
-        let (http, (), ()) = tokio::join!(
+        let clean_ups = clean_up::worker(self.instance.clone(), self.jobs.clone()).await?;
+        let web = carabiner_web::router(self.instance.clone(), self.origin);
+        let http = axum::serve(listener, self.federation.router().merge(web))
+            .with_graceful_shutdown(until_stopped());
+        let (http, (), (), ()) = tokio::join!(
             async { http.await },
             events.run_with_graceful_shutdown(until_stopped()),
             deliveries.run_with_graceful_shutdown(until_stopped()),
+            clean_ups.run_with_graceful_shutdown(until_stopped()),
         );
         if let Database::Sqlite(_, conn) = self.database {
             conn.close().await;

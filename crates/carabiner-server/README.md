@@ -19,6 +19,22 @@ carabiner serve
 - `serve`は、始める前に`migrate`と同じ処理をする。
 - `SIGTERM`か`SIGINT`を受けると、処理中の要求とジョブが終わってから止まる。
 
+## アップロードされたファイル
+
+ファイルは、`CARABINER_MEDIA_DIR`で指定したディレクトリに保存する。既定は、実行した場所の`media`である。
+
+次の環境変数をすべて指定すると、S3互換のサービスに保存する。
+
+```sh
+export CARABINER_S3_ENDPOINT=https://s3.ap-northeast-1.amazonaws.com
+export CARABINER_S3_REGION=ap-northeast-1
+export CARABINER_S3_BUCKET=carabiner
+export CARABINER_S3_ACCESS_KEY=...
+export CARABINER_S3_SECRET_KEY=...
+```
+
+バケット名をホスト名に入れられないサービスでは、`CARABINER_S3_PATH_STYLE=true`も指定する。
+
 ## 管理者
 
 ```sh

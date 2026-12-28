@@ -15,12 +15,15 @@ axum = { workspace = true, features = ["http1", "tokio"] }
 carabiner-activitypub = { workspace = true }
 carabiner-domain = { workspace = true }
 carabiner-job-queue = { workspace = true }
+carabiner-media = { workspace = true }
 carabiner-rusqlite = { workspace = true }
 carabiner-store = { workspace = true }
+carabiner-web = { workspace = true }
 clap = { workspace = true, features = ["derive", "env"] }
 deadpool-postgres = { workspace = true }
 getrandom = { workspace = true }
 rusqlite = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
 tokio = { workspace = true, features = [
   "macros",
   "net",
