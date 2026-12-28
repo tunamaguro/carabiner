@@ -32,7 +32,7 @@ podman exec carabiner-interop_carabiner_1 /app/carabiner admin create alice
 python3 scenario.py
 ```
 
-carabinerのWeb UIと相手のAPIを操作し、フォロー、投稿、返信、いいね、ブースト、画像、削除、ブロック、連合の遮断が双方向に働くことを確かめる。
+carabinerのWeb UIと相手のAPIを操作し、フォロー、投稿、返信、ダイレクトな投稿、注意書き、編集、いいね、ブースト、画像、動画、削除、ブロック、連合の遮断が双方向に働くことを確かめる。
 
 PostgreSQLで確かめるときは、`carabiner`の`DATABASE_URL`を`postgres://interop:interop@postgres/carabiner`にする。
 

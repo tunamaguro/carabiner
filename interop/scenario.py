@@ -1,5 +1,6 @@
 """carabiner の Web UI と相手の API を操作して、連合の機能を端から端まで確かめる"""
 
+import base64
 import html
 import re
 import struct
@@ -88,12 +89,23 @@ def png(color):
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
 
 
-def upload(host, token, description):
+def mp4():
+    """一色の短い動画"""
+    made = exec_in(
+        "mastodon-web", "bash", "-c",
+        "head -c $((64 * 64 * 3 * 25)) /dev/zero"
+        " | ffmpeg -v error -f rawvideo -pixel_format rgb24 -video_size 64x64 -framerate 25 -i - -pix_fmt yuv420p -y /tmp/black.mp4"
+        " && base64 -w0 /tmp/black.mp4",
+    )
+    return base64.b64decode(made)
+
+
+def upload(host, token, description, file, kind):
     boundary = uuid.uuid4().hex
     body = (
         f'--{boundary}\r\nContent-Disposition: form-data; name="description"\r\n\r\n{description}\r\n'
-        f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="a.png"\r\nContent-Type: image/png\r\n\r\n'
-    ).encode() + png((0, 90, 200)) + f"\r\n--{boundary}--\r\n".encode()
+        f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="a.{kind.split("/")[1]}"\r\nContent-Type: {kind}\r\n\r\n'
+    ).encode() + file + f"\r\n--{boundary}--\r\n".encode()
     headers = {"Authorization": f"Bearer {token}", "Content-Type": f"multipart/form-data; boundary={boundary}"}
     status, _, answer = request("POST", f"https://{host}/api/v1/media", body, headers)
     assert status == 200, (status, answer[:300])
@@ -148,6 +160,25 @@ def check_peer(alice, name, api, host, user):
     order = [thread.find(text) for text in (f"followers for {name} {TAG}", f"reply from {name} {TAG}", f"answer to {name} {TAG}")]
     check("the thread shows the three posts in order", -1 < order[0] < order[1] < order[2], order)
 
+    # ダイレクトな投稿
+    alice.publish(f"{me} secret for {name} {TAG}", "direct")
+    mentions = lambda text: next((n["status"] for n in api("GET", "/v1/notifications") if n["type"] == "mention" and text in plain(n["status"]["content"])), None)
+    status = wait_for(f"{name} receives the direct post", lambda: mentions(f"secret for {name} {TAG}"))
+    check("its visibility is direct", status["visibility"] == "direct", status["visibility"])
+    api("POST", "/v1/statuses", status=f"@alice@carabiner.example.com secret from {name} {TAG}", in_reply_to_id=status["id"], visibility="direct")
+    _, markup = wait_for(f"alice receives the direct reply of {name}", lambda: alice.find(f"secret from {name} {TAG}", "/notifications"))
+    check("it is marked as direct", 'title="宛先だけ"' in markup, markup)
+
+    # 注意書きと編集
+    secret = api("POST", "/v1/statuses", status=f"first draft from {name} {TAG}", spoiler_text=f"warning of {name}", visibility="public")
+    _, markup = wait_for(f"alice receives the post of {name} with a warning", lambda: alice.find(f"first draft from {name} {TAG}"))
+    check("it is folded behind the warning", f'<summary dir="auto">warning of {name}</summary>' in markup, markup)
+    # Mastodon は、投稿と同じ秒の編集を、編集として知らせない
+    time.sleep(2)
+    api("PUT", f"/v1/statuses/{secret['id']}", status=f"second draft from {name} {TAG}", spoiler_text="")
+    wait_for(f"alice sees the edit of {name}", lambda: alice.find(f"second draft from {name} {TAG}"))
+    check("the first draft and the warning are gone", not alice.find(f"first draft from {name} {TAG}") and "<summary dir" not in alice.find(f"second draft from {name} {TAG}")[1])
+
     # こちらからのいいねとブースト
     theirs = api("POST", "/v1/statuses", status=f"plain post from {name} {TAG}", visibility="public")
     post, _ = wait_for(f"alice receives the post of {name}", lambda: alice.find(f"plain post from {name} {TAG}"))
@@ -181,13 +212,23 @@ def check_peer(alice, name, api, host, user):
     alice.publish(f"image for {name} {TAG}", **{"image-0": png((200, 0, 0)), "description-0": "a red square"})
     status = wait_for(f"{name} receives the image", lambda: (s := home(f"image for {name} {TAG}")) and s["media_attachments"] and s)
     check("its description is kept", status["media_attachments"][0]["description"] == "a red square")
-    media = upload(host, tokens()[name.lower()], "a blue square")
+    media = upload(host, tokens()[name.lower()], "a blue square", png((0, 90, 200)), "image/png")
     api("POST", "/v1/statuses", status=f"image from {name} {TAG}", media_ids=[media], visibility="public")
     _, markup = wait_for(f"alice receives the image of {name}", lambda: alice.find(f"image from {name} {TAG}"))
     check("it is loaded from the other server", re.search(rf'<img src="https://{re.escape(host)}/[^"]+" alt="a blue square"', markup), markup)
     api("POST", "/v1/statuses", status=f"poll from {name} {TAG}", poll={"options": ["a", "b"], "expires_in": 3600}, visibility="public")
     _, markup = wait_for(f"alice receives the poll of {name}", lambda: alice.find(f"poll from {name} {TAG}"))
     check("it links to the original", "元の投稿を開く" in markup)
+
+    # 動画
+    alice.publish(f"video for {name} {TAG}", **{"image-0": mp4(), "description-0": "a black video"})
+    status = wait_for(f"{name} receives the video", lambda: (s := home(f"video for {name} {TAG}")) and s["media_attachments"] and s)
+    # Mastodon は、音のない動画を gifv と呼ぶ
+    check("it is a video", status["media_attachments"][0]["type"] in ("video", "gifv"), status["media_attachments"])
+    media = upload(host, tokens()[name.lower()], "a video", mp4(), "video/mp4")
+    api("POST", "/v1/statuses", status=f"video from {name} {TAG}", media_ids=[media], visibility="public")
+    _, markup = wait_for(f"alice receives the video of {name}", lambda: alice.find(f"video from {name} {TAG}"))
+    check("it links to the video", "動画を開く" in markup, markup)
 
     # 削除
     doomed = home(f"image for {name} {TAG}")["id"]
