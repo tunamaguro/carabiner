@@ -7547,7 +7547,9 @@ impl TimelineEntriesRow {
         })
     }
 }
-/// Returns the home timeline of viewer_id when account_id is NULL.
+/// Returns the home timeline of viewer_id when account_id is NULL.\
+/// The newest post of every source of a home timeline is visible, so a full page cannot reach below\
+/// the max_entries-th newest of them. A viewer with many follows then reads a few rows per source.
 pub struct TimelineEntries {
     before: i64,
     viewer_id: Option<i64>,
@@ -7580,8 +7582,35 @@ hidden_hosts AS (
         AND restriction.account_id = $2::bigint
 ),
 
-sources AS (
-    SELECT account.id FROM candidates
+sources AS MATERIALIZED (
+    SELECT
+        account.id,
+        (
+            EXISTS (
+                SELECT 1 FROM account_restrictions AS restriction
+                WHERE restriction.account_id = account.id
+                    AND restriction.target_id = $2::bigint
+                    AND restriction.kind = 'block'
+            )
+            OR EXISTS (
+                SELECT 1 FROM host_restrictions AS restriction
+                INNER JOIN accounts AS viewer
+                    ON strpos('.' || viewer.host || ':', '.' || restriction.host || ':') > 0
+                WHERE restriction.account_id = account.id
+                    AND viewer.id = $2::bigint
+                    AND restriction.kind = 'block'
+            )
+        ) AS blocks_viewer,
+        (
+            account.id = $2::bigint
+            OR EXISTS (
+                SELECT 1 FROM follows
+                WHERE follows.follower_id = $2::bigint
+                    AND follows.followee_id = account.id
+                    AND follows.state = 'accepted'
+            )
+        ) AS is_followed
+    FROM candidates
     INNER JOIN accounts AS account ON account.id = candidates.id
     WHERE NOT account.suspended
         AND NOT account.deleted
@@ -7590,6 +7619,23 @@ sources AS (
             SELECT 1 FROM hidden_hosts
             WHERE strpos('.' || account.host || ':', '.' || hidden_hosts.host || ':') > 0
         )
+),
+
+oldest AS (
+    SELECT CASE WHEN count(*) = $3::bigint THEN min(newest.position) ELSE 0 END
+        AS position
+    FROM (
+        SELECT latest.position FROM sources
+        CROSS JOIN LATERAL (
+            SELECT max(posts.id) AS position FROM posts
+            WHERE posts.author_id = sources.id AND posts.id < $1::bigint
+        ) AS latest
+        WHERE $4::bigint IS NULL
+            AND NOT sources.blocks_viewer
+            AND latest.position IS NOT NULL
+        ORDER BY latest.position DESC
+        LIMIT $3::bigint
+    ) AS newest
 )
 
 SELECT
@@ -7599,55 +7645,71 @@ SELECT
     entry.is_boost::boolean AS is_boost
 FROM sources
 CROSS JOIN LATERAL (
-    SELECT item.position, item.post_id, item.is_boost
-    FROM (
+    (
         SELECT posts.id AS position, posts.id AS post_id, FALSE AS is_boost FROM posts
         WHERE posts.author_id = sources.id
-        UNION ALL
+            AND posts.id < $1::bigint
+            AND posts.id >= (SELECT oldest.position FROM oldest)
+            AND NOT sources.blocks_viewer
+            AND (
+                posts.visibility <> 'followers'
+                OR sources.is_followed
+                OR EXISTS (
+                    SELECT 1 FROM post_mentions
+                    WHERE post_mentions.post_id = posts.id
+                        AND post_mentions.account_id = $2::bigint
+                )
+            )
+        ORDER BY posts.id DESC
+        LIMIT $3::bigint
+    )
+    UNION ALL
+    (
         SELECT boosts.id AS position, boosts.post_id, TRUE AS is_boost FROM boosts
+        INNER JOIN posts AS post ON post.id = boosts.post_id
+        INNER JOIN accounts AS author ON author.id = post.author_id
         WHERE boosts.account_id = sources.id
-    ) AS item
-    INNER JOIN posts AS post ON post.id = item.post_id
-    INNER JOIN accounts AS author ON author.id = post.author_id
-    WHERE item.position < $1::bigint
-        AND NOT author.suspended
-        AND NOT author.deleted
-        AND NOT EXISTS (SELECT 1 FROM hidden_accounts WHERE hidden_accounts.id = author.id)
-        AND NOT EXISTS (
-            SELECT 1 FROM hidden_hosts
-            WHERE strpos('.' || author.host || ':', '.' || hidden_hosts.host || ':') > 0
-        )
-        AND NOT EXISTS (
-            SELECT 1 FROM account_restrictions AS restriction
-            WHERE restriction.account_id = author.id
-                AND restriction.target_id = $2::bigint
-                AND restriction.kind = 'block'
-        )
-        AND NOT EXISTS (
-            SELECT 1 FROM host_restrictions AS restriction
-            INNER JOIN accounts AS viewer
-                ON strpos('.' || viewer.host || ':', '.' || restriction.host || ':') > 0
-            WHERE restriction.account_id = author.id
-                AND viewer.id = $2::bigint
-                AND restriction.kind = 'block'
-        )
-        AND (
-            post.visibility <> 'followers'
-            OR author.id = $2::bigint
-            OR EXISTS (
-                SELECT 1 FROM follows
-                WHERE follows.follower_id = $2::bigint
-                    AND follows.followee_id = author.id
-                    AND follows.state = 'accepted'
+            AND boosts.id < $1::bigint
+            AND boosts.id >= (SELECT oldest.position FROM oldest)
+            AND NOT author.suspended
+            AND NOT author.deleted
+            AND NOT EXISTS (SELECT 1 FROM hidden_accounts WHERE hidden_accounts.id = author.id)
+            AND NOT EXISTS (
+                SELECT 1 FROM hidden_hosts
+                WHERE strpos('.' || author.host || ':', '.' || hidden_hosts.host || ':') > 0
             )
-            OR EXISTS (
-                SELECT 1 FROM post_mentions
-                WHERE post_mentions.post_id = post.id
-                    AND post_mentions.account_id = $2::bigint
+            AND NOT EXISTS (
+                SELECT 1 FROM account_restrictions AS restriction
+                WHERE restriction.account_id = author.id
+                    AND restriction.target_id = $2::bigint
+                    AND restriction.kind = 'block'
             )
-        )
-    ORDER BY item.position DESC
-    LIMIT $3::bigint
+            AND NOT EXISTS (
+                SELECT 1 FROM host_restrictions AS restriction
+                INNER JOIN accounts AS viewer
+                    ON strpos('.' || viewer.host || ':', '.' || restriction.host || ':') > 0
+                WHERE restriction.account_id = author.id
+                    AND viewer.id = $2::bigint
+                    AND restriction.kind = 'block'
+            )
+            AND (
+                post.visibility <> 'followers'
+                OR author.id = $2::bigint
+                OR EXISTS (
+                    SELECT 1 FROM follows
+                    WHERE follows.follower_id = $2::bigint
+                        AND follows.followee_id = author.id
+                        AND follows.state = 'accepted'
+                )
+                OR EXISTS (
+                    SELECT 1 FROM post_mentions
+                    WHERE post_mentions.post_id = post.id
+                        AND post_mentions.account_id = $2::bigint
+                )
+            )
+        ORDER BY boosts.id DESC
+        LIMIT $3::bigint
+    )
 ) AS entry
 ORDER BY entry.position DESC
 LIMIT $3::bigint";
@@ -8911,12 +8973,12 @@ WHERE notification.recipient_id = $1
     AND NOT actor.deleted
     AND NOT EXISTS (
         SELECT 1 FROM account_restrictions AS restriction
-        WHERE restriction.account_id = notification.recipient_id
+        WHERE restriction.account_id = $1
             AND restriction.target_id = actor.id
     )
     AND NOT EXISTS (
         SELECT 1 FROM host_restrictions AS restriction
-        WHERE restriction.account_id = notification.recipient_id
+        WHERE restriction.account_id = $1
             AND strpos('.' || actor.host || ':', '.' || restriction.host || ':') > 0
     )
     AND NOT EXISTS (
@@ -8932,22 +8994,22 @@ WHERE notification.recipient_id = $1
             AND NOT EXISTS (
                 SELECT 1 FROM account_restrictions AS restriction
                 WHERE restriction.account_id = author.id
-                    AND restriction.target_id = notification.recipient_id
+                    AND restriction.target_id = $1
                     AND restriction.kind = 'block'
             )
             AND (
                 post.visibility <> 'followers'
-                OR author.id = notification.recipient_id
+                OR author.id = $1
                 OR EXISTS (
                     SELECT 1 FROM follows
-                    WHERE follows.follower_id = notification.recipient_id
+                    WHERE follows.follower_id = $1
                         AND follows.followee_id = author.id
                         AND follows.state = 'accepted'
                 )
                 OR EXISTS (
                     SELECT 1 FROM post_mentions
                     WHERE post_mentions.post_id = post.id
-                        AND post_mentions.account_id = notification.recipient_id
+                        AND post_mentions.account_id = $1
                 )
             )
         )

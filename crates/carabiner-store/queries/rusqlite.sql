@@ -463,7 +463,7 @@ SELECT thread.id FROM thread;
 
 -- Returns the home timeline of viewer_id when account_id is NULL.
 -- name: TimelineEntries :many
-WITH candidates AS (
+WITH RECURSIVE candidates AS (
     SELECT CAST(sqlc.narg(account_id) AS INTEGER) AS id
     UNION ALL
     SELECT CAST(sqlc.narg(viewer_id) AS INTEGER) WHERE CAST(sqlc.narg(account_id) AS INTEGER) IS NULL
@@ -500,26 +500,58 @@ sources AS (
         )
 ),
 
+-- ORDER BY makes the recursion a merge that yields the newest position first and reads only as many
+-- rows as LIMIT needs. Another ORDER BY at the end would read everything.
 items AS (
-    SELECT posts.id AS position, posts.id AS post_id, sources.id AS source_id, 0 AS is_boost
+    SELECT
+        CASE kinds.is_boost
+            WHEN 0 THEN (
+                SELECT max(posts.id) FROM posts
+                WHERE posts.author_id = sources.id
+                    AND posts.id < CAST(sqlc.arg(before) AS INTEGER)
+            )
+            ELSE (
+                SELECT max(boosts.id) FROM boosts
+                WHERE boosts.account_id = sources.id
+                    AND boosts.id < CAST(sqlc.arg(before) AS INTEGER)
+            )
+        END AS position,
+        sources.id AS source_id,
+        kinds.is_boost
     FROM sources
-    INNER JOIN posts ON posts.author_id = sources.id
+    CROSS JOIN (SELECT 0 AS is_boost UNION ALL SELECT 1 AS is_boost) AS kinds
     UNION ALL
-    SELECT boosts.id AS position, boosts.post_id, sources.id AS source_id, 1 AS is_boost
-    FROM sources
-    INNER JOIN boosts ON boosts.account_id = sources.id
+    SELECT
+        CASE items.is_boost
+            WHEN 0 THEN (
+                SELECT max(posts.id) FROM posts
+                WHERE posts.author_id = items.source_id AND posts.id < items.position
+            )
+            ELSE (
+                SELECT max(boosts.id) FROM boosts
+                WHERE boosts.account_id = items.source_id AND boosts.id < items.position
+            )
+        END AS position,
+        items.source_id,
+        items.is_boost
+    FROM items
+    WHERE items.position IS NOT NULL
+    ORDER BY 1 DESC
 )
 
 SELECT
     CAST(items.position AS INTEGER) AS position,
-    CAST(items.post_id AS INTEGER) AS post_id,
+    post.id AS post_id,
     CAST(items.source_id AS INTEGER) AS source_id,
     CAST(items.is_boost AS INTEGER) AS is_boost
 FROM items
-INNER JOIN posts AS post ON post.id = items.post_id
-INNER JOIN accounts AS author ON author.id = post.author_id
-WHERE items.position < CAST(sqlc.arg(before) AS INTEGER)
-    AND NOT author.suspended
+CROSS JOIN posts AS post
+    ON post.id = CASE items.is_boost
+        WHEN 0 THEN items.position
+        ELSE (SELECT boosts.post_id FROM boosts WHERE boosts.id = items.position)
+    END
+CROSS JOIN accounts AS author ON author.id = post.author_id
+WHERE NOT author.suspended
     AND NOT author.deleted
     AND NOT EXISTS (SELECT 1 FROM hidden_accounts WHERE hidden_accounts.id = author.id)
     AND NOT EXISTS (
@@ -555,7 +587,6 @@ WHERE items.position < CAST(sqlc.arg(before) AS INTEGER)
                 AND post_mentions.account_id = CAST(sqlc.narg(viewer_id) AS INTEGER)
         )
     )
-ORDER BY items.position DESC
 LIMIT sqlc.arg(max_entries);
 
 -- name: FindReaction :one
@@ -621,12 +652,12 @@ WHERE notification.recipient_id = sqlc.arg(recipient_id)
     AND NOT actor.deleted
     AND NOT EXISTS (
         SELECT 1 FROM account_restrictions AS restriction
-        WHERE restriction.account_id = notification.recipient_id
+        WHERE restriction.account_id = sqlc.arg(recipient_id)
             AND restriction.target_id = actor.id
     )
     AND NOT EXISTS (
         SELECT 1 FROM host_restrictions AS restriction
-        WHERE restriction.account_id = notification.recipient_id
+        WHERE restriction.account_id = sqlc.arg(recipient_id)
             AND instr('.' || actor.host || ':', '.' || restriction.host || ':') > 0
     )
     AND NOT EXISTS (
@@ -642,22 +673,22 @@ WHERE notification.recipient_id = sqlc.arg(recipient_id)
             AND NOT EXISTS (
                 SELECT 1 FROM account_restrictions AS restriction
                 WHERE restriction.account_id = author.id
-                    AND restriction.target_id = notification.recipient_id
+                    AND restriction.target_id = sqlc.arg(recipient_id)
                     AND restriction.kind = 'block'
             )
             AND (
                 post.visibility <> 'followers'
-                OR author.id = notification.recipient_id
+                OR author.id = sqlc.arg(recipient_id)
                 OR EXISTS (
                     SELECT 1 FROM follows
-                    WHERE follows.follower_id = notification.recipient_id
+                    WHERE follows.follower_id = sqlc.arg(recipient_id)
                         AND follows.followee_id = author.id
                         AND follows.state = 'accepted'
                 )
                 OR EXISTS (
                     SELECT 1 FROM post_mentions
                     WHERE post_mentions.post_id = post.id
-                        AND post_mentions.account_id = notification.recipient_id
+                        AND post_mentions.account_id = sqlc.arg(recipient_id)
                 )
             )
         )

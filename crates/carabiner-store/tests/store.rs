@@ -1,11 +1,13 @@
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
-use carabiner_activitypub::{RemoteActor, Signer};
+use carabiner_activitypub::{ReceivedActivity, RemoteActor, Signer};
 use carabiner_domain::port::Federation;
 use carabiner_domain::{
-    Account, AccountId, Effects, Event, Follow, FollowState, Post, PostId, RichText, Span,
-    SpanKind, Visibility, WebUrl,
+    Account, AccountId, Attachment, Boost, Effects, Emoji, Event, Follow, FollowState, Host,
+    Invite, Media, MediaKey, Notification, NotificationId, NotificationKind, Position, Post,
+    PostId, Reaction, Restriction, RestrictionKind, RestrictionTarget, RichText, Session, Span,
+    SpanKind, StoredMedia, TimelineEntry, Token, Visibility, WebUrl,
 };
 use carabiner_job_queue::Worker;
 use carabiner_store::{PgStore, SqliteStore};
@@ -58,19 +60,40 @@ macro_rules! test_both_stores {
 test_both_stores! {
     local_username_can_be_taken_only_once,
     handle_finds_newest_account_ignoring_case,
-    every_saved_follow_change_is_announced,
-    event_of_unsaved_change_is_not_announced,
+    invite_registers_one_user,
+    login_ends_when_password_changes_or_user_is_suspended_or_deleted,
+    expired_logins_and_invites_are_deleted,
+    profile_change_leaves_other_columns,
+    account_view_counts_and_relates_to_viewer,
+    local_accounts_are_listed_by_username,
+    deleted_account_is_not_found_and_adds_nothing,
+    purge_removes_everything_of_an_account,
+    every_event_is_announced_as_saved,
+    effects_are_saved_only_with_a_change,
+    only_local_users_are_notified_of_others,
+    notification_disappears_with_its_cause,
+    post_is_returned_as_saved_with_its_counts,
     only_posts_related_to_this_instance_are_relevant,
-    home_timeline_pages_through_own_and_followed_posts,
-    only_accepted_follower_follows_author,
-    thread_contains_all_replies_to_oldest_saved_post,
-    thread_of_circular_replies_contains_each_post_once,
+    deleted_received_post_cannot_be_saved_later,
+    involved_accounts_are_returned_once,
+    thread_contains_each_connected_post_once,
+    home_timeline_pages_through_posts_and_boosts,
+    lists_contain_only_posts_visible_to_viewer,
+    hidden_accounts_are_left_out_of_lists,
+    host_restrictions_reach_the_hosts_they_cover,
+    only_media_in_no_use_are_unused,
+    settings_are_default_until_saved,
     actor_keeps_its_id_when_saved_again,
     post_id_belongs_to_one_uri,
-    follower_inboxes_prefer_shared_inbox,
-    first_signing_key_is_kept_for_each_signer,
-    follow_uri_is_replaced_and_outlives_follow,
+    inboxes_are_returned_once,
+    signing_key_and_follow_uri_are_kept,
+    cancelled_activity_is_not_accepted_again,
 }
+
+const NOTHING: Effects = Effects {
+    events: Vec::new(),
+    notifications: Vec::new(),
+};
 
 fn alice() -> AccountId {
     AccountId::from_i64(1)
@@ -158,17 +181,95 @@ fn post(id: i64, author: AccountId, in_reply_to: Option<i64>) -> Post {
     }
 }
 
-async fn thread_ids(store: &impl TestStore, id: i64) -> Vec<i64> {
-    let thread = store.find_thread(PostId::from_i64(id), None).await.unwrap();
-    let mut ids: Vec<_> = thread.iter().map(|view| view.post.id.as_i64()).collect();
-    ids.sort_unstable();
-    ids
+async fn add_post(store: &impl TestStore, post: &Post) {
+    assert!(store.insert_post(post, NOTHING).await.unwrap());
 }
 
-fn event(event: Event) -> Effects {
+/// 承認済みのフォローを加える
+async fn add_follow(store: &impl TestStore, id: i64, follower: AccountId, followee: AccountId) {
+    let follow = follow(id, follower, followee, FollowState::Accepted);
+    assert!(store.insert_follow(&follow, NOTHING).await.unwrap());
+}
+
+fn reaction(id: i64, account: AccountId, post: i64, emoji: Option<&str>) -> Reaction {
+    Reaction {
+        id: carabiner_domain::ReactionId::from_i64(id),
+        account,
+        post: PostId::from_i64(post),
+        emoji: emoji.map(|emoji| Emoji::parse(emoji).unwrap()),
+    }
+}
+
+fn boost(id: i64, account: AccountId, post: i64) -> Boost {
+    Boost {
+        id: carabiner_domain::BoostId::from_i64(id),
+        account,
+        post: PostId::from_i64(post),
+    }
+}
+
+fn notify(id: i64, recipient: AccountId, actor: AccountId, kind: NotificationKind) -> Effects {
     Effects {
-        events: vec![event],
-        ..Effects::default()
+        notifications: vec![Notification {
+            id: NotificationId::from_i64(id),
+            recipient,
+            actor,
+            kind,
+        }],
+        ..NOTHING
+    }
+}
+
+async fn notification_ids(store: &impl TestStore, recipient: AccountId) -> Vec<i64> {
+    let views = store.list_notifications(recipient, None, 100).await;
+    let ids = views.unwrap().into_iter().map(|view| view.notification.id);
+    ids.map(NotificationId::as_i64).collect()
+}
+
+fn positions(entries: &[TimelineEntry]) -> Vec<i64> {
+    entries.iter().map(|e| e.position.as_i64()).collect()
+}
+
+fn token(digit: &str) -> Token {
+    Token::parse(&digit.repeat(64)).unwrap()
+}
+
+fn invite(token: Token, invited_by: AccountId) -> Invite {
+    Invite {
+        token,
+        invited_by,
+        expires_at: UNIX_EPOCH + Duration::from_secs(100),
+    }
+}
+
+fn session(account_id: AccountId) -> Session {
+    Session {
+        account_id,
+        expires_at: UNIX_EPOCH + Duration::from_secs(100),
+    }
+}
+
+async fn insert_media(store: &impl TestStore, digit: &str, owner: AccountId) -> StoredMedia {
+    let file = StoredMedia {
+        key: MediaKey::parse(&digit.repeat(32)).unwrap(),
+        format: carabiner_domain::MediaFormat::WebP,
+    };
+    let media = Media {
+        file: file.clone(),
+        owner,
+        size: 10,
+        uploaded_at: UNIX_EPOCH,
+    };
+    store.insert_media(&media).await.unwrap();
+    let saved = store.find_media(&file.key).await.unwrap();
+    assert_eq!(saved, Some(media));
+    file
+}
+
+fn host_restriction(host: &Host, kind: RestrictionKind) -> Restriction {
+    Restriction {
+        target: RestrictionTarget::Host(host.clone()),
+        kind,
     }
 }
 
@@ -190,15 +291,11 @@ async fn announced(store: &impl TestStore) -> Vec<Event> {
     }
 
     // 最後に保存した出来事が渡るまで待てば、その前に保存した出来事も渡っている
-    let last = post(i64::MAX, alice(), None);
-    let last_event = Event::PostPublished(last.id);
-    store
-        .insert_post(&last, event(last_event.clone()))
-        .await
-        .unwrap();
+    let last = Event::PostPublished(PostId::from_i64(i64::MAX));
+    store.save_event(last.clone()).await.unwrap();
     let recorder = Arc::new(Recorder::default());
     let last_is_announced = async {
-        while !recorder.0.lock().unwrap().contains(&last_event) {
+        while !recorder.0.lock().unwrap().contains(&last) {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     };
@@ -211,7 +308,7 @@ async fn announced(store: &impl TestStore) -> Vec<Event> {
     .expect("the last event was not announced");
 
     let mut events = recorder.0.lock().unwrap().clone();
-    events.retain(|event| *event != last_event);
+    events.retain(|event| *event != last);
     events
 }
 
@@ -266,65 +363,524 @@ async fn handle_finds_newest_account_ignoring_case(store: &impl TestStore) {
     assert_eq!(found, Some(newest));
 }
 
-async fn every_saved_follow_change_is_announced(store: &impl TestStore) {
+async fn invite_registers_one_user(store: &impl TestStore) {
     insert_local(store, alice(), "alice").await;
-    insert_remote(store, bob(), "bob").await;
-    let pending = follow(1, alice(), bob(), FollowState::Pending);
-    let accepted = follow(1, alice(), bob(), FollowState::Accepted);
-    let events = [
-        Event::FollowRequested(pending),
-        Event::FollowCancelled(accepted),
-    ];
+    let invite = invite(token("a"), alice());
+    store.insert_invite(&invite).await.unwrap();
+    let register = async |id: AccountId, username, token: Token| {
+        let user = carabiner_domain::User {
+            account_id: id,
+            role: carabiner_domain::Role::Admin,
+            password_hash: "hash".to_owned(),
+        };
+        let account = account(id, username, None);
+        let is_registered = store.insert_invited_user(&account, &user, &token).await;
+        assert_eq!(
+            store.find_user(id).await.unwrap(),
+            is_registered.as_ref().unwrap().then_some(user)
+        );
+        is_registered.unwrap()
+    };
 
-    let [requested, cancelled] = events.clone().map(event);
-    assert!(store.insert_follow(&pending, requested).await.unwrap());
-    store.accept_follow(pending.id).await.unwrap();
-    let after_accept = store.find_follow(alice(), bob()).await.unwrap();
-    store.delete_follow(pending.id, cancelled).await.unwrap();
-    let after_delete = store.find_follow_by_id(pending.id).await.unwrap();
+    assert!(!register(bob(), "bob", token("b")).await);
+    assert!(!register(bob(), "alice", invite.token.clone()).await);
+    let unused = store.find_invite(&invite.token).await.unwrap();
+    assert_eq!(unused.as_ref(), Some(&invite));
+    assert!(register(bob(), "bob", invite.token.clone()).await);
+    assert_eq!(store.find_invite(&invite.token).await.unwrap(), None);
+    assert!(!register(carol(), "carol", invite.token.clone()).await);
+}
 
-    assert_eq!(after_accept, Some(accepted));
-    assert_eq!(after_delete, None);
-    let announced = announced(store).await;
-    assert_eq!(announced.len(), events.len());
-    for event in &events {
-        let count = |events: &[Event]| events.iter().filter(|e| *e == event).count();
-        assert_eq!(count(&announced), count(&events), "{event:?}");
+async fn login_ends_when_password_changes_or_user_is_suspended_or_deleted(store: &impl TestStore) {
+    insert_local(store, alice(), "alice").await;
+    insert_local(store, bob(), "bob").await;
+    let log_in = async |digit, account, hash| {
+        let session = session(account);
+        let is_inserted = store.insert_session(&token(digit), &session, hash).await;
+        let found = store.find_session(&token(digit)).await.unwrap();
+        assert_eq!(found, is_inserted.as_ref().unwrap().then_some(session));
+        is_inserted.unwrap()
+    };
+    let is_logged_in = async |digit| store.find_session(&token(digit)).await.unwrap().is_some();
+    let has_invite = async |digit| store.find_invite(&token(digit)).await.unwrap().is_some();
+    let invite = async |digit| {
+        let invite = invite(token(digit), alice());
+        store.insert_invite(&invite).await.unwrap();
+    };
+    assert!(log_in("b", bob(), "hash").await);
+
+    assert!(log_in("1", alice(), "hash").await);
+    invite("1").await;
+    store.set_password_hash(alice(), "new").await.unwrap();
+    assert!(!is_logged_in("1").await);
+    assert!(has_invite("1").await);
+    assert!(!log_in("1", alice(), "hash").await);
+
+    assert!(log_in("2", alice(), "new").await);
+    store.set_suspended(alice(), true).await.unwrap();
+    assert!(!is_logged_in("2").await);
+    assert!(!has_invite("1").await);
+    assert!(!log_in("2", alice(), "new").await);
+
+    store.set_suspended(alice(), false).await.unwrap();
+    assert!(log_in("3", alice(), "new").await);
+    invite("3").await;
+    store.mark_account_deleted(alice(), NOTHING).await.unwrap();
+    assert!(!is_logged_in("3").await);
+    assert!(!has_invite("3").await);
+    assert!(!log_in("3", alice(), "new").await);
+
+    assert!(is_logged_in("b").await);
+    store.delete_session(&token("b")).await.unwrap();
+    assert!(!is_logged_in("b").await);
+}
+
+async fn expired_logins_and_invites_are_deleted(store: &impl TestStore) {
+    insert_local(store, alice(), "alice").await;
+    for digit in ["1", "2"] {
+        let (token, session) = (token(digit), session(alice()));
+        let is_inserted = store.insert_session(&token, &session, "hash").await;
+        assert!(is_inserted.unwrap());
+    }
+    let expired = invite(token("1"), alice());
+    let extended = expired.expires_at + Duration::from_millis(1);
+    let valid = Invite {
+        token: token("2"),
+        expires_at: extended,
+        ..expired.clone()
+    };
+    store.insert_invite(&expired).await.unwrap();
+    store.insert_invite(&valid).await.unwrap();
+    store.extend_session(&token("2"), extended).await.unwrap();
+
+    store.delete_expired(expired.expires_at).await.unwrap();
+
+    assert_eq!(store.find_session(&token("1")).await.unwrap(), None);
+    assert_eq!(store.find_invite(&token("1")).await.unwrap(), None);
+    let session = store.find_session(&token("2")).await.unwrap().unwrap();
+    assert_eq!(session.expires_at, extended);
+    assert_eq!(store.find_invite(&token("2")).await.unwrap(), Some(valid));
+}
+
+async fn profile_change_leaves_other_columns(store: &impl TestStore) {
+    insert_local(store, alice(), "alice").await;
+    let file = insert_media(store, "a", alice()).await;
+    let changed = Account {
+        display_name: "Alice".to_owned(),
+        bio: RichText::new("bio".to_owned(), Vec::new()),
+        avatar: Some(carabiner_domain::Avatar::Stored(file)),
+        approves_followers: true,
+        ..account(alice(), "alice", None)
+    };
+    let given = Account {
+        suspended: true,
+        origin_url: WebUrl::parse("https://example.com"),
+        ..account(alice(), "renamed", Some("other.example"))
+    };
+
+    let given = Account {
+        display_name: changed.display_name.clone(),
+        bio: changed.bio.clone(),
+        avatar: changed.avatar.clone(),
+        approves_followers: true,
+        ..given
+    };
+    store.update_profile(&given, NOTHING).await.unwrap();
+
+    assert_eq!(store.find_account(alice()).await.unwrap(), Some(changed));
+}
+
+async fn account_view_counts_and_relates_to_viewer(store: &impl TestStore) {
+    insert_local(store, alice(), "alice").await;
+    for (id, username) in [(bob(), "bob"), (carol(), "carol"), (dave(), "dave")] {
+        insert_remote(store, id, username).await;
+    }
+    add_follow(store, 1, alice(), bob()).await;
+    add_follow(store, 2, bob(), alice()).await;
+    add_follow(store, 3, carol(), bob()).await;
+    for follow in [
+        follow(4, dave(), bob(), FollowState::Pending),
+        follow(5, alice(), carol(), FollowState::Pending),
+        follow(6, dave(), alice(), FollowState::Pending),
+    ] {
+        store.insert_follow(&follow, NOTHING).await.unwrap();
+    }
+    add_post(store, &post(1, bob(), None)).await;
+    for (target, kind) in [
+        (bob(), RestrictionKind::Mute),
+        (dave(), RestrictionKind::Block),
+    ] {
+        let restriction = Restriction {
+            target: RestrictionTarget::Account(target),
+            kind,
+        };
+        let inserted = store.insert_restriction(alice(), &restriction, NOTHING);
+        inserted.await.unwrap();
+    }
+    let view = async |id, viewer| store.view_account(id, viewer).await.unwrap().unwrap();
+
+    let bob_view = view(bob(), Some(alice())).await;
+    assert_eq!(bob_view.account.id, bob());
+    assert_eq!(
+        (bob_view.posts, bob_view.followers, bob_view.following),
+        (1, 2, 1)
+    );
+    let nothing = carabiner_domain::Relationship::default();
+    for (id, viewer, expected) in [
+        (
+            bob(),
+            Some(alice()),
+            carabiner_domain::Relationship {
+                following: Some(FollowState::Accepted),
+                followed_by: true,
+                muting: true,
+                ..nothing
+            },
+        ),
+        (
+            carol(),
+            Some(alice()),
+            carabiner_domain::Relationship {
+                following: Some(FollowState::Pending),
+                ..nothing
+            },
+        ),
+        (
+            dave(),
+            Some(alice()),
+            carabiner_domain::Relationship {
+                blocking: true,
+                ..nothing
+            },
+        ),
+        (bob(), None, nothing),
+    ] {
+        assert_eq!(view(id, viewer).await.relationship, expected, "{id:?}");
     }
 }
 
-async fn event_of_unsaved_change_is_not_announced(store: &impl TestStore) {
+async fn local_accounts_are_listed_by_username(store: &impl TestStore) {
+    insert_local(store, alice(), "zoe").await;
+    insert_local(store, bob(), "bob").await;
+    insert_local(store, carol(), "carol").await;
+    insert_remote(store, dave(), "dave").await;
+    store.set_suspended(bob(), true).await.unwrap();
+    store.mark_account_deleted(carol(), NOTHING).await.unwrap();
+
+    let accounts = store.list_local_accounts().await.unwrap();
+
+    let listed: Vec<_> = accounts.iter().map(|a| (a.id, a.suspended)).collect();
+    assert_eq!(listed, [(bob(), true), (alice(), false)]);
+}
+
+async fn deleted_account_is_not_found_and_adds_nothing(store: &impl TestStore) {
     insert_local(store, alice(), "alice").await;
     insert_remote(store, bob(), "bob").await;
-    let saved = follow(1, alice(), bob(), FollowState::Pending);
-    let duplicate = follow(2, alice(), bob(), FollowState::Pending);
-    let saved_post = post(1, alice(), None);
-    store
-        .insert_follow(&saved, Effects::default())
-        .await
-        .unwrap();
-    store
-        .insert_post(&saved_post, Effects::default())
-        .await
-        .unwrap();
+    add_post(store, &post(1, alice(), None)).await;
+    add_post(store, &post(2, bob(), None)).await;
 
-    let follow_was_saved = store
-        .insert_follow(&duplicate, event(Event::FollowRequested(duplicate)))
-        .await
-        .unwrap();
-    store.accept_follow(duplicate.id).await.unwrap();
-    store
-        .delete_follow(duplicate.id, event(Event::FollowCancelled(duplicate)))
-        .await
-        .unwrap();
-    let post_was_saved = store
-        .insert_post(&saved_post, event(Event::PostPublished(saved_post.id)))
-        .await
-        .unwrap();
+    store.mark_account_deleted(bob(), NOTHING).await.unwrap();
 
-    assert!(!follow_was_saved);
-    assert!(!post_was_saved);
-    assert_eq!(announced(store).await, []);
+    assert_eq!(store.find_account(bob()).await.unwrap(), None);
+    assert_eq!(store.view_account(bob(), None).await.unwrap(), None);
+    let handle = "@bob@remote.example".parse().unwrap();
+    assert_eq!(store.find_account_by_handle(&handle).await.unwrap(), None);
+    let found = store.find_post(PostId::from_i64(2), None).await.unwrap();
+    assert_eq!(found, None);
+
+    let is_saved = store.insert_post(&post(3, bob(), None), NOTHING).await;
+    assert!(!is_saved.unwrap());
+    for (follower, followee) in [(bob(), alice()), (alice(), bob())] {
+        let follow = follow(1, follower, followee, FollowState::Accepted);
+        assert!(!store.insert_follow(&follow, NOTHING).await.unwrap());
+    }
+    let reaction = reaction(1, bob(), 1, None);
+    store.insert_reaction(&reaction, NOTHING).await.unwrap();
+    let boost = boost(1, bob(), 1);
+    store.insert_boost(&boost, NOTHING).await.unwrap();
+    let liked = store.find_post(PostId::from_i64(1), None).await.unwrap();
+    let liked = liked.unwrap();
+    assert_eq!((liked.reactions.len(), liked.boosts), (0, 0));
+
+    let actor = actor("https://remote.example/bob");
+    let renewed = account(carol(), "bob", Some("remote.example"));
+    let id = store.save_actor(&renewed, &actor).await.unwrap();
+    assert_eq!(id, bob());
+    assert_eq!(store.find_account(bob()).await.unwrap(), None);
+    store.mark_account_deleted(alice(), NOTHING).await.unwrap();
+    assert!(!insert_local(store, carol(), "alice").await);
+}
+
+async fn purge_removes_everything_of_an_account(store: &impl TestStore) {
+    insert_local(store, alice(), "alice").await;
+    insert_local(store, bob(), "bob").await;
+    let file = insert_media(store, "a", bob()).await;
+    let theirs = Post {
+        attachments: vec![Attachment::Stored {
+            file: file.clone(),
+            description: String::new(),
+        }],
+        ..post(1, bob(), None)
+    };
+    add_post(store, &theirs).await;
+    add_post(store, &post(2, alice(), None)).await;
+    let profile = Account {
+        avatar: Some(carabiner_domain::Avatar::Stored(file.clone())),
+        ..account(bob(), "bob", None)
+    };
+    store.update_profile(&profile, NOTHING).await.unwrap();
+    for (id, account, post) in [(1, alice(), 1), (2, bob(), 2)] {
+        let author = if account == bob() { alice() } else { bob() };
+        let kind = NotificationKind::Boosted(PostId::from_i64(post));
+        let effects = notify(id, author, account, kind);
+        let boost = boost(id, account, post);
+        store.insert_boost(&boost, effects).await.unwrap();
+        let reaction = reaction(id, account, post, None);
+        store.insert_reaction(&reaction, NOTHING).await.unwrap();
+    }
+    add_follow(store, 1, alice(), bob()).await;
+    let muted = Restriction {
+        target: RestrictionTarget::Account(bob()),
+        kind: RestrictionKind::Mute,
+    };
+    let inserted = store.insert_restriction(alice(), &muted, NOTHING);
+    inserted.await.unwrap();
+
+    for _ in 0..2 {
+        store.mark_account_deleted(bob(), NOTHING).await.unwrap();
+        store.purge_account(bob()).await.unwrap();
+    }
+
+    let own = store.find_post(PostId::from_i64(2), Some(alice())).await;
+    let own = own.unwrap().unwrap();
+    assert_eq!((own.reactions.len(), own.boosts), (0, 0));
+    assert_eq!(notification_ids(store, alice()).await, [] as [i64; 0]);
+    assert_eq!(store.find_follow(alice(), bob()).await.unwrap(), None);
+    assert_eq!(store.list_restrictions(alice()).await.unwrap(), []);
+    let boosted = store.find_boost(alice(), theirs.id).await.unwrap();
+    assert_eq!(boosted, None);
+    let unused = store.unused_media(UNIX_EPOCH + Duration::from_secs(1));
+    assert_eq!(unused.await.unwrap(), [file.key]);
+}
+
+async fn every_event_is_announced_as_saved(store: &impl TestStore) {
+    let follow = follow(1, alice(), bob(), FollowState::Pending);
+    let accepted = Follow {
+        state: FollowState::Accepted,
+        ..follow
+    };
+    let events = [
+        Event::PostPublished(PostId::from_i64(1)),
+        Event::PostDeleted {
+            id: PostId::from_i64(1),
+            author: alice(),
+            involved: vec![bob(), carol()],
+        },
+        Event::FollowRequested(follow),
+        Event::FollowAccepted(accepted),
+        Event::FollowRejected(accepted),
+        Event::FollowCancelled(follow),
+        Event::Reacted(reaction(1, alice(), 1, Some("👍"))),
+        Event::ReactionCancelled(reaction(1, alice(), 1, None)),
+        Event::Boosted(boost(1, alice(), 1)),
+        Event::BoostCancelled(boost(1, alice(), 1)),
+        Event::ProfileUpdated(alice()),
+        Event::AccountDeleted(alice()),
+    ];
+
+    for event in &events {
+        store.save_event(event.clone()).await.unwrap();
+    }
+
+    let announced = announced(store).await;
+    assert_eq!(announced.len(), events.len());
+    for event in &events {
+        assert!(announced.contains(event), "{event:?}");
+    }
+}
+
+async fn effects_are_saved_only_with_a_change(store: &impl TestStore) {
+    insert_local(store, alice(), "alice").await;
+    insert_local(store, bob(), "bob").await;
+    let saved_follow = follow(1, bob(), alice(), FollowState::Accepted);
+    let mute = Restriction {
+        target: RestrictionTarget::Account(carol()),
+        kind: RestrictionKind::Mute,
+    };
+    insert_remote(store, carol(), "carol").await;
+    let profile = account(bob(), "bob", None);
+    let mut next = 0;
+    let mut effects = || {
+        next += 1;
+        Effects {
+            events: vec![Event::PostPublished(PostId::from_i64(next))],
+            ..notify(next, alice(), carol(), NotificationKind::Followed)
+        }
+    };
+
+    for _ in ["changes", "changes nothing"] {
+        let post = post(1, bob(), None);
+        store.insert_post(&post, effects()).await.unwrap();
+        store.insert_follow(&saved_follow, effects()).await.unwrap();
+        let reaction = reaction(1, bob(), 1, None);
+        store.insert_reaction(&reaction, effects()).await.unwrap();
+        let boost = boost(1, bob(), 1);
+        store.insert_boost(&boost, effects()).await.unwrap();
+        let restricted = store.insert_restriction(alice(), &mute, effects());
+        restricted.await.unwrap();
+    }
+    // ミュートした相手からの通知は一覧に出ない
+    store.delete_restriction(alice(), &mute).await.unwrap();
+    assert_eq!(notification_ids(store, alice()).await, [5, 4, 3, 2, 1]);
+    for _ in ["changes", "changes nothing"] {
+        let reaction = carabiner_domain::ReactionId::from_i64(1);
+        store.delete_reaction(reaction, effects()).await.unwrap();
+        let boost = carabiner_domain::BoostId::from_i64(1);
+        store.delete_boost(boost, effects()).await.unwrap();
+        let follow = saved_follow.id;
+        store.delete_follow(follow, effects()).await.unwrap();
+        let post = PostId::from_i64(1);
+        store.delete_post(post, effects()).await.unwrap();
+        store.mark_account_deleted(bob(), effects()).await.unwrap();
+        store.update_profile(&profile, effects()).await.unwrap();
+    }
+
+    let expected = [15, 14, 13, 12, 11, 5, 4, 3, 2, 1];
+    assert_eq!(notification_ids(store, alice()).await, expected);
+    let mut events: Vec<_> = announced(store)
+        .await
+        .into_iter()
+        .map(|event| match event {
+            Event::PostPublished(id) => id.as_i64(),
+            event => panic!("unexpected event {event:?}"),
+        })
+        .collect();
+    events.sort_unstable_by(|a, b| b.cmp(a));
+    assert_eq!(events, expected);
+}
+
+async fn only_local_users_are_notified_of_others(store: &impl TestStore) {
+    insert_local(store, alice(), "alice").await;
+    insert_remote(store, bob(), "bob").await;
+    let kind = |id| NotificationKind::Mentioned(PostId::from_i64(id));
+    let mut effects = notify(1, alice(), bob(), kind(1));
+    // ID は宛先ごとに区別するので、ほかの宛先と重なってもよい
+    let remote = notify(1, bob(), alice(), kind(1)).notifications;
+    let own = notify(2, alice(), alice(), kind(1)).notifications;
+    effects.notifications.extend(remote.into_iter().chain(own));
+
+    let post = post(1, bob(), None);
+    store.insert_post(&post, effects).await.unwrap();
+
+    let views = store.list_notifications(alice(), None, 10).await.unwrap();
+    assert_eq!(views.len(), 1);
+    assert_eq!(views[0].notification.kind, kind(1));
+    assert_eq!(views[0].actor.id, bob());
+    assert_eq!(views[0].post.as_ref().unwrap().post, post);
+    assert_eq!(notification_ids(store, bob()).await, [] as [i64; 0]);
+}
+
+async fn notification_disappears_with_its_cause(store: &impl TestStore) {
+    insert_local(store, alice(), "alice").await;
+    insert_local(store, bob(), "bob").await;
+    let id = PostId::from_i64(1);
+    let mentioned = notify(1, alice(), bob(), NotificationKind::Mentioned(id));
+    let post = post(1, bob(), None);
+    store.insert_post(&post, mentioned).await.unwrap();
+    let like = reaction(1, bob(), 1, None);
+    let thumb = reaction(2, bob(), 1, Some("👍"));
+    let boost = boost(1, bob(), 1);
+    let follow = follow(1, bob(), alice(), FollowState::Accepted);
+    let notify = |id, kind| notify(id, alice(), bob(), kind);
+    for (notification, reaction) in [(2, &like), (3, &thumb)] {
+        let kind = NotificationKind::Reacted(id, reaction.emoji.clone());
+        let inserted = store.insert_reaction(reaction, notify(notification, kind));
+        inserted.await.unwrap();
+    }
+    let boosted = notify(4, NotificationKind::Boosted(id));
+    store.insert_boost(&boost, boosted).await.unwrap();
+    let followed = notify(5, NotificationKind::Followed);
+    store.insert_follow(&follow, followed).await.unwrap();
+
+    store.delete_reaction(like.id, NOTHING).await.unwrap();
+    assert_eq!(notification_ids(store, alice()).await, [5, 4, 3, 1]);
+    store.delete_boost(boost.id, NOTHING).await.unwrap();
+    assert_eq!(notification_ids(store, alice()).await, [5, 3, 1]);
+    store.delete_follow(follow.id, NOTHING).await.unwrap();
+    assert_eq!(notification_ids(store, alice()).await, [3, 1]);
+    store.delete_post(id, NOTHING).await.unwrap();
+    assert_eq!(notification_ids(store, alice()).await, [] as [i64; 0]);
+}
+
+async fn post_is_returned_as_saved_with_its_counts(store: &impl TestStore) {
+    insert_local(store, alice(), "alice").await;
+    insert_local(store, bob(), "bob").await;
+    let file = insert_media(store, "a", alice()).await;
+    let mut post = Post {
+        body: RichText::new(
+            "@bob".to_owned(),
+            vec![Span {
+                start: 0,
+                end: 4,
+                kind: SpanKind::Mention(bob()),
+            }],
+        ),
+        visibility: Visibility::Followers,
+        mentions: vec![alice(), bob()],
+        attachments: vec![Attachment::Stored {
+            file,
+            description: "stored".to_owned(),
+        }],
+        is_partial: true,
+        published_at: UNIX_EPOCH - Duration::from_millis(1_234),
+        origin_url: WebUrl::parse("https://remote.example/posts/1"),
+        ..post(1, alice(), Some(9))
+    };
+    post.attachments.extend(
+        [
+            carabiner_domain::AttachmentKind::Image,
+            carabiner_domain::AttachmentKind::Video,
+            carabiner_domain::AttachmentKind::Audio,
+            carabiner_domain::AttachmentKind::Other,
+        ]
+        .map(|kind| Attachment::Remote {
+            url: WebUrl::parse("https://remote.example/file").unwrap(),
+            kind,
+            description: "remote".to_owned(),
+        }),
+    );
+    add_post(store, &post).await;
+    let like = reaction(1, bob(), 1, None);
+    let thumb = reaction(2, bob(), 1, Some("👍"));
+    for reaction in [&like, &thumb, &reaction(3, alice(), 1, None)] {
+        store.insert_reaction(reaction, NOTHING).await.unwrap();
+    }
+    let boost = boost(1, bob(), 1);
+    store.insert_boost(&boost, NOTHING).await.unwrap();
+
+    for reaction in [like, thumb] {
+        let found = store.find_reaction(bob(), post.id, reaction.emoji.as_ref());
+        assert_eq!(found.await.unwrap(), Some(reaction));
+    }
+    let found = store.find_boost(bob(), post.id).await.unwrap();
+    assert_eq!(found, Some(boost));
+    for (viewer, reacted_like, reacted_thumb, boosted) in [
+        (Some(alice()), true, false, false),
+        (Some(bob()), true, true, true),
+        (None, false, false, false),
+    ] {
+        let view = store.find_post(post.id, viewer).await.unwrap().unwrap();
+        assert_eq!(view.post, post);
+        assert_eq!(view.author.id, alice());
+        let reactions: Vec<_> = view
+            .reactions
+            .iter()
+            .map(|r| (r.emoji.as_ref().map(Emoji::as_str), r.count, r.by_viewer))
+            .collect();
+        let expected = [(None, 2, reacted_like), (Some("👍"), 1, reacted_thumb)];
+        assert_eq!(reactions, expected, "{viewer:?}");
+        assert_eq!((view.boosts, view.boosted_by_viewer), (1, boosted));
+    }
 }
 
 async fn only_posts_related_to_this_instance_are_relevant(store: &impl TestStore) {
@@ -337,13 +893,10 @@ async fn only_posts_related_to_this_instance_are_relevant(store: &impl TestStore
         follow(2, alice(), carol(), FollowState::Pending),
         follow(3, bob(), carol(), FollowState::Accepted),
     ] {
-        store
-            .insert_follow(&follow, Effects::default())
-            .await
-            .unwrap();
+        store.insert_follow(&follow, NOTHING).await.unwrap();
     }
     store
-        .insert_post(&post(10, bob(), Some(9)), Effects::default())
+        .insert_post(&post(10, bob(), Some(9)), NOTHING)
         .await
         .unwrap();
     let mentioning = |mentions: &[AccountId]| Post {
@@ -375,85 +928,58 @@ async fn only_posts_related_to_this_instance_are_relevant(store: &impl TestStore
     }
 }
 
-async fn home_timeline_pages_through_own_and_followed_posts(store: &impl TestStore) {
-    insert_local(store, alice(), "alice").await;
-    for (id, username) in [(bob(), "bob"), (carol(), "carol"), (dave(), "dave")] {
-        insert_remote(store, id, username).await;
-    }
-    for follow in [
-        follow(1, alice(), bob(), FollowState::Accepted),
-        follow(2, alice(), carol(), FollowState::Pending),
-        follow(3, dave(), alice(), FollowState::Accepted),
-    ] {
-        store
-            .insert_follow(&follow, Effects::default())
-            .await
-            .unwrap();
-    }
-    let oldest = post(1, bob(), None);
-    let own = post(2, alice(), None);
-    let newest = Post {
-        body: RichText::new(
-            "@alice".to_owned(),
-            vec![Span {
-                start: 0,
-                end: 6,
-                kind: SpanKind::Mention(alice()),
-            }],
-        ),
-        visibility: Visibility::Followers,
-        mentions: vec![alice()],
-        published_at: UNIX_EPOCH + Duration::from_millis(1_234),
-        origin_url: WebUrl::parse("https://remote.example/posts/5"),
-        ..post(5, bob(), Some(2))
+async fn deleted_received_post_cannot_be_saved_later(store: &impl TestStore) {
+    insert_remote(store, alice(), "alice").await;
+    insert_remote(store, bob(), "bob").await;
+    let delete = async |id, author| {
+        let deleted = store.delete_received_post(PostId::from_i64(id), author);
+        deleted.await.unwrap();
     };
-    for post in [
-        &oldest,
-        &own,
-        &post(3, carol(), None),
-        &post(4, dave(), None),
-        &newest,
-    ] {
-        store.insert_post(post, Effects::default()).await.unwrap();
-    }
+    let save = async |id| {
+        let is_saved = store.insert_post(&post(id, alice(), None), NOTHING).await;
+        is_saved.unwrap()
+    };
 
-    let first = store.home_timeline(alice(), None, 2).await.unwrap();
-    let second = store
-        .home_timeline(alice(), Some(carabiner_domain::Position::from_i64(2)), 2)
-        .await
-        .unwrap();
+    assert!(save(1).await);
+    delete(1, bob()).await;
+    assert!(!save(1).await, "another author must not delete a post");
+    delete(1, alice()).await;
+    let found = store.find_post(PostId::from_i64(1), None).await.unwrap();
+    assert_eq!(found, None);
+    assert!(!save(1).await);
 
-    let first_posts: Vec<_> = first.iter().map(|entry| &entry.view.post).collect();
-    let second_posts: Vec<_> = second.iter().map(|entry| &entry.view.post).collect();
-    assert_eq!(first_posts, [&newest, &own]);
-    assert_eq!(second_posts, [&oldest]);
-    assert_eq!(first[0].view.author.id, bob());
-    assert_eq!(first[1].view.author.id, alice());
+    delete(2, alice()).await;
+    assert!(!save(2).await);
+    delete(3, bob()).await;
+    assert!(save(3).await);
 }
 
-async fn only_accepted_follower_follows_author(store: &impl TestStore) {
-    insert_local(store, alice(), "alice").await;
-    insert_local(store, bob(), "bob").await;
-    insert_local(store, carol(), "carol").await;
-    for follow in [
-        follow(1, bob(), alice(), FollowState::Accepted),
-        follow(2, carol(), alice(), FollowState::Pending),
-    ] {
-        store
-            .insert_follow(&follow, Effects::default())
-            .await
-            .unwrap();
+async fn involved_accounts_are_returned_once(store: &impl TestStore) {
+    let accounts = [(alice(), "alice"), (bob(), "bob"), (carol(), "carol")];
+    for (id, username) in accounts.into_iter().chain([(dave(), "dave")]) {
+        insert_local(store, id, username).await;
     }
-    let post = post(1, alice(), None);
-    store.insert_post(&post, Effects::default()).await.unwrap();
+    let mentioning = Post {
+        mentions: vec![alice()],
+        ..post(1, dave(), None)
+    };
+    add_post(store, &mentioning).await;
+    add_post(store, &post(2, alice(), Some(1))).await;
+    let reaction = reaction(1, bob(), 1, None);
+    store.insert_reaction(&reaction, NOTHING).await.unwrap();
+    for (id, account) in [(1, bob()), (2, carol())] {
+        let boost = boost(id, account, 1);
+        store.insert_boost(&boost, NOTHING).await.unwrap();
+    }
 
-    for (viewer, expected) in [(Some(bob()), true), (Some(carol()), false), (None, false)] {
-        let view = store.find_post(post.id, viewer).await.unwrap().unwrap();
-        assert_eq!(view.relation.follows, expected, "{viewer:?}");
-    }
+    let involved = store.involved_accounts(mentioning.id).await;
+
+    let mut involved = involved.unwrap();
+    involved.sort_unstable();
+    assert_eq!(involved, [alice(), bob(), carol()]);
 }
 
-async fn thread_contains_all_replies_to_oldest_saved_post(store: &impl TestStore) {
+async fn thread_contains_each_connected_post_once(store: &impl TestStore) {
     insert_local(store, alice(), "alice").await;
     for (id, in_reply_to) in [
         (1, Some(99)),
@@ -461,26 +987,380 @@ async fn thread_contains_all_replies_to_oldest_saved_post(store: &impl TestStore
         (3, Some(2)),
         (4, Some(1)),
         (5, None),
+        // 互いに返信し合う投稿
+        (11, Some(12)),
+        (12, Some(11)),
+        (13, Some(12)),
     ] {
-        store
-            .insert_post(&post(id, alice(), in_reply_to), Effects::default())
-            .await
-            .unwrap();
+        add_post(store, &post(id, alice(), in_reply_to)).await;
     }
 
-    assert_eq!(thread_ids(store, 3).await, [1, 2, 3, 4]);
+    for (id, expected) in [(3, &[1, 2, 3, 4][..]), (13, &[11, 12, 13])] {
+        let thread = store.find_thread(PostId::from_i64(id), None).await.unwrap();
+        let mut ids: Vec<_> = thread.iter().map(|view| view.post.id.as_i64()).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, expected);
+    }
 }
 
-async fn thread_of_circular_replies_contains_each_post_once(store: &impl TestStore) {
+async fn home_timeline_pages_through_posts_and_boosts(store: &impl TestStore) {
     insert_local(store, alice(), "alice").await;
-    for (id, in_reply_to) in [(1, 2), (2, 1), (3, 2)] {
-        store
-            .insert_post(&post(id, alice(), Some(in_reply_to)), Effects::default())
-            .await
-            .unwrap();
+    for (id, username) in [(bob(), "bob"), (carol(), "carol"), (dave(), "dave")] {
+        insert_remote(store, id, username).await;
+    }
+    add_follow(store, 1, alice(), bob()).await;
+    let pending = follow(2, alice(), carol(), FollowState::Pending);
+    store.insert_follow(&pending, NOTHING).await.unwrap();
+    add_follow(store, 3, dave(), alice()).await;
+    for (id, author) in [
+        (1, bob()),
+        (2, alice()),
+        (3, carol()),
+        (4, dave()),
+        (5, bob()),
+    ] {
+        add_post(store, &post(id, author, None)).await;
+    }
+    let followers_only = Post {
+        visibility: Visibility::Followers,
+        ..post(6, dave(), None)
+    };
+    add_post(store, &followers_only).await;
+    // 見えない投稿のブーストが続いても、より古い項目でページを埋める
+    for (id, account, post) in [
+        (7, bob(), 3),
+        (8, carol(), 1),
+        (9, bob(), 1),
+        (10, bob(), 6),
+    ] {
+        let boost = boost(id, account, post);
+        store.insert_boost(&boost, NOTHING).await.unwrap();
     }
 
-    assert_eq!(thread_ids(store, 3).await, [1, 2, 3]);
+    let mut pages = Vec::new();
+    let mut before = None;
+    loop {
+        let page = store.home_timeline(alice(), before, 2).await.unwrap();
+        let Some(last) = page.last() else { break };
+        before = Some(last.position);
+        pages.push(positions(&page));
+        for entry in page {
+            let boost = [(7, 3), (9, 1)]
+                .into_iter()
+                .find(|(id, _)| *id == entry.position.as_i64());
+            let shown = boost.map_or(entry.position.as_i64(), |(_, post)| post);
+            assert_eq!(entry.view.post.id.as_i64(), shown);
+            let booster = entry.boosted_by.map(|account| account.id);
+            assert_eq!(booster, boost.map(|_| bob()));
+        }
+    }
+
+    assert_eq!(pages, [vec![9, 7], vec![5, 2], vec![1]]);
+    let before = Some(Position::from_i64(9));
+    let own = store
+        .account_timeline(bob(), None, before, 2)
+        .await
+        .unwrap();
+    assert_eq!(positions(&own), [7, 5]);
+}
+
+async fn lists_contain_only_posts_visible_to_viewer(store: &impl TestStore) {
+    let [author, follower, pending, mentioned, stranger, blocked] =
+        [1, 2, 3, 4, 5, 6].map(AccountId::from_i64);
+    let [booster, blocked_host] = [7, 8].map(AccountId::from_i64);
+    let local = [author, follower, pending, mentioned, stranger, blocked];
+    for id in local {
+        insert_local(store, id, &format!("user{}", id.as_i64())).await;
+    }
+    insert_remote(store, booster, "booster").await;
+    let host = "blocked.example";
+    let account = account(blocked_host, "user", Some(host));
+    let actor = actor("https://blocked.example/user");
+    store.save_actor(&account, &actor).await.unwrap();
+    for (target, kind) in [
+        (RestrictionTarget::Account(blocked), RestrictionKind::Block),
+        (
+            RestrictionTarget::Host(Host::parse(host).unwrap()),
+            RestrictionKind::Block,
+        ),
+        // ミュートした相手には、何も起こらない
+        (RestrictionTarget::Account(stranger), RestrictionKind::Mute),
+    ] {
+        let restriction = Restriction { target, kind };
+        let inserted = store.insert_restriction(author, &restriction, NOTHING);
+        inserted.await.unwrap();
+    }
+    for (id, follower) in [(1, follower), (2, blocked), (3, blocked_host)] {
+        add_follow(store, id, follower, author).await;
+    }
+    let follow = follow(4, pending, author, FollowState::Pending);
+    store.insert_follow(&follow, NOTHING).await.unwrap();
+    for (id, visibility, mentions) in [
+        (1, Visibility::Public, vec![]),
+        (2, Visibility::Unlisted, vec![]),
+        (3, Visibility::Followers, vec![]),
+        (4, Visibility::Followers, vec![mentioned]),
+    ] {
+        let post = Post {
+            visibility,
+            mentions,
+            ..post(id, author, None)
+        };
+        let kind = NotificationKind::Mentioned(post.id);
+        let notifications = local
+            .iter()
+            .flat_map(|viewer| notify(id, *viewer, booster, kind.clone()).notifications)
+            .collect();
+        let effects = Effects {
+            notifications,
+            ..NOTHING
+        };
+        store.insert_post(&post, effects).await.unwrap();
+        let boost = boost(id, booster, id);
+        store.insert_boost(&boost, NOTHING).await.unwrap();
+    }
+
+    for (viewer, expected) in [
+        (None, &[2, 1][..]),
+        (Some(author), &[4, 3, 2, 1]),
+        (Some(follower), &[4, 3, 2, 1]),
+        (Some(pending), &[2, 1]),
+        (Some(mentioned), &[4, 2, 1]),
+        (Some(stranger), &[2, 1]),
+        (Some(blocked), &[]),
+        (Some(blocked_host), &[]),
+    ] {
+        let mut visible = Vec::new();
+        for id in [4, 3, 2, 1] {
+            let view = store.find_post(PostId::from_i64(id), viewer).await;
+            if view.unwrap().unwrap().is_visible_to(viewer) {
+                visible.push(id);
+            }
+        }
+        assert_eq!(visible, expected, "{viewer:?}");
+        for account in [author, booster] {
+            let entries = store.account_timeline(account, viewer, None, 10).await;
+            let entries = positions(&entries.unwrap());
+            assert_eq!(entries, expected, "timeline of {account:?} for {viewer:?}");
+        }
+        if let Some(viewer) = viewer.filter(|viewer| local.contains(viewer)) {
+            assert_eq!(notification_ids(store, viewer).await, expected);
+        }
+    }
+}
+
+async fn hidden_accounts_are_left_out_of_lists(store: &impl TestStore) {
+    insert_local(store, alice(), "alice").await;
+    insert_local(store, bob(), "bob").await;
+    insert_remote(store, carol(), "carol").await;
+    add_follow(store, 1, alice(), bob()).await;
+    add_post(store, &post(1, bob(), None)).await;
+    let mentioned = NotificationKind::Mentioned(PostId::from_i64(2));
+    let effects = notify(2, alice(), carol(), mentioned);
+    let hidden = post(2, carol(), None);
+    store.insert_post(&hidden, effects).await.unwrap();
+    for (id, account, post) in [(3, bob(), 2), (4, carol(), 1)] {
+        let kind = NotificationKind::Boosted(PostId::from_i64(post));
+        let boost = boost(id, account, post);
+        let effects = notify(id, alice(), account, kind);
+        store.insert_boost(&boost, effects).await.unwrap();
+    }
+    let host = Host::parse("remote.example").unwrap();
+    let account = RestrictionTarget::Account(carol());
+    let home = async || positions(&store.home_timeline(alice(), None, 9).await.unwrap());
+    let theirs = async || {
+        let entries = store.account_timeline(carol(), Some(alice()), None, 9);
+        positions(&entries.await.unwrap())
+    };
+
+    for target in [account, RestrictionTarget::Host(host.clone())] {
+        for kind in [RestrictionKind::Mute, RestrictionKind::Block] {
+            let target = target.clone();
+            let restriction = Restriction { target, kind };
+            let inserted = store.insert_restriction(alice(), &restriction, NOTHING);
+            inserted.await.unwrap();
+            let follow = follow(2, alice(), carol(), FollowState::Accepted);
+            store.insert_follow(&follow, NOTHING).await.unwrap();
+
+            assert_eq!(home().await, [1], "{restriction:?}");
+            assert_eq!(notification_ids(store, alice()).await, [3]);
+            assert_eq!(theirs().await, [4, 2], "{restriction:?}");
+            let listed = store.list_restrictions(alice()).await.unwrap();
+            assert_eq!(listed, std::slice::from_ref(&restriction));
+
+            let deleted = store.delete_restriction(alice(), &restriction);
+            deleted.await.unwrap();
+            assert_eq!(home().await, [4, 3, 2, 1]);
+            assert_eq!(notification_ids(store, alice()).await, [4, 3, 2]);
+        }
+    }
+    let assert_gone = async || {
+        assert_eq!(home().await, [1]);
+        assert_eq!(notification_ids(store, alice()).await, [] as [i64; 0]);
+        assert_eq!(theirs().await, [] as [i64; 0]);
+        let boosts = store.account_timeline(bob(), None, None, 9).await.unwrap();
+        assert_eq!(positions(&boosts), [1]);
+        assert_eq!(store.find_post(hidden.id, None).await.unwrap(), None);
+    };
+    store.set_suspended(carol(), true).await.unwrap();
+    assert_gone().await;
+    store.set_suspended(carol(), false).await.unwrap();
+    assert_eq!(home().await, [4, 3, 2, 1]);
+    store.block_host(&host).await.unwrap();
+    assert_gone().await;
+    store.unblock_host(&host).await.unwrap();
+    assert_eq!(theirs().await, [4, 2]);
+    store.mark_account_deleted(carol(), NOTHING).await.unwrap();
+    assert_gone().await;
+}
+
+async fn host_restrictions_reach_the_hosts_they_cover(store: &impl TestStore) {
+    let hosts = [
+        "evil.example",
+        "a.evil.example",
+        "evil.example:8443",
+        "a.evil.example:8443",
+        "evil.example:84",
+        "notevil.example",
+        "evil.example.org",
+    ]
+    .map(|host| Host::parse(host).unwrap());
+    insert_local(store, alice(), "alice").await;
+    add_post(store, &post(1, alice(), None)).await;
+    let accounts: Vec<_> = (10..)
+        .zip(&hosts)
+        .map(|(id, host)| (AccountId::from_i64(id), host))
+        .collect();
+    let mut all_notifications = Vec::new();
+    for (id, host) in &accounts {
+        let account = account(*id, "user", Some(host.as_str()));
+        let actor = actor(&format!("https://{}/user", host.as_str()));
+        store.save_actor(&account, &actor).await.unwrap();
+        let post = post(id.as_i64(), *id, None);
+        let kind = NotificationKind::Mentioned(post.id);
+        let notification = notify(id.as_i64(), alice(), *id, kind);
+        store.insert_post(&post, notification).await.unwrap();
+        all_notifications.push(id.as_i64());
+    }
+    let follow_all = async || {
+        for (id, _) in &accounts {
+            for (follow_id, follower, followee) in [
+                (id.as_i64(), alice(), *id),
+                (id.as_i64() + 100, *id, alice()),
+            ] {
+                let follow = follow(follow_id, follower, followee, FollowState::Accepted);
+                store.insert_follow(&follow, NOTHING).await.unwrap();
+            }
+        }
+    };
+    let follow_count = async |account| {
+        let between = RestrictionTarget::Account(account);
+        let follows = store.find_follows_between(alice(), &between).await;
+        follows.unwrap().len()
+    };
+
+    for restricted in &hosts {
+        let covers = |id: i64| {
+            let host = accounts.iter().find(|(account, _)| account.as_i64() == id);
+            host.is_some_and(|(_, host)| restricted.covers(host))
+        };
+        let mut open: Vec<_> = all_notifications.clone();
+        open.retain(|id| !covers(*id));
+        open.reverse();
+        follow_all().await;
+
+        let target = RestrictionTarget::Host(restricted.clone());
+        let between = store.find_follows_between(alice(), &target).await.unwrap();
+        assert_eq!(between.len(), 2 * (hosts.len() - open.len()));
+        let mute = host_restriction(restricted, RestrictionKind::Mute);
+        let muted = store.insert_restriction(alice(), &mute, NOTHING);
+        muted.await.unwrap();
+        let home = store.home_timeline(alice(), None, 100).await.unwrap();
+        let mut expected_home = open.clone();
+        expected_home.push(1);
+        assert_eq!(positions(&home), expected_home, "{restricted:?}");
+        assert_eq!(notification_ids(store, alice()).await, open);
+        for (id, host) in &accounts {
+            assert_eq!(follow_count(*id).await, 2, "a mute must keep follows");
+            let post = store.find_post(PostId::from_i64(id.as_i64()), Some(alice()));
+            let hides = post.await.unwrap().unwrap().relation.hides;
+            assert_eq!(hides, restricted.covers(host), "{restricted:?} {host:?}");
+        }
+        store.delete_restriction(alice(), &mute).await.unwrap();
+
+        let block = host_restriction(restricted, RestrictionKind::Block);
+        let blocked = store.insert_restriction(alice(), &block, NOTHING);
+        blocked.await.unwrap();
+        for (id, host) in &accounts {
+            let is_covered = restricted.covers(host);
+            let case = format!("{restricted:?} {host:?}");
+            assert_eq!(follow_count(*id).await == 0, is_covered, "{case}");
+            for (one, other) in [(alice(), *id), (*id, alice())] {
+                let is_blocked = store.is_blocked_between(one, other).await.unwrap();
+                assert_eq!(is_blocked, is_covered, "{case}");
+            }
+            let own = store.find_post(PostId::from_i64(1), Some(*id)).await;
+            let relation = own.unwrap().unwrap().relation;
+            assert_eq!(relation.blocked_by, is_covered, "{case}");
+            let own = store.account_timeline(alice(), Some(*id), None, 9).await;
+            assert_eq!(own.unwrap().is_empty(), is_covered, "{case}");
+        }
+        store.delete_restriction(alice(), &block).await.unwrap();
+
+        follow_all().await;
+        store.block_host(restricted).await.unwrap();
+        let listed = store.blocked_hosts().await.unwrap();
+        assert_eq!(listed, std::slice::from_ref(restricted));
+        assert_eq!(notification_ids(store, alice()).await, open);
+        for (id, host) in &accounts {
+            let is_covered = restricted.covers(host);
+            let case = format!("{restricted:?} {host:?}");
+            assert_eq!(follow_count(*id).await == 0, is_covered, "{case}");
+            let post = store.find_post(PostId::from_i64(id.as_i64()), None).await;
+            assert_eq!(post.unwrap().is_none(), is_covered, "{case}");
+            let entries = store.account_timeline(*id, None, None, 9).await;
+            assert_eq!(entries.unwrap().is_empty(), is_covered, "{case}");
+        }
+        store.unblock_host(restricted).await.unwrap();
+    }
+}
+
+async fn only_media_in_no_use_are_unused(store: &impl TestStore) {
+    insert_local(store, alice(), "alice").await;
+    let attached = insert_media(store, "a", alice()).await;
+    let avatar = insert_media(store, "b", alice()).await;
+    let unused = insert_media(store, "c", alice()).await;
+    let post = Post {
+        attachments: vec![Attachment::Stored {
+            file: attached,
+            description: String::new(),
+        }],
+        ..post(1, alice(), None)
+    };
+    add_post(store, &post).await;
+    let profile = Account {
+        avatar: Some(carabiner_domain::Avatar::Stored(avatar)),
+        ..account(alice(), "alice", None)
+    };
+    store.update_profile(&profile, NOTHING).await.unwrap();
+
+    let after_upload = UNIX_EPOCH + Duration::from_millis(1);
+    let listed = store.unused_media(after_upload).await.unwrap();
+    assert_eq!(listed, std::slice::from_ref(&unused.key));
+    assert_eq!(store.unused_media(UNIX_EPOCH).await.unwrap(), []);
+    store.delete_media(&unused.key).await.unwrap();
+    assert_eq!(store.unused_media(after_upload).await.unwrap(), []);
+}
+
+async fn settings_are_default_until_saved(store: &impl TestStore) {
+    let default = carabiner_domain::Settings::default();
+    assert_eq!(store.settings().await.unwrap(), default);
+
+    for max_upload_bytes in [1, 2] {
+        let settings = carabiner_domain::Settings { max_upload_bytes };
+        store.save_settings(settings).await.unwrap();
+        assert_eq!(store.settings().await.unwrap(), settings);
+    }
 }
 
 async fn actor_keeps_its_id_when_saved_again(store: &impl TestStore) {
@@ -521,7 +1401,7 @@ async fn actor_keeps_its_id_when_saved_again(store: &impl TestStore) {
 async fn post_id_belongs_to_one_uri(store: &impl TestStore) {
     insert_local(store, alice(), "alice").await;
     store
-        .insert_post(&post(1, alice(), None), Effects::default())
+        .insert_post(&post(1, alice(), None), NOTHING)
         .await
         .unwrap();
     let reserve = async |uri, id| {
@@ -536,89 +1416,103 @@ async fn post_id_belongs_to_one_uri(store: &impl TestStore) {
     assert_eq!(reserve("https://remote.example/a", 2).await, Some(2));
     assert_eq!(reserve("https://remote.example/a", 3).await, Some(2));
     assert_eq!(reserve("https://remote.example/b", 2).await, None);
-    let id = store.find_post_id("https://remote.example/a").await;
-    assert_eq!(id.unwrap(), Some(PostId::from_i64(2)));
+    let find = async |uri| store.find_post_id(uri).await.unwrap().map(PostId::as_i64);
+    assert_eq!(find("https://remote.example/a").await, Some(2));
+    assert_eq!(find("https://remote.example/b").await, None);
     let uri = store.find_post_uri(PostId::from_i64(2)).await.unwrap();
     assert_eq!(uri.as_deref(), Some("https://remote.example/a"));
 }
 
-async fn follower_inboxes_prefer_shared_inbox(store: &impl TestStore) {
+async fn inboxes_are_returned_once(store: &impl TestStore) {
     insert_local(store, alice(), "alice").await;
     insert_local(store, bob(), "bob").await;
+    add_follow(store, 1, bob(), alice()).await;
     let shared = "https://shared.example/inbox";
-    for (id, uri, shared_inbox, state) in [
-        (
-            3,
-            "https://shared.example/3",
-            Some(shared),
-            FollowState::Accepted,
-        ),
-        (
-            4,
-            "https://shared.example/4",
-            Some(shared),
-            FollowState::Accepted,
-        ),
-        (5, "https://single.example/5", None, FollowState::Accepted),
-        (6, "https://pending.example/6", None, FollowState::Pending),
+    let shared_inbox = Some(shared.to_owned());
+    for (id, shared_inbox) in [
+        (3, shared_inbox.clone()),
+        (4, shared_inbox),
+        (5, None),
+        (6, None),
+        (7, None),
     ] {
-        let id = AccountId::from_i64(id);
         let actor = RemoteActor {
-            shared_inbox: shared_inbox.map(str::to_owned),
-            ..actor(uri)
+            shared_inbox,
+            ..actor(&format!("https://remote.example/{id}"))
         };
-        store
-            .save_actor(&account(id, "remote", Some("remote.example")), &actor)
-            .await
-            .unwrap();
-        store
-            .insert_follow(&follow(id.as_i64(), id, alice(), state), Effects::default())
-            .await
-            .unwrap();
+        let account = account(AccountId::from_i64(id), "user", Some("remote.example"));
+        store.save_actor(&account, &actor).await.unwrap();
     }
-    store
-        .insert_follow(
-            &follow(1, bob(), alice(), FollowState::Accepted),
-            Effects::default(),
-        )
-        .await
-        .unwrap();
+    for id in [3, 4, 5] {
+        add_follow(store, id, AccountId::from_i64(id), alice()).await;
+    }
+    let pending = follow(6, AccountId::from_i64(6), alice(), FollowState::Pending);
+    store.insert_follow(&pending, NOTHING).await.unwrap();
+    add_follow(store, 7, alice(), AccountId::from_i64(7)).await;
+    add_follow(store, 8, alice(), AccountId::from_i64(4)).await;
 
-    let mut inboxes = store.follower_inboxes(alice()).await.unwrap();
+    let mut followers = store.follower_inboxes(alice()).await.unwrap();
+    let mut related = store.related_inboxes(alice()).await.unwrap();
 
-    inboxes.sort_unstable();
-    assert_eq!(inboxes, [shared, "https://single.example/5/inbox"]);
+    followers.sort_unstable();
+    related.sort_unstable();
+    let inbox = |id| format!("https://remote.example/{id}/inbox");
+    assert_eq!(followers, [&inbox(5), shared]);
+    assert_eq!(related, [&inbox(5), &inbox(6), &inbox(7), shared]);
 }
 
-async fn first_signing_key_is_kept_for_each_signer(store: &impl TestStore) {
+async fn signing_key_and_follow_uri_are_kept(store: &impl TestStore) {
     insert_local(store, alice(), "alice").await;
+    insert_remote(store, bob(), "bob").await;
 
     for (signer, key) in [(Signer::Instance, 1), (Signer::Account(alice()), 2)] {
         assert_eq!(store.find_signing_key(signer).await.unwrap(), None);
         for new_key in [key, key + 10] {
             let saved = store.save_signing_key(signer, vec![new_key]).await.unwrap();
-            assert_eq!(saved, [key]);
+            assert_eq!(saved, [key], "the first key must be kept");
         }
     }
-}
-
-async fn follow_uri_is_replaced_and_outlives_follow(store: &impl TestStore) {
-    insert_local(store, alice(), "alice").await;
-    insert_remote(store, bob(), "bob").await;
-    let follow = follow(1, bob(), alice(), FollowState::Pending);
-    store
-        .insert_follow(&follow, Effects::default())
-        .await
-        .unwrap();
-
+    add_follow(store, 1, bob(), alice()).await;
     for uri in ["https://remote.example/old", "https://remote.example/new"] {
         store.save_follow_uri(bob(), alice(), uri).await.unwrap();
     }
-    store
-        .delete_follow(follow.id, Effects::default())
-        .await
-        .unwrap();
-
+    let follow = carabiner_domain::FollowId::from_i64(1);
+    store.delete_follow(follow, NOTHING).await.unwrap();
     let uri = store.find_follow_uri(bob(), alice()).await.unwrap();
     assert_eq!(uri.as_deref(), Some("https://remote.example/new"));
+}
+
+async fn cancelled_activity_is_not_accepted_again(store: &impl TestStore) {
+    insert_remote(store, alice(), "alice").await;
+    insert_remote(store, bob(), "bob").await;
+    let post = PostId::from_i64(1);
+    let activities = [
+        ReceivedActivity::Follow {
+            follower: alice(),
+            followee: bob(),
+        },
+        ReceivedActivity::Reaction {
+            account: alice(),
+            post,
+            emoji: Emoji::parse("👍"),
+        },
+        ReceivedActivity::Boost {
+            account: alice(),
+            post,
+        },
+    ];
+
+    for (uri, activity) in ["a", "b", "c"].into_iter().zip(&activities) {
+        for _ in 0..2 {
+            assert!(store.save_activity(uri, activity).await.unwrap());
+        }
+        assert_eq!(store.cancel_activity(uri, bob()).await.unwrap(), None);
+        let cancelled = store.cancel_activity(uri, alice()).await.unwrap();
+        assert_eq!(cancelled.as_ref(), Some(activity));
+        assert_eq!(store.cancel_activity(uri, alice()).await.unwrap(), None);
+        assert!(!store.save_activity(uri, activity).await.unwrap());
+    }
+    let early = store.cancel_activity("d", alice()).await.unwrap();
+    assert_eq!(early, None);
+    assert!(!store.save_activity("d", &activities[2]).await.unwrap());
 }

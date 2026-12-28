@@ -6295,37 +6295,39 @@ impl TimelineEntriesRow {
         })
     }
 }
-/// Returns the home timeline of viewer_id when account_id is NULL.
+/// Returns the home timeline of viewer_id when account_id is NULL.\
+/// ORDER BY makes the recursion a merge that yields the newest position first and reads only as many\
+/// rows as LIMIT needs. Another ORDER BY at the end would read everything.
 pub struct TimelineEntries {
-    before: i64,
     viewer_id: Option<i64>,
     max_entries: i64,
     account_id: Option<i64>,
+    before: i64,
 }
 impl TimelineEntries {
-    pub const QUERY: &'static str = r"WITH candidates AS (
-    SELECT CAST(?4 AS INTEGER) AS id
+    pub const QUERY: &'static str = r"WITH RECURSIVE candidates AS (
+    SELECT CAST(?3 AS INTEGER) AS id
     UNION ALL
-    SELECT CAST(?2 AS INTEGER) WHERE CAST(?4 AS INTEGER) IS NULL
+    SELECT CAST(?1 AS INTEGER) WHERE CAST(?3 AS INTEGER) IS NULL
     UNION ALL
     SELECT follows.followee_id FROM follows
-    WHERE CAST(?4 AS INTEGER) IS NULL
-        AND follows.follower_id = CAST(?2 AS INTEGER)
+    WHERE CAST(?3 AS INTEGER) IS NULL
+        AND follows.follower_id = CAST(?1 AS INTEGER)
         AND follows.state = 'accepted'
 ),
 
 hidden_accounts AS (
     SELECT restriction.target_id AS id FROM account_restrictions AS restriction
-    WHERE CAST(?4 AS INTEGER) IS NULL
-        AND restriction.account_id = CAST(?2 AS INTEGER)
+    WHERE CAST(?3 AS INTEGER) IS NULL
+        AND restriction.account_id = CAST(?1 AS INTEGER)
 ),
 
 hidden_hosts AS (
     SELECT blocked_hosts.host FROM blocked_hosts
     UNION
     SELECT restriction.host FROM host_restrictions AS restriction
-    WHERE CAST(?4 AS INTEGER) IS NULL
-        AND restriction.account_id = CAST(?2 AS INTEGER)
+    WHERE CAST(?3 AS INTEGER) IS NULL
+        AND restriction.account_id = CAST(?1 AS INTEGER)
 ),
 
 sources AS (
@@ -6341,25 +6343,55 @@ sources AS (
 ),
 
 items AS (
-    SELECT posts.id AS position, posts.id AS post_id, sources.id AS source_id, 0 AS is_boost
+    SELECT
+        CASE kinds.is_boost
+            WHEN 0 THEN (
+                SELECT max(posts.id) FROM posts
+                WHERE posts.author_id = sources.id
+                    AND posts.id < CAST(?4 AS INTEGER)
+            )
+            ELSE (
+                SELECT max(boosts.id) FROM boosts
+                WHERE boosts.account_id = sources.id
+                    AND boosts.id < CAST(?4 AS INTEGER)
+            )
+        END AS position,
+        sources.id AS source_id,
+        kinds.is_boost
     FROM sources
-    INNER JOIN posts ON posts.author_id = sources.id
+    CROSS JOIN (SELECT 0 AS is_boost UNION ALL SELECT 1 AS is_boost) AS kinds
     UNION ALL
-    SELECT boosts.id AS position, boosts.post_id, sources.id AS source_id, 1 AS is_boost
-    FROM sources
-    INNER JOIN boosts ON boosts.account_id = sources.id
+    SELECT
+        CASE items.is_boost
+            WHEN 0 THEN (
+                SELECT max(posts.id) FROM posts
+                WHERE posts.author_id = items.source_id AND posts.id < items.position
+            )
+            ELSE (
+                SELECT max(boosts.id) FROM boosts
+                WHERE boosts.account_id = items.source_id AND boosts.id < items.position
+            )
+        END AS position,
+        items.source_id,
+        items.is_boost
+    FROM items
+    WHERE items.position IS NOT NULL
+    ORDER BY 1 DESC
 )
 
 SELECT
     CAST(items.position AS INTEGER) AS position,
-    CAST(items.post_id AS INTEGER) AS post_id,
+    post.id AS post_id,
     CAST(items.source_id AS INTEGER) AS source_id,
     CAST(items.is_boost AS INTEGER) AS is_boost
 FROM items
-INNER JOIN posts AS post ON post.id = items.post_id
-INNER JOIN accounts AS author ON author.id = post.author_id
-WHERE items.position < CAST(?1 AS INTEGER)
-    AND NOT author.suspended
+CROSS JOIN posts AS post
+    ON post.id = CASE items.is_boost
+        WHEN 0 THEN items.position
+        ELSE (SELECT boosts.post_id FROM boosts WHERE boosts.id = items.position)
+    END
+CROSS JOIN accounts AS author ON author.id = post.author_id
+WHERE NOT author.suspended
     AND NOT author.deleted
     AND NOT EXISTS (SELECT 1 FROM hidden_accounts WHERE hidden_accounts.id = author.id)
     AND NOT EXISTS (
@@ -6369,7 +6401,7 @@ WHERE items.position < CAST(?1 AS INTEGER)
     AND NOT EXISTS (
         SELECT 1 FROM account_restrictions AS restriction
         WHERE restriction.account_id = author.id
-            AND restriction.target_id = CAST(?2 AS INTEGER)
+            AND restriction.target_id = CAST(?1 AS INTEGER)
             AND restriction.kind = 'block'
     )
     AND NOT EXISTS (
@@ -6377,26 +6409,25 @@ WHERE items.position < CAST(?1 AS INTEGER)
         INNER JOIN accounts AS viewer
             ON instr('.' || viewer.host || ':', '.' || restriction.host || ':') > 0
         WHERE restriction.account_id = author.id
-            AND viewer.id = CAST(?2 AS INTEGER)
+            AND viewer.id = CAST(?1 AS INTEGER)
             AND restriction.kind = 'block'
     )
     AND (
         post.visibility <> 'followers'
-        OR author.id = CAST(?2 AS INTEGER)
+        OR author.id = CAST(?1 AS INTEGER)
         OR EXISTS (
             SELECT 1 FROM follows
-            WHERE follows.follower_id = CAST(?2 AS INTEGER)
+            WHERE follows.follower_id = CAST(?1 AS INTEGER)
                 AND follows.followee_id = author.id
                 AND follows.state = 'accepted'
         )
         OR EXISTS (
             SELECT 1 FROM post_mentions
             WHERE post_mentions.post_id = post.id
-                AND post_mentions.account_id = CAST(?2 AS INTEGER)
+                AND post_mentions.account_id = CAST(?1 AS INTEGER)
         )
     )
-ORDER BY items.position DESC
-LIMIT ?3";
+LIMIT ?2";
     pub fn query_str(&self) -> &str {
         Self::QUERY
     }
@@ -6417,7 +6448,7 @@ impl TimelineEntries {
         client.prepare(self.query_str())
     }
     pub fn as_params(&self) -> impl rusqlite::Params {
-        (self.before, self.viewer_id, self.max_entries, self.account_id)
+        (self.viewer_id, self.max_entries, self.account_id, self.before)
     }
 }
 impl TimelineEntries {
@@ -6434,84 +6465,84 @@ pub struct TimelineEntriesBuilder<'a, Fields = ((), (), (), ())> {
 }
 impl<
     'a,
-    __ViewerId,
     __MaxEntries,
     __AccountId,
-> TimelineEntriesBuilder<'a, ((), __ViewerId, __MaxEntries, __AccountId)> {
-    pub fn before(
-        self,
-        before: i64,
-    ) -> TimelineEntriesBuilder<'a, (i64, __ViewerId, __MaxEntries, __AccountId)> {
-        let ((), viewer_id, max_entries, account_id) = self.fields;
-        let _phantom = self._phantom;
-        TimelineEntriesBuilder {
-            fields: (before, viewer_id, max_entries, account_id),
-            _phantom,
-        }
-    }
-}
-impl<
-    'a,
     __Before,
-    __MaxEntries,
-    __AccountId,
-> TimelineEntriesBuilder<'a, (__Before, (), __MaxEntries, __AccountId)> {
+> TimelineEntriesBuilder<'a, ((), __MaxEntries, __AccountId, __Before)> {
     pub fn viewer_id(
         self,
         viewer_id: Option<i64>,
-    ) -> TimelineEntriesBuilder<'a, (__Before, Option<i64>, __MaxEntries, __AccountId)> {
-        let (before, (), max_entries, account_id) = self.fields;
+    ) -> TimelineEntriesBuilder<'a, (Option<i64>, __MaxEntries, __AccountId, __Before)> {
+        let ((), max_entries, account_id, before) = self.fields;
         let _phantom = self._phantom;
         TimelineEntriesBuilder {
-            fields: (before, viewer_id, max_entries, account_id),
+            fields: (viewer_id, max_entries, account_id, before),
             _phantom,
         }
     }
 }
 impl<
     'a,
-    __Before,
     __ViewerId,
     __AccountId,
-> TimelineEntriesBuilder<'a, (__Before, __ViewerId, (), __AccountId)> {
+    __Before,
+> TimelineEntriesBuilder<'a, (__ViewerId, (), __AccountId, __Before)> {
     pub fn max_entries(
         self,
         max_entries: i64,
-    ) -> TimelineEntriesBuilder<'a, (__Before, __ViewerId, i64, __AccountId)> {
-        let (before, viewer_id, (), account_id) = self.fields;
+    ) -> TimelineEntriesBuilder<'a, (__ViewerId, i64, __AccountId, __Before)> {
+        let (viewer_id, (), account_id, before) = self.fields;
         let _phantom = self._phantom;
         TimelineEntriesBuilder {
-            fields: (before, viewer_id, max_entries, account_id),
+            fields: (viewer_id, max_entries, account_id, before),
             _phantom,
         }
     }
 }
 impl<
     'a,
-    __Before,
     __ViewerId,
     __MaxEntries,
-> TimelineEntriesBuilder<'a, (__Before, __ViewerId, __MaxEntries, ())> {
+    __Before,
+> TimelineEntriesBuilder<'a, (__ViewerId, __MaxEntries, (), __Before)> {
     pub fn account_id(
         self,
         account_id: Option<i64>,
-    ) -> TimelineEntriesBuilder<'a, (__Before, __ViewerId, __MaxEntries, Option<i64>)> {
-        let (before, viewer_id, max_entries, ()) = self.fields;
+    ) -> TimelineEntriesBuilder<'a, (__ViewerId, __MaxEntries, Option<i64>, __Before)> {
+        let (viewer_id, max_entries, (), before) = self.fields;
         let _phantom = self._phantom;
         TimelineEntriesBuilder {
-            fields: (before, viewer_id, max_entries, account_id),
+            fields: (viewer_id, max_entries, account_id, before),
             _phantom,
         }
     }
 }
-impl<'a> TimelineEntriesBuilder<'a, (i64, Option<i64>, i64, Option<i64>)> {
+impl<
+    'a,
+    __ViewerId,
+    __MaxEntries,
+    __AccountId,
+> TimelineEntriesBuilder<'a, (__ViewerId, __MaxEntries, __AccountId, ())> {
+    pub fn before(
+        self,
+        before: i64,
+    ) -> TimelineEntriesBuilder<'a, (__ViewerId, __MaxEntries, __AccountId, i64)> {
+        let (viewer_id, max_entries, account_id, ()) = self.fields;
+        let _phantom = self._phantom;
+        TimelineEntriesBuilder {
+            fields: (viewer_id, max_entries, account_id, before),
+            _phantom,
+        }
+    }
+}
+impl<'a> TimelineEntriesBuilder<'a, (Option<i64>, i64, Option<i64>, i64)> {
     pub fn build(self) -> TimelineEntries {
-        let (before, viewer_id, max_entries, account_id) = self.fields;
+        let (viewer_id, max_entries, account_id, before) = self.fields;
         TimelineEntries {
-            before,
             viewer_id,
             max_entries,
             account_id,
+            before,
         }
     }
 }
@@ -7466,12 +7497,12 @@ WHERE notification.recipient_id = ?1
     AND NOT actor.deleted
     AND NOT EXISTS (
         SELECT 1 FROM account_restrictions AS restriction
-        WHERE restriction.account_id = notification.recipient_id
+        WHERE restriction.account_id = ?1
             AND restriction.target_id = actor.id
     )
     AND NOT EXISTS (
         SELECT 1 FROM host_restrictions AS restriction
-        WHERE restriction.account_id = notification.recipient_id
+        WHERE restriction.account_id = ?1
             AND instr('.' || actor.host || ':', '.' || restriction.host || ':') > 0
     )
     AND NOT EXISTS (
@@ -7487,22 +7518,22 @@ WHERE notification.recipient_id = ?1
             AND NOT EXISTS (
                 SELECT 1 FROM account_restrictions AS restriction
                 WHERE restriction.account_id = author.id
-                    AND restriction.target_id = notification.recipient_id
+                    AND restriction.target_id = ?1
                     AND restriction.kind = 'block'
             )
             AND (
                 post.visibility <> 'followers'
-                OR author.id = notification.recipient_id
+                OR author.id = ?1
                 OR EXISTS (
                     SELECT 1 FROM follows
-                    WHERE follows.follower_id = notification.recipient_id
+                    WHERE follows.follower_id = ?1
                         AND follows.followee_id = author.id
                         AND follows.state = 'accepted'
                 )
                 OR EXISTS (
                     SELECT 1 FROM post_mentions
                     WHERE post_mentions.post_id = post.id
-                        AND post_mentions.account_id = notification.recipient_id
+                        AND post_mentions.account_id = ?1
                 )
             )
         )
