@@ -1,8 +1,8 @@
 use carabiner_activitypub::{ReceivedActivity, RemoteActor, Signer};
 use carabiner_domain::{
-    Account, AccountId, Boost, Effects, Emoji, Event, Failure, Follow, FollowId, FollowState, Host,
-    Invite, Media, MediaKey, Position, Post, PostId, PostView, Reaction, Restriction,
-    RestrictionKind, RestrictionTarget, Session, Settings, TimelineEntry, Token,
+    Account, AccountId, Boost, Effects, Failure, Follow, FollowId, Host, Invite, Media, MediaKey,
+    Position, Post, PostId, PostView, Reaction, Restriction, RestrictionTarget, Session, Settings,
+    TimelineEntry, Token,
 };
 use carabiner_migrator::AsyncMigrator;
 use deadpool_postgres::{GenericClient, Transaction};
@@ -275,6 +275,44 @@ async fn restrictions_between(
         .await?)
 }
 
+async fn find_follows_between(
+    client: &impl GenericClient,
+    account: AccountId,
+    target: &RestrictionTarget,
+) -> Result<Vec<Follow>, BoxError> {
+    let records: Vec<_> = match target {
+        RestrictionTarget::Account(target) => queries::FindFollowsBetweenAccounts::builder()
+            .account_id(account.as_i64())
+            .target_id(target.as_i64())
+            .build()
+            .query_many(client)
+            .await?
+            .into_iter()
+            .map(|row| FollowRecord {
+                id: row.id,
+                follower_id: row.follower_id,
+                followee_id: row.followee_id,
+                state: row.state,
+            })
+            .collect(),
+        RestrictionTarget::Host(host) => queries::FindFollowsWithHost::builder()
+            .account_id(account.as_i64())
+            .host(host.as_str())
+            .build()
+            .query_many(client)
+            .await?
+            .into_iter()
+            .map(|row| FollowRecord {
+                id: row.id,
+                follower_id: row.follower_id,
+                followee_id: row.followee_id,
+                state: row.state,
+            })
+            .collect(),
+    };
+    records.into_iter().map(Follow::try_from).collect()
+}
+
 impl carabiner_domain::port::Accounts for PgStore {
     fn find_account(&self, id: AccountId) -> BoxFuture<'_, Result<Option<Account>, Failure>> {
         run(async move {
@@ -328,7 +366,8 @@ impl carabiner_domain::port::Accounts for PgStore {
                     if follow.follower == viewer {
                         relationship.following = Some(follow.state);
                     } else {
-                        relationship.followed_by = follow.state == FollowState::Accepted;
+                        relationship.followed_by =
+                            follow.state == carabiner_domain::FollowState::Accepted;
                     }
                 }
             }
@@ -688,44 +727,6 @@ impl carabiner_domain::port::Users for PgStore {
     }
 }
 
-async fn find_follows_between(
-    client: &impl GenericClient,
-    account: AccountId,
-    target: &RestrictionTarget,
-) -> Result<Vec<Follow>, BoxError> {
-    let records: Vec<_> = match target {
-        RestrictionTarget::Account(target) => queries::FindFollowsBetweenAccounts::builder()
-            .account_id(account.as_i64())
-            .target_id(target.as_i64())
-            .build()
-            .query_many(client)
-            .await?
-            .into_iter()
-            .map(|row| FollowRecord {
-                id: row.id,
-                follower_id: row.follower_id,
-                followee_id: row.followee_id,
-                state: row.state,
-            })
-            .collect(),
-        RestrictionTarget::Host(host) => queries::FindFollowsWithHost::builder()
-            .account_id(account.as_i64())
-            .host(host.as_str())
-            .build()
-            .query_many(client)
-            .await?
-            .into_iter()
-            .map(|row| FollowRecord {
-                id: row.id,
-                follower_id: row.follower_id,
-                followee_id: row.followee_id,
-                state: row.state,
-            })
-            .collect(),
-    };
-    records.into_iter().map(Follow::try_from).collect()
-}
-
 impl carabiner_domain::port::Follows for PgStore {
     fn find_follow(
         &self,
@@ -843,7 +844,7 @@ impl carabiner_domain::port::Follows for PgStore {
         })
     }
 
-    fn save_event(&self, event: Event) -> BoxFuture<'_, Result<(), Failure>> {
+    fn save_event(&self, event: carabiner_domain::Event) -> BoxFuture<'_, Result<(), Failure>> {
         run(async move {
             let mut client = self.pool.get().await?;
             let tx = client.transaction().await?;
@@ -1066,7 +1067,7 @@ impl carabiner_domain::port::Reactions for PgStore {
         &'a self,
         account: AccountId,
         post: PostId,
-        emoji: Option<&'a Emoji>,
+        emoji: Option<&'a carabiner_domain::Emoji>,
     ) -> BoxFuture<'a, Result<Option<Reaction>, Failure>> {
         run(async move {
             queries::FindReaction::builder()
@@ -1297,7 +1298,7 @@ impl carabiner_domain::port::Restrictions for PgStore {
             if inserted == 0 {
                 return Ok(());
             }
-            if restriction.kind == RestrictionKind::Block {
+            if restriction.kind == carabiner_domain::RestrictionKind::Block {
                 let follows = find_follows_between(&tx, account, &restriction.target).await?;
                 let ids: Vec<_> = follows.iter().map(|follow| follow.id.as_i64()).collect();
                 delete_follows(&tx, &ids).await?;

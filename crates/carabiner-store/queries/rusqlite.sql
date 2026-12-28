@@ -59,7 +59,7 @@ ORDER BY id DESC
 LIMIT 1;
 
 -- name: LocalAccountIDs :many
-SELECT id FROM accounts WHERE host IS NULL AND NOT deleted;
+SELECT id FROM accounts WHERE host IS NULL;
 
 -- name: CountForAccount :one
 SELECT

@@ -1321,7 +1321,7 @@ impl LocalAccountIDsRow {
 }
 pub struct LocalAccountIDs;
 impl LocalAccountIDs {
-    pub const QUERY: &'static str = r"SELECT id FROM accounts WHERE host IS NULL AND NOT deleted";
+    pub const QUERY: &'static str = r"SELECT id FROM accounts WHERE host IS NULL";
     pub fn query_str(&self) -> &str {
         Self::QUERY
     }

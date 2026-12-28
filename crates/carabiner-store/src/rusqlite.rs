@@ -2,9 +2,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use carabiner_activitypub::{ReceivedActivity, RemoteActor, Signer};
 use carabiner_domain::{
-    Account, AccountId, Boost, Effects, Emoji, Event, Failure, Follow, FollowId, FollowState, Host,
-    Invite, Media, MediaKey, Position, Post, PostId, PostView, Reaction, Restriction,
-    RestrictionKind, RestrictionTarget, Session, Settings, TimelineEntry, Token,
+    Account, AccountId, Boost, Effects, Failure, Follow, FollowId, Host, Invite, Media, MediaKey,
+    Position, Post, PostId, PostView, Reaction, Restriction, RestrictionTarget, Session, Settings,
+    TimelineEntry, Token,
 };
 use carabiner_migrator::Migrator;
 use rusqlite::Connection;
@@ -270,6 +270,42 @@ fn restrictions_between(
         .query_one(conn)?)
 }
 
+fn find_follows_between(
+    conn: &Connection,
+    account: AccountId,
+    target: &RestrictionTarget,
+) -> Result<Vec<Follow>, BoxError> {
+    let records: Vec<_> = match target {
+        RestrictionTarget::Account(target) => queries::FindFollowsBetweenAccounts::builder()
+            .account_id(account.as_i64())
+            .target_id(target.as_i64())
+            .build()
+            .query_many(conn)?
+            .into_iter()
+            .map(|row| FollowRecord {
+                id: row.id,
+                follower_id: row.follower_id,
+                followee_id: row.followee_id,
+                state: row.state,
+            })
+            .collect(),
+        RestrictionTarget::Host(host) => queries::FindFollowsWithHost::builder()
+            .account_id(account.as_i64())
+            .host(host.as_str())
+            .build()
+            .query_many(conn)?
+            .into_iter()
+            .map(|row| FollowRecord {
+                id: row.id,
+                follower_id: row.follower_id,
+                followee_id: row.followee_id,
+                state: row.state,
+            })
+            .collect(),
+    };
+    records.into_iter().map(Follow::try_from).collect()
+}
+
 fn to_unix_millis(time: SystemTime) -> Result<i64, BoxError> {
     Ok(match time.duration_since(UNIX_EPOCH) {
         Ok(after) => i64::try_from(after.as_millis())?,
@@ -336,7 +372,8 @@ impl carabiner_domain::port::Accounts for SqliteStore {
                     if follow.follower == viewer {
                         relationship.following = Some(follow.state);
                     } else {
-                        relationship.followed_by = follow.state == FollowState::Accepted;
+                        relationship.followed_by =
+                            follow.state == carabiner_domain::FollowState::Accepted;
                     }
                 }
             }
@@ -676,42 +713,6 @@ impl carabiner_domain::port::Users for SqliteStore {
     }
 }
 
-fn find_follows_between(
-    conn: &Connection,
-    account: AccountId,
-    target: &RestrictionTarget,
-) -> Result<Vec<Follow>, BoxError> {
-    let records: Vec<_> = match target {
-        RestrictionTarget::Account(target) => queries::FindFollowsBetweenAccounts::builder()
-            .account_id(account.as_i64())
-            .target_id(target.as_i64())
-            .build()
-            .query_many(conn)?
-            .into_iter()
-            .map(|row| FollowRecord {
-                id: row.id,
-                follower_id: row.follower_id,
-                followee_id: row.followee_id,
-                state: row.state,
-            })
-            .collect(),
-        RestrictionTarget::Host(host) => queries::FindFollowsWithHost::builder()
-            .account_id(account.as_i64())
-            .host(host.as_str())
-            .build()
-            .query_many(conn)?
-            .into_iter()
-            .map(|row| FollowRecord {
-                id: row.id,
-                follower_id: row.follower_id,
-                followee_id: row.followee_id,
-                state: row.state,
-            })
-            .collect(),
-    };
-    records.into_iter().map(Follow::try_from).collect()
-}
-
 impl carabiner_domain::port::Follows for SqliteStore {
     fn find_follow(
         &self,
@@ -823,7 +824,7 @@ impl carabiner_domain::port::Follows for SqliteStore {
         })
     }
 
-    fn save_event(&self, event: Event) -> BoxFuture<'_, Result<(), Failure>> {
+    fn save_event(&self, event: carabiner_domain::Event) -> BoxFuture<'_, Result<(), Failure>> {
         self.call(move |conn| {
             let tx = conn.transaction()?;
             let effects = Effects {
@@ -1012,7 +1013,7 @@ impl carabiner_domain::port::Reactions for SqliteStore {
         &'a self,
         account: AccountId,
         post: PostId,
-        emoji: Option<&'a Emoji>,
+        emoji: Option<&'a carabiner_domain::Emoji>,
     ) -> BoxFuture<'a, Result<Option<Reaction>, Failure>> {
         let emoji = emoji.cloned();
         self.call(move |conn| {
@@ -1226,7 +1227,7 @@ impl carabiner_domain::port::Restrictions for SqliteStore {
             if inserted == 0 {
                 return Ok(());
             }
-            if restriction.kind == RestrictionKind::Block {
+            if restriction.kind == carabiner_domain::RestrictionKind::Block {
                 let follows = find_follows_between(&tx, account, &restriction.target)?;
                 let ids: Vec<_> = follows.iter().map(|follow| follow.id.as_i64()).collect();
                 delete_follows(&tx, &ids)?;

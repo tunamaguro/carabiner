@@ -5,9 +5,8 @@ use carabiner_activitypub::{ReceivedActivity, RemoteActor, Signer};
 use carabiner_domain::port::Federation;
 use carabiner_domain::{
     Account, AccountId, Attachment, Boost, Effects, Emoji, Event, Follow, FollowState, Host,
-    Invite, Media, MediaKey, Notification, NotificationId, NotificationKind, Position, Post,
-    PostId, Reaction, Restriction, RestrictionKind, RestrictionTarget, RichText, Session, Span,
-    SpanKind, StoredMedia, TimelineEntry, Token, Visibility, WebUrl,
+    Invite, NotificationId, NotificationKind, Post, PostId, Reaction, Restriction, RestrictionKind,
+    RestrictionTarget, RichText, Session, Span, SpanKind, StoredMedia, Token, Visibility, WebUrl,
 };
 use carabiner_job_queue::Worker;
 use carabiner_store::{PgStore, SqliteStore};
@@ -210,7 +209,7 @@ fn boost(id: i64, account: AccountId, post: i64) -> Boost {
 
 fn notify(id: i64, recipient: AccountId, actor: AccountId, kind: NotificationKind) -> Effects {
     Effects {
-        notifications: vec![Notification {
+        notifications: vec![carabiner_domain::Notification {
             id: NotificationId::from_i64(id),
             recipient,
             actor,
@@ -226,7 +225,7 @@ async fn notification_ids(store: &impl TestStore, recipient: AccountId) -> Vec<i
     ids.map(NotificationId::as_i64).collect()
 }
 
-fn positions(entries: &[TimelineEntry]) -> Vec<i64> {
+fn positions(entries: &[carabiner_domain::TimelineEntry]) -> Vec<i64> {
     entries.iter().map(|e| e.position.as_i64()).collect()
 }
 
@@ -251,10 +250,10 @@ fn session(account_id: AccountId) -> Session {
 
 async fn insert_media(store: &impl TestStore, digit: &str, owner: AccountId) -> StoredMedia {
     let file = StoredMedia {
-        key: MediaKey::parse(&digit.repeat(32)).unwrap(),
+        key: carabiner_domain::MediaKey::parse(&digit.repeat(32)).unwrap(),
         format: carabiner_domain::MediaFormat::WebP,
     };
-    let media = Media {
+    let media = carabiner_domain::Media {
         file: file.clone(),
         owner,
         size: 10,
@@ -502,6 +501,7 @@ async fn account_view_counts_and_relates_to_viewer(store: &impl TestStore) {
         follow(4, dave(), bob(), FollowState::Pending),
         follow(5, alice(), carol(), FollowState::Pending),
         follow(6, dave(), alice(), FollowState::Pending),
+        follow(7, bob(), dave(), FollowState::Pending),
     ] {
         store.insert_follow(&follow, NOTHING).await.unwrap();
     }
@@ -602,11 +602,15 @@ async fn deleted_account_is_not_found_and_adds_nothing(store: &impl TestStore) {
     let liked = liked.unwrap();
     assert_eq!((liked.reactions.len(), liked.boosts), (0, 0));
 
-    let actor = actor("https://remote.example/bob");
-    let renewed = account(carol(), "bob", Some("remote.example"));
-    let id = store.save_actor(&renewed, &actor).await.unwrap();
+    let saved = actor("https://remote.example/bob");
+    let renewed = RemoteActor {
+        public_key: vec![2],
+        ..saved.clone()
+    };
+    let account = account(carol(), "bob", Some("remote.example"));
+    let id = store.save_actor(&account, &renewed).await.unwrap();
     assert_eq!(id, bob());
-    assert_eq!(store.find_account(bob()).await.unwrap(), None);
+    assert_eq!(store.find_actor(bob()).await.unwrap(), Some(saved));
     store.mark_account_deleted(alice(), NOTHING).await.unwrap();
     assert!(!insert_local(store, carol(), "alice").await);
 }
@@ -1056,7 +1060,9 @@ async fn home_timeline_pages_through_posts_and_boosts(store: &impl TestStore) {
     }
 
     assert_eq!(pages, [vec![9, 7], vec![5, 2], vec![1]]);
-    let before = Some(Position::from_i64(9));
+    let all = store.home_timeline(alice(), None, 5).await.unwrap();
+    assert_eq!(positions(&all), [9, 7, 5, 2, 1]);
+    let before = Some(carabiner_domain::Position::from_i64(9));
     let own = store
         .account_timeline(bob(), None, before, 2)
         .await
@@ -1067,30 +1073,42 @@ async fn home_timeline_pages_through_posts_and_boosts(store: &impl TestStore) {
 async fn lists_contain_only_posts_visible_to_viewer(store: &impl TestStore) {
     let [author, follower, pending, mentioned, stranger, blocked] =
         [1, 2, 3, 4, 5, 6].map(AccountId::from_i64);
-    let [booster, blocked_host] = [7, 8].map(AccountId::from_i64);
+    let [booster, on_blocked_host, on_muted_host] = [7, 8, 9].map(AccountId::from_i64);
     let local = [author, follower, pending, mentioned, stranger, blocked];
     for id in local {
         insert_local(store, id, &format!("user{}", id.as_i64())).await;
     }
     insert_remote(store, booster, "booster").await;
-    let host = "blocked.example";
-    let account = account(blocked_host, "user", Some(host));
-    let actor = actor("https://blocked.example/user");
-    store.save_actor(&account, &actor).await.unwrap();
-    for (target, kind) in [
-        (RestrictionTarget::Account(blocked), RestrictionKind::Block),
+    // ミュートした相手には、何も起こらない
+    for (account, on_host, host, kind) in [
         (
-            RestrictionTarget::Host(Host::parse(host).unwrap()),
+            blocked,
+            on_blocked_host,
+            "blocked.example",
             RestrictionKind::Block,
         ),
-        // ミュートした相手には、何も起こらない
-        (RestrictionTarget::Account(stranger), RestrictionKind::Mute),
+        (
+            stranger,
+            on_muted_host,
+            "muted.example",
+            RestrictionKind::Mute,
+        ),
     ] {
-        let restriction = Restriction { target, kind };
-        let inserted = store.insert_restriction(author, &restriction, NOTHING);
-        inserted.await.unwrap();
+        let remote = self::account(on_host, "user", Some(host));
+        let actor = actor(&format!("https://{host}/user"));
+        store.save_actor(&remote, &actor).await.unwrap();
+        for restriction in [
+            Restriction {
+                target: RestrictionTarget::Account(account),
+                kind,
+            },
+            host_restriction(&Host::parse(host).unwrap(), kind),
+        ] {
+            let inserted = store.insert_restriction(author, &restriction, NOTHING);
+            inserted.await.unwrap();
+        }
     }
-    for (id, follower) in [(1, follower), (2, blocked), (3, blocked_host)] {
+    for (id, follower) in [(1, follower), (2, blocked), (3, on_blocked_host)] {
         add_follow(store, id, follower, author).await;
     }
     let follow = follow(4, pending, author, FollowState::Pending);
@@ -1128,7 +1146,8 @@ async fn lists_contain_only_posts_visible_to_viewer(store: &impl TestStore) {
         (Some(mentioned), &[4, 2, 1]),
         (Some(stranger), &[2, 1]),
         (Some(blocked), &[]),
-        (Some(blocked_host), &[]),
+        (Some(on_blocked_host), &[]),
+        (Some(on_muted_host), &[2, 1]),
     ] {
         let mut visible = Vec::new();
         for id in [4, 3, 2, 1] {
@@ -1139,9 +1158,12 @@ async fn lists_contain_only_posts_visible_to_viewer(store: &impl TestStore) {
         }
         assert_eq!(visible, expected, "{viewer:?}");
         for account in [author, booster] {
-            let entries = store.account_timeline(account, viewer, None, 10).await;
-            let entries = positions(&entries.unwrap());
-            assert_eq!(entries, expected, "timeline of {account:?} for {viewer:?}");
+            for limit in [1, 10] {
+                let entries = store.account_timeline(account, viewer, None, limit).await;
+                let entries = positions(&entries.unwrap());
+                let expected: Vec<_> = expected.iter().copied().take(limit as usize).collect();
+                assert_eq!(entries, expected, "timeline of {account:?} for {viewer:?}");
+            }
         }
         if let Some(viewer) = viewer.filter(|viewer| local.contains(viewer)) {
             assert_eq!(notification_ids(store, viewer).await, expected);
@@ -1154,11 +1176,12 @@ async fn hidden_accounts_are_left_out_of_lists(store: &impl TestStore) {
     insert_local(store, bob(), "bob").await;
     insert_remote(store, carol(), "carol").await;
     add_follow(store, 1, alice(), bob()).await;
-    add_post(store, &post(1, bob(), None)).await;
-    let mentioned = NotificationKind::Mentioned(PostId::from_i64(2));
-    let effects = notify(2, alice(), carol(), mentioned);
-    let hidden = post(2, carol(), None);
-    store.insert_post(&hidden, effects).await.unwrap();
+    for (id, author) in [(1, bob()), (2, carol())] {
+        let kind = NotificationKind::Mentioned(PostId::from_i64(id));
+        let effects = notify(id, alice(), author, kind);
+        let post = post(id, author, None);
+        store.insert_post(&post, effects).await.unwrap();
+    }
     for (id, account, post) in [(3, bob(), 2), (4, carol(), 1)] {
         let kind = NotificationKind::Boosted(PostId::from_i64(post));
         let boost = boost(id, account, post);
@@ -1166,14 +1189,35 @@ async fn hidden_accounts_are_left_out_of_lists(store: &impl TestStore) {
         store.insert_boost(&boost, effects).await.unwrap();
     }
     let host = Host::parse("remote.example").unwrap();
-    let account = RestrictionTarget::Account(carol());
-    let home = async || positions(&store.home_timeline(alice(), None, 9).await.unwrap());
-    let theirs = async || {
-        let entries = store.account_timeline(carol(), Some(alice()), None, 9);
-        positions(&entries.await.unwrap())
+    // 隠れた項目があっても、より古い項目で 1 件のページを埋める
+    let assert_lists = async |case: &str, home: &[i64], notified: &[i64], theirs: &[i64]| {
+        for limit in [1, 9] {
+            let page = |ids: &[i64]| -> Vec<_> { ids.iter().copied().take(limit).collect() };
+            let limit = u32::try_from(limit).unwrap();
+            let entries = store.home_timeline(alice(), None, limit).await.unwrap();
+            assert_eq!(positions(&entries), page(home), "{case}");
+            let views = store.list_notifications(alice(), None, limit).await;
+            let ids = views
+                .unwrap()
+                .into_iter()
+                .map(|v| v.notification.id.as_i64());
+            assert_eq!(ids.collect::<Vec<_>>(), page(notified), "{case}");
+            let entries = store.account_timeline(carol(), Some(alice()), None, limit);
+            assert_eq!(positions(&entries.await.unwrap()), page(theirs), "{case}");
+        }
+    };
+    let assert_gone = async |case| {
+        assert_lists(case, &[1], &[1], &[]).await;
+        let boosts = store.account_timeline(bob(), None, None, 1).await.unwrap();
+        assert_eq!(positions(&boosts), [1], "{case}");
+        let hidden = store.find_post(PostId::from_i64(2), None).await.unwrap();
+        assert_eq!(hidden, None, "{case}");
     };
 
-    for target in [account, RestrictionTarget::Host(host.clone())] {
+    for target in [
+        RestrictionTarget::Account(carol()),
+        RestrictionTarget::Host(host.clone()),
+    ] {
         for kind in [RestrictionKind::Mute, RestrictionKind::Block] {
             let target = target.clone();
             let restriction = Restriction { target, kind };
@@ -1182,36 +1226,26 @@ async fn hidden_accounts_are_left_out_of_lists(store: &impl TestStore) {
             let follow = follow(2, alice(), carol(), FollowState::Accepted);
             store.insert_follow(&follow, NOTHING).await.unwrap();
 
-            assert_eq!(home().await, [1], "{restriction:?}");
-            assert_eq!(notification_ids(store, alice()).await, [3]);
-            assert_eq!(theirs().await, [4, 2], "{restriction:?}");
+            assert_lists("restricted", &[1], &[3, 1], &[4, 2]).await;
             let listed = store.list_restrictions(alice()).await.unwrap();
             assert_eq!(listed, std::slice::from_ref(&restriction));
 
             let deleted = store.delete_restriction(alice(), &restriction);
             deleted.await.unwrap();
-            assert_eq!(home().await, [4, 3, 2, 1]);
-            assert_eq!(notification_ids(store, alice()).await, [4, 3, 2]);
+            assert_lists("lifted", &[4, 3, 2, 1], &[4, 3, 2, 1], &[4, 2]).await;
         }
     }
-    let assert_gone = async || {
-        assert_eq!(home().await, [1]);
-        assert_eq!(notification_ids(store, alice()).await, [] as [i64; 0]);
-        assert_eq!(theirs().await, [] as [i64; 0]);
-        let boosts = store.account_timeline(bob(), None, None, 9).await.unwrap();
-        assert_eq!(positions(&boosts), [1]);
-        assert_eq!(store.find_post(hidden.id, None).await.unwrap(), None);
-    };
     store.set_suspended(carol(), true).await.unwrap();
-    assert_gone().await;
+    assert_gone("suspended").await;
     store.set_suspended(carol(), false).await.unwrap();
-    assert_eq!(home().await, [4, 3, 2, 1]);
+    assert_lists("unsuspended", &[4, 3, 2, 1], &[4, 3, 2, 1], &[4, 2]).await;
     store.block_host(&host).await.unwrap();
-    assert_gone().await;
+    assert_gone("host blocked").await;
     store.unblock_host(&host).await.unwrap();
-    assert_eq!(theirs().await, [4, 2]);
+    // 外れたフォローは戻らない
+    assert_lists("host unblocked", &[3, 1], &[4, 3, 2, 1], &[4, 2]).await;
     store.mark_account_deleted(carol(), NOTHING).await.unwrap();
-    assert_gone().await;
+    assert_gone("deleted").await;
 }
 
 async fn host_restrictions_reach_the_hosts_they_cover(store: &impl TestStore) {
