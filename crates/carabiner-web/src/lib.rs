@@ -1,0 +1,305 @@
+//! carabiner の Web UI
+//!
+//! [`Instance`] の操作を、ブラウザで使う HTML のページにする。どの操作も JavaScript なしで使える。
+
+use axum::extract::{DefaultBodyLimit, FromRequestParts, State};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::response::{IntoResponse, Redirect, Response};
+use axum::routing::{get, post};
+use carabiner_domain::{CurrentUser, Error, Instance, Rejection, Role};
+
+mod account;
+mod admin;
+mod compose;
+mod login;
+mod notification;
+mod post;
+mod settings;
+mod upload;
+mod view;
+
+/// Web UI のルーターを作る
+///
+/// `origin` は、利用者がブラウザで開く `https://example.com` の形のオリジンである。末尾の `/` と、既定のポート番号は付けない。
+/// `http` のオリジンでは、ログインの Cookie が暗号化されない通信にも載る。
+///
+/// ほかのルーターと合わせて使える。`/users/`、`/posts/`、`/follows/`、`/inbox`、`/actor`、`/.well-known/` は使わない。
+pub fn router(instance: Instance, origin: String) -> axum::Router {
+    let app = App { instance, origin };
+    let upload = || DefaultBodyLimit::disable();
+    axum::Router::new()
+        .route("/", get(post::home))
+        .route("/login", get(login::login_page).post(login::log_in))
+        .route("/logout", post(login::log_out))
+        .route(
+            "/invite/{token}",
+            get(login::register_page).post(login::register),
+        )
+        .route("/invites", get(login::invites).post(login::invite))
+        .route(
+            "/compose",
+            get(compose::page).post(compose::publish).layer(upload()),
+        )
+        .route("/notifications", get(notification::list))
+        .route("/search", get(account::search))
+        .route("/accounts/{id}", get(account::by_id))
+        .route("/{handle}", get(account::profile))
+        .route("/{handle}/{post}", get(post::thread))
+        .route(
+            "/actions/accounts/{id}/{action}",
+            get(account::confirm).post(account::act),
+        )
+        .route(
+            "/actions/posts/{id}/{action}",
+            get(post::confirm).post(post::act),
+        )
+        .route("/settings", get(settings::index))
+        .route(
+            "/settings/profile",
+            get(settings::profile_page)
+                .post(settings::change_profile)
+                .layer(upload()),
+        )
+        .route(
+            "/settings/password",
+            get(settings::password_page).post(settings::change_password),
+        )
+        .route("/settings/blocks", get(settings::restrictions))
+        .route(
+            "/settings/blocks/host",
+            get(settings::confirm_host).post(settings::restrict_host),
+        )
+        .route("/settings/blocks/host/lift", post(settings::lift_host))
+        .route(
+            "/settings/delete",
+            get(settings::delete_page).post(settings::delete_account),
+        )
+        .route("/admin", get(admin::index))
+        .route("/admin/accounts", get(admin::accounts))
+        .route(
+            "/admin/accounts/{id}/{action}",
+            get(admin::confirm_account).post(admin::act_on_account),
+        )
+        .route("/admin/hosts", get(admin::hosts))
+        .route(
+            "/admin/hosts/block",
+            get(admin::confirm_host).post(admin::block_host),
+        )
+        .route("/admin/hosts/unblock", post(admin::unblock_host))
+        .route(
+            "/admin/uploads",
+            get(admin::upload_limit).post(admin::change_upload_limit),
+        )
+        .route("/media/{key}", get(media))
+        .route(
+            "/assets/style.css",
+            get(|| async { asset("text/css", view::STYLE) }),
+        )
+        .route(
+            "/assets/icon.svg",
+            get(|| async { asset("image/svg+xml", include_str!("../assets/icon.svg")) }),
+        )
+        .fallback(|| async {
+            PageError::Refused(StatusCode::NOT_FOUND, "このページはありません。")
+        })
+        .layer(axum::middleware::from_fn_with_state(app.clone(), guard))
+        .with_state(app)
+}
+
+#[derive(Clone)]
+struct App {
+    instance: Instance,
+    origin: String,
+}
+
+/// 他のサイトから送られた変更の要求を断り、応答にブラウザの保護を指示する
+async fn guard(
+    State(app): State<App>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let is_same_origin = match request.headers().get(header::ORIGIN) {
+        Some(origin) => origin == app.origin.as_str(),
+        None => request
+            .headers()
+            .get("sec-fetch-site")
+            .is_some_and(|site| site == "same-origin"),
+    };
+    let is_read = matches!(*request.method(), Method::GET | Method::HEAD);
+    let mut response = if is_read || is_same_origin {
+        next.run(request).await
+    } else {
+        PageError::Refused(
+            StatusCode::FORBIDDEN,
+            "別のサイトからの操作とみなして、受け付けませんでした。このサーバーのページを開き直して、もう一度操作してください。",
+        )
+        .into_response()
+    };
+    let headers = response.headers_mut();
+    for (name, value) in [
+        (
+            header::CONTENT_SECURITY_POLICY,
+            "default-src 'none'; style-src 'self'; img-src 'self' http: https:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+        ),
+        (header::CACHE_CONTROL, "private, no-cache"),
+    ] {
+        headers
+            .entry(name)
+            .or_insert(HeaderValue::from_static(value));
+    }
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    // 自分のサイトの中では送る。操作のあとに、元のページへ戻すために使う。
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("same-origin"),
+    );
+    response
+}
+
+const IMMUTABLE: &str = "public, max-age=31536000, immutable";
+
+fn asset(content_type: &'static str, content: &'static str) -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, content_type),
+            (header::CACHE_CONTROL, IMMUTABLE),
+        ],
+        content,
+    )
+}
+
+async fn media(
+    State(app): State<App>,
+    axum::extract::Path(key): axum::extract::Path<String>,
+) -> Result<impl IntoResponse, PageError> {
+    let key = carabiner_domain::MediaKey::parse(&key).ok_or(Rejection::MediaNotFound)?;
+    let media = app.instance.media(&key).await?;
+    let content_type = match media.format {
+        carabiner_domain::MediaFormat::Jpeg => "image/jpeg",
+        carabiner_domain::MediaFormat::Png => "image/png",
+        carabiner_domain::MediaFormat::Gif => "image/gif",
+        carabiner_domain::MediaFormat::WebP => "image/webp",
+    };
+    Ok((
+        [
+            (header::CONTENT_TYPE, content_type),
+            (header::CACHE_CONTROL, IMMUTABLE),
+            (
+                header::CONTENT_SECURITY_POLICY,
+                "default-src 'none'; sandbox",
+            ),
+        ],
+        media.bytes,
+    ))
+}
+
+/// ページを表示できなかった理由
+enum PageError {
+    Domain(Error),
+    Refused(StatusCode, &'static str),
+}
+
+impl From<Error> for PageError {
+    fn from(error: Error) -> Self {
+        Self::Domain(error)
+    }
+}
+
+impl From<Rejection> for PageError {
+    fn from(rejection: Rejection) -> Self {
+        Self::Domain(rejection.into())
+    }
+}
+
+impl IntoResponse for PageError {
+    fn into_response(self) -> Response {
+        let (status, message) = match self {
+            Self::Domain(Error::Rejected(rejection)) => {
+                let status = match rejection {
+                    Rejection::AccountNotFound
+                    | Rejection::PostNotFound
+                    | Rejection::MediaNotFound
+                    | Rejection::InviteUnusable => StatusCode::NOT_FOUND,
+                    Rejection::NotPermitted => StatusCode::FORBIDDEN,
+                    _ => StatusCode::UNPROCESSABLE_ENTITY,
+                };
+                (status, view::message(rejection))
+            }
+            Self::Domain(Error::Failed(failure)) => {
+                tracing::error!(
+                    error = &failure as &dyn std::error::Error,
+                    "cannot answer a request"
+                );
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "サーバーで問題が起きたため、表示できませんでした。時間をおいて、もう一度試してください。",
+                )
+            }
+            Self::Refused(status, message) => (status, message),
+        };
+        (status, view::error_page(message)).into_response()
+    }
+}
+
+/// ログインしている利用者。ログインしていなければ、ログインのページへ移す。
+struct Viewer(CurrentUser);
+
+impl FromRequestParts<App> for Viewer {
+    type Rejection = Response;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        app: &App,
+    ) -> Result<Self, Response> {
+        match login::current_user(app, &parts.headers).await {
+            Ok(Some(user)) => Ok(Self(user)),
+            Ok(None) if parts.method == Method::GET => {
+                let next = parts.uri.path_and_query().map_or("/", |uri| uri.as_str());
+                let query: String = next.bytes().map(|b| format!("%{b:02X}")).collect();
+                Err(Redirect::to(&format!("/login?next={query}")).into_response())
+            }
+            Ok(None) => Err(Redirect::to("/login").into_response()),
+            Err(error) => Err(error.into_response()),
+        }
+    }
+}
+
+/// ログインしている管理者。管理者でなければ断る。
+struct Admin(CurrentUser);
+
+impl FromRequestParts<App> for Admin {
+    type Rejection = Response;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        app: &App,
+    ) -> Result<Self, Response> {
+        let Viewer(user) = Viewer::from_request_parts(parts, app).await?;
+        if user.role != Role::Admin {
+            return Err(PageError::from(Rejection::NotPermitted).into_response());
+        }
+        Ok(Self(user))
+    }
+}
+
+/// 操作のあとに、操作したページへ戻る。どのページかわからなければ `fallback` へ移る。
+fn back(app: &App, headers: &HeaderMap, fallback: &str, fragment: &str) -> Redirect {
+    let path = headers
+        .get(header::REFERER)
+        .and_then(|referer| referer.to_str().ok())
+        .and_then(|referer| referer.strip_prefix(&app.origin))
+        .filter(|path| path.starts_with('/'))
+        .map_or(fallback, |path| path.split('#').next().unwrap_or(path));
+    Redirect::to(&format!("{}{path}{fragment}", app.origin))
+}
+
+/// 一覧の続きを開く位置
+#[derive(serde::Deserialize)]
+struct Page {
+    before: Option<i64>,
+}
+
+const PAGE_SIZE: u32 = 20;

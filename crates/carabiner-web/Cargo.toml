@@ -1,0 +1,23 @@
+[package]
+name = "carabiner-web"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+axum = { workspace = true, features = ["form", "multipart", "query"] }
+carabiner-domain = { workspace = true }
+jiff = { workspace = true }
+maud = { workspace = true, features = ["axum"] }
+serde = { workspace = true, features = ["derive"] }
+tracing = { workspace = true }
+
+[dev-dependencies]
+axum = { workspace = true, features = ["http1", "tokio"] }
+carabiner-activitypub = { workspace = true }
+carabiner-rusqlite = { workspace = true }
+carabiner-store = { workspace = true }
+rusqlite = { workspace = true }
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread"] }
+tower = { workspace = true, features = ["util"] }

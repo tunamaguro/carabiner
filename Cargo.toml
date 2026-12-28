@@ -17,6 +17,7 @@ carabiner-job-queue = { path = "crates/carabiner-job-queue" }
 carabiner-domain = { path = "crates/carabiner-domain" }
 carabiner-activitypub = { path = "crates/carabiner-activitypub" }
 carabiner-store = { path = "crates/carabiner-store" }
+carabiner-web = { path = "crates/carabiner-web" }
 carabiner-media = { path = "crates/carabiner-media" }
 carabiner-test-db = { path = "crates/carabiner-test-db" }
 
@@ -40,6 +41,7 @@ jiff = { version = "1.1.1", default-features = false, features = ["std"] }
 aws-lc-rs = "1.20.0"
 base64 = "0.23.1"
 html5gum = "0.9.2"
+maud = "0.28.0"
 tower = "0.5.3"
 
 argon2 = "0.6.0"

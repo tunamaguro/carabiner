@@ -1,0 +1,202 @@
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use carabiner_domain::{Instance, Settings};
+use tower::ServiceExt;
+
+mod support;
+
+const ORIGIN: &str = "https://home.example";
+
+async fn instance() -> Instance {
+    support::instance("home.example", support::store().await)
+}
+
+/// Cookie を覚えるブラウザの代わり
+struct Browser {
+    router: axum::Router,
+    cookie: String,
+}
+
+struct Shown {
+    status: StatusCode,
+    location: String,
+    body: String,
+}
+
+impl Browser {
+    fn new(instance: &Instance) -> Self {
+        Self {
+            router: carabiner_web::router(instance.clone(), ORIGIN.to_owned()),
+            cookie: String::new(),
+        }
+    }
+
+    async fn logged_in(instance: &Instance, username: &str, password: &str) -> Self {
+        let mut browser = Self::new(instance);
+        let form = format!("username={username}&password={password}");
+        let shown = browser.submit("/login", form).await;
+        assert_eq!(shown.location, "/");
+        browser
+    }
+
+    async fn open(&mut self, path: &str) -> Shown {
+        self.send(Request::get(path).body(Body::empty()).unwrap())
+            .await
+    }
+
+    async fn submit(&mut self, path: &str, form: String) -> Shown {
+        let request = Request::post(path)
+            .header(header::ORIGIN, ORIGIN)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(form.into());
+        self.send(request.unwrap()).await
+    }
+
+    /// ファイルを含む投稿のフォームを送る
+    async fn compose(&mut self, text: &str, image: &[u8], description: &str) -> Shown {
+        let mut body = Vec::new();
+        for (name, value) in [
+            ("text\"", text.as_bytes()),
+            ("visibility\"", b"public"),
+            ("description-0\"", description.as_bytes()),
+            ("image-0\"; filename=\"image.png\"", image),
+        ] {
+            let head = format!("--part\r\ncontent-disposition: form-data; name=\"{name}\r\n\r\n");
+            body.extend_from_slice(head.as_bytes());
+            body.extend_from_slice(value);
+            body.extend_from_slice(b"\r\n");
+        }
+        body.extend_from_slice(b"--part--\r\n");
+        let request = Request::post("/compose")
+            .header(header::ORIGIN, ORIGIN)
+            .header(header::CONTENT_TYPE, "multipart/form-data; boundary=part")
+            .body(body.into());
+        self.send(request.unwrap()).await
+    }
+
+    async fn send(&mut self, mut request: Request<Body>) -> Shown {
+        let cookie = self.cookie.parse().unwrap();
+        request.headers_mut().insert(header::COOKIE, cookie);
+        let response = self.router.clone().oneshot(request).await.unwrap();
+        let text = |name| {
+            let value = response.headers().get(name)?;
+            Some(value.to_str().unwrap().to_owned())
+        };
+        if let Some(cookie) = text(header::SET_COOKIE) {
+            self.cookie = cookie.split(';').next().unwrap().to_owned();
+        }
+        let status = response.status();
+        let location = text(header::LOCATION).unwrap_or_default();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        Shown {
+            status,
+            location,
+            body: String::from_utf8_lossy(&body).into_owned(),
+        }
+    }
+}
+
+#[tokio::test]
+async fn pages_open_only_while_logged_in() {
+    let instance = instance().await;
+    let (_, password) = instance.create_admin("alice").await.unwrap();
+
+    let mut browser = Browser::logged_in(&instance, "alice", &password).await;
+    assert_eq!(browser.open("/notifications").await.status, StatusCode::OK);
+
+    browser.submit("/logout", String::new()).await;
+    let shown = browser.open("/notifications").await;
+    assert!(shown.location.starts_with("/login"));
+}
+
+#[tokio::test]
+async fn request_from_another_site_changes_nothing() {
+    let instance = instance().await;
+    let (alice, password) = instance.create_admin("alice").await.unwrap();
+    let (bob, _) = instance.create_admin("bob").await.unwrap();
+    let mut browser = Browser::logged_in(&instance, "alice", &password).await;
+
+    let request = Request::post(format!("/actions/accounts/{}/follow", bob.id.as_i64()))
+        .header(header::ORIGIN, "https://evil.example")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::empty());
+    let shown = browser.send(request.unwrap()).await;
+
+    assert_eq!(shown.status, StatusCode::FORBIDDEN);
+    let view = instance.view_account(bob.id, Some(alice.id)).await.unwrap();
+    assert_eq!(view.relationship.following, None);
+}
+
+#[tokio::test]
+async fn published_image_is_shown_with_its_alternative_text() {
+    let instance = instance().await;
+    let (_, password) = instance.create_admin("alice").await.unwrap();
+    let mut browser = Browser::logged_in(&instance, "alice", &password).await;
+
+    let shown = browser
+        .compose("散歩", b"\x89PNG picture", "夕焼けの海")
+        .await;
+    assert_eq!(shown.location, "/");
+
+    let home = browser.open("/").await.body;
+    assert!(home.contains(">夕焼けの海</figcaption>"));
+    let url = home.split("<img src=\"").nth(1).unwrap();
+    let image = browser.open(url.split('"').next().unwrap()).await;
+    assert!(image.body.ends_with("PNG picture"));
+}
+
+#[tokio::test]
+async fn written_html_is_shown_as_text() {
+    let instance = instance().await;
+    let (_, password) = instance.create_admin("alice").await.unwrap();
+    let mut browser = Browser::logged_in(&instance, "alice", &password).await;
+
+    let script = "<script>alert(1)</script>";
+    browser
+        .compose(script, b"\x89PNG", "\"><script>alert(2)</script>")
+        .await;
+
+    let home = browser.open("/").await.body;
+    assert!(home.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+    assert!(!home.contains("<script"));
+}
+
+#[tokio::test]
+async fn invited_person_registers_and_is_not_an_administrator() {
+    let instance = instance().await;
+    let (alice, _) = instance.create_admin("alice").await.unwrap();
+    let invite = instance.invite(alice.id).await.unwrap();
+    let mut browser = Browser::new(&instance);
+
+    let path = format!("/invite/{}", invite.token.as_str());
+    let shown = browser
+        .submit(&path, "username=bob&password=long-password".to_owned())
+        .await;
+
+    assert_eq!(shown.location, "/");
+    assert_eq!(browser.open("/@bob").await.status, StatusCode::OK);
+    assert_eq!(browser.open("/admin").await.status, StatusCode::FORBIDDEN);
+    let shown = Browser::new(&instance).open(&path).await;
+    assert_eq!(shown.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn refused_post_keeps_what_was_typed() {
+    let instance = instance().await;
+    let (alice, password) = instance.create_admin("alice").await.unwrap();
+    let settings = Settings {
+        max_upload_bytes: 10,
+    };
+    instance.change_settings(alice.id, settings).await.unwrap();
+    let mut browser = Browser::logged_in(&instance, "alice", &password).await;
+
+    let shown = browser
+        .compose("長い文章", b"\x89PNG larger than the limit", "説明文")
+        .await;
+
+    assert_eq!(shown.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(shown.body.contains("長い文章"));
+    assert!(shown.body.contains("説明文"));
+}

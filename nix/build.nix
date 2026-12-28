@@ -18,6 +18,7 @@ let
       ../crates/carabiner-migrator/tests
       ../crates/carabiner-job-queue/migrations
       ../crates/carabiner-store/migrations
+      ../crates/carabiner-web/assets
     ];
   };
 
