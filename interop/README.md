@@ -26,6 +26,16 @@ podman exec carabiner-interop_carabiner_1 /app/carabiner admin create alice
 
 - `podman-compose down`で、全部のデータが消える。
 
+## 機能を確かめる
+
+```sh
+python3 scenario.py
+```
+
+carabinerのWeb UIと相手のAPIを操作し、フォロー、投稿、返信、いいね、ブースト、画像、削除、ブロック、連合の遮断が双方向に働くことを確かめる。
+
+PostgreSQLで確かめるときは、`carabiner`の`DATABASE_URL`を`postgres://interop:interop@postgres/carabiner`にする。
+
 ## 相手のサーバーを操作する
 
 `peers.py`の`mastodon`と`akkoma`が、それぞれのAPIを呼ぶ。最初に呼んだときに、利用者`masto`と`akko`を作る。
