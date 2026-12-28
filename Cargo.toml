@@ -10,6 +10,7 @@ publish = false
 
 
 [workspace.dependencies]
+carabiner-activitystreams = { path = "crates/carabiner-activitystreams" }
 carabiner-migrator = { path = "crates/carabiner-migrator" }
 carabiner-migrator-macro = { path = "crates/carabiner-migrator-macro" }
 carabiner-nodeinfo = { path = "crates/carabiner-nodeinfo" }
