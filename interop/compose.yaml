@@ -1,0 +1,96 @@
+# Mastodon と Akkoma の実物と、本番と同じ HTTPS で連合させる環境
+#
+# ホスト名は example.com の下に置く。Akkoma は、実在しないトップレベルドメインのメンションを認識しない。
+# データはコンテナの中だけに置くので、`podman-compose down` で全サーバーが初期状態に戻る。
+# そのときは `.state.json` も消す
+name: carabiner-interop
+
+x-mastodon: &mastodon
+  image: ghcr.io/mastodon/mastodon:v5.0.4
+  env_file: mastodon.env
+  volumes:
+    - ca:/ca:ro
+  depends_on:
+    - caddy
+    - postgres
+    - valkey
+
+services:
+  caddy:
+    image: docker.io/library/caddy:2-alpine
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy:/data
+      - ca:/ca
+    # 証明書の置き場所は root しか読めないので、CA の証明書だけをほかのコンテナに見せる
+    command:
+      - sh
+      - -c
+      - |
+        caddy run --config /etc/caddy/Caddyfile &
+        until cp /data/caddy/pki/authorities/local/root.crt /ca/root.crt; do sleep 1; done
+        chmod 644 /ca/root.crt
+        wait
+    ports:
+      - "127.0.0.1:8443:443"
+    networks:
+      default:
+        aliases:
+          - mastodon.example.com
+          - akkoma.example.com
+          - carabiner.example.com
+
+  postgres:
+    image: docker.io/library/postgres:17-bookworm
+    environment:
+      POSTGRES_USER: interop
+      POSTGRES_PASSWORD: interop
+    volumes:
+      - ./postgres-init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+
+  valkey:
+    image: docker.io/valkey/valkey:8-alpine
+
+  mastodon-web:
+    <<: *mastodon
+    command: ["bash", "-c", "bundle exec rails db:prepare && bundle exec puma -C config/puma.rb"]
+
+  mastodon-sidekiq:
+    <<: *mastodon
+    command:
+      - bash
+      - -c
+      - |
+        until curl -sf -H 'X-Forwarded-Proto: https' -H 'Host: mastodon.example.com' http://mastodon-web:3000/health; do sleep 2; done
+        bundle exec sidekiq -c 5
+
+  akkoma:
+    build: ./akkoma
+    volumes:
+      - ca:/ca:ro
+    depends_on:
+      - caddy
+      - postgres
+
+  # nix develop の中で `cargo build` した実行ファイルを動かす
+  carabiner:
+    image: docker.io/library/debian:bookworm-slim
+    command: ["sh", "-c", "until [ -f /ca/root.crt ]; do sleep 1; done; exec /app/carabiner serve"]
+    restart: on-failure
+    environment:
+      DATABASE_URL: sqlite:/tmp/carabiner.db
+      CARABINER_ORIGIN: https://carabiner.example.com
+      CARABINER_LISTEN: 0.0.0.0:3000
+      CARABINER_ALLOW_INSECURE_PEERS: "true"
+      SSL_CERT_FILE: /ca/root.crt
+    volumes:
+      - /nix/store:/nix/store:ro
+      - ../target/debug:/app:ro
+      - ca:/ca:ro
+    depends_on:
+      - caddy
+      - postgres
+
+volumes:
+  caddy:
+  ca:

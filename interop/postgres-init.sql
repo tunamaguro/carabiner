@@ -1,0 +1,3 @@
+CREATE DATABASE mastodon;
+CREATE DATABASE akkoma;
+CREATE DATABASE carabiner;

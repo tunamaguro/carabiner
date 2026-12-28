@@ -1,0 +1,10 @@
+FROM docker.io/library/debian:bookworm-slim
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl unzip libncurses6 libmagic1 postgresql-client \
+    && rm -rf /var/lib/apt/lists/*
+# 配布されているのは最新の安定版だけで、版を指定できない
+RUN curl -sf https://akkoma-updates.s3-website.fr-par.scw.cloud/stable/akkoma-amd64.zip -o /tmp/akkoma.zip \
+    && unzip -q /tmp/akkoma.zip -d /tmp && mv /tmp/release /opt/akkoma && rm /tmp/akkoma.zip \
+    && mkdir -p /etc/akkoma /var/lib/akkoma/uploads /var/lib/akkoma/static
+COPY start.sh /start.sh
+CMD ["sh", "/start.sh"]

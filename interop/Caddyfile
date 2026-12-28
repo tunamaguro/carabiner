@@ -1,0 +1,16 @@
+{
+	local_certs
+	skip_install_trust
+}
+
+mastodon.example.com {
+	reverse_proxy mastodon-web:3000
+}
+
+akkoma.example.com {
+	reverse_proxy akkoma:4000
+}
+
+carabiner.example.com {
+	reverse_proxy carabiner:3000
+}
