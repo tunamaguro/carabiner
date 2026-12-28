@@ -1,0 +1,13 @@
+[package]
+name = "carabiner-webfinger"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde = { workspace = true, features = ["derive"] }
+
+[dev-dependencies]
+proptest = { workspace = true }
+serde_json = { workspace = true }

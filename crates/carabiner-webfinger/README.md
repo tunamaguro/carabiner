@@ -1,0 +1,62 @@
+# carabiner-webfinger
+
+WebFinger（[RFC 7033](https://www.rfc-editor.org/rfc/rfc7033)）で使う型
+
+`@user@example.com`のようなハンドルから、ActivityPubのアクターのURLを調べるときに使う。HTTPの通信とJSONの読み書きは含まない。
+
+| 型 | 表すもの |
+| --- | --- |
+| `Query` | 問い合わせのクエリ文字列（`resource`と`rel`） |
+| `Jrd`、`Link` | 応答のJSON。`serde`で読み書きする |
+| `AcctUri` | `acct:user@example.com`の形のURI（[RFC 7565](https://www.rfc-editor.org/rfc/rfc7565)） |
+
+## 問い合わせる
+
+```rust
+use carabiner_webfinger::{AcctUri, Jrd, Query, WELL_KNOWN_PATH};
+
+let acct = AcctUri::new("alice", "example.com")?;
+let query = Query {
+    resource: acct.to_string(),
+    rel: vec!["self".to_owned()],
+};
+let url = format!("https://{}{WELL_KNOWN_PATH}?{query}", acct.host());
+assert_eq!(
+    url,
+    "https://example.com/.well-known/webfinger?resource=acct%3Aalice%40example.com&rel=self"
+);
+
+let jrd: Jrd = serde_json::from_slice(&fetch(&url)?)?;
+let actor = jrd.links.iter().find(|link| {
+    link.rel == "self" && link.media_type.as_deref() == Some("application/activity+json")
+});
+```
+
+- `rel`を無視するサーバーもあるので、応答のリンクは`rel`を確かめて選ぶ。
+- `rel`のないリンクが1つでもあるなど、仕様に合わないJRDは全体がエラーになる。知らないメンバーは無視する。
+- 応答の大きさは制限しない。HTTPクライアントの側で制限する。
+
+## 答える
+
+```rust
+use carabiner_webfinger::{AcctUri, Jrd, Link, Query};
+
+let query: Query = query_string.parse()?;
+let acct: AcctUri = query.resource.parse()?;
+
+let mut jrd = Jrd {
+    subject: Some(acct.to_string()),
+    links: vec![Link {
+        media_type: Some("application/activity+json".to_owned()),
+        href: Some(format!("https://{}/users/1", acct.host())),
+        ..Link::new("self")
+    }],
+    ..Jrd::default()
+};
+jrd.links.retain(|link| query.selects(link));
+```
+
+- クエリ文字列は、デコードせずに`?`より後をそのまま渡す。
+- `Query`を読めなければ、ステータス400を返す。
+- `resource`には、`https`などの`acct`以外のURIも届く。
+- 応答の`Content-Type`は`JRD_MEDIA_TYPE`にする。ブラウザからも使えるように、`Access-Control-Allow-Origin: *`を付ける。
