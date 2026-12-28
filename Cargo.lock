@@ -101,6 +101,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "carabiner-sfv"
+version = "0.1.0"
+
+[[package]]
 name = "carabiner-test-db"
 version = "0.1.0"
 dependencies = [

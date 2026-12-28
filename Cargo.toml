@@ -14,6 +14,7 @@ carabiner-migrator = { path = "crates/carabiner-migrator" }
 carabiner-migrator-macro = { path = "crates/carabiner-migrator-macro" }
 carabiner-rusqlite = { path = "crates/carabiner-rusqlite" }
 carabiner-job-queue = { path = "crates/carabiner-job-queue" }
+carabiner-sfv = { path = "crates/carabiner-sfv" }
 carabiner-test-db = { path = "crates/carabiner-test-db" }
 
 tokio = "1.55.0"
