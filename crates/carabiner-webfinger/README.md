@@ -28,11 +28,12 @@ assert_eq!(
 
 let jrd: Jrd = serde_json::from_slice(&fetch(&url)?)?;
 let actor = jrd.links.iter().find(|link| {
-    link.rel == "self" && link.media_type.as_deref() == Some("application/activity+json")
+    link.rel == "self" && link.media_type.as_deref().is_some_and(is_activity_type)
 });
 ```
 
 - `rel`を無視するサーバーもあるので、応答のリンクは`rel`を確かめて選ぶ。
+- アクターのリンクの`type`は、`application/activity+json`のほかに`application/ld+json; profile="https://www.w3.org/ns/activitystreams"`のこともある。この判定（例の`is_activity_type`）は、ActivityPubを扱う側で書く。
 - `rel`のないリンクが1つでもあるなど、仕様に合わないJRDは全体がエラーになる。知らないメンバーは無視する。
 - 応答の大きさは制限しない。読むときに、大きさの約30倍までのメモリを使うことがあるので、HTTPクライアントの側で制限する。
 

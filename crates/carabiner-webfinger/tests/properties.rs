@@ -11,6 +11,13 @@ fn text() -> impl Strategy<Value = String> {
     vec(any::<char>(), 0..16).prop_map(String::from_iter)
 }
 
+/// `&`と`%`を含まない文字列。フォームの形式で特別な意味を持つ`+`と`=`を多めに含める
+fn unencoded_text() -> impl Strategy<Value = String> {
+    let c = prop_oneof![Just('+'), Just('='), any::<char>()];
+    let c = c.prop_filter("needs encoding", |c| !"&%".contains(*c));
+    vec(c, 0..16).prop_map(String::from_iter)
+}
+
 fn uri() -> impl Strategy<Value = String> {
     ("[A-Za-z][A-Za-z0-9+.-]{0,8}", text()).prop_map(|(scheme, rest)| scheme + ":" + &rest)
 }
@@ -27,10 +34,7 @@ fn user() -> impl Strategy<Value = String> {
 }
 
 fn host() -> impl Strategy<Value = String> {
-    let name = prop_oneof![
-        4 => "[A-Za-z0-9-]{1,8}(\\.[A-Za-z0-9-]{1,8}){0,2}",
-        1 => any::<std::net::Ipv6Addr>().prop_map(|address| format!("[{address}]")),
-    ];
+    let name = "[A-Za-z0-9-]{1,8}(\\.[A-Za-z0-9-]{1,8}){0,2}";
     (name, option::of(any::<u16>())).prop_map(|(name, port)| match port {
         Some(port) => format!("{name}:{port}"),
         None => name,
@@ -140,6 +144,20 @@ proptest! {
     }
 
     #[test]
+    fn values_without_ampersands_or_percent_signs_are_read_as_they_are(
+        (scheme, rest) in ("[A-Za-z][A-Za-z0-9+.-]{0,8}", unencoded_text()),
+        rel in vec(unencoded_text(), 0..4),
+    ) {
+        let resource = format!("{scheme}:{rest}");
+        let mut text = format!("resource={resource}");
+        for rel in &rel {
+            text += &format!("&rel={rel}");
+        }
+
+        prop_assert_eq!(text.parse(), Ok(Query { resource, rel }));
+    }
+
+    #[test]
     fn the_order_of_parameters_and_unknown_ones_are_ignored(
         query in query(),
         unknown in "(x[a-z]{0,3}(=[a-z%=]{0,4})?)?",
@@ -177,7 +195,7 @@ proptest! {
 
     #[test]
     fn an_accepted_host_stays_in_the_authority_of_a_url(host in text(), ascii in "[ -~]{0,4}") {
-        for host in [host, format!("a{ascii}"), format!("a:{ascii}"), format!("[::1{ascii}")] {
+        for host in [host, format!("a{ascii}"), format!("a:{ascii}")] {
             if let Ok(uri) = AcctUri::new("alice", &host) {
                 let is_safe = |b: u8| b.is_ascii_graphic() && !b"/?#@\\%\"<>".contains(&b);
                 prop_assert!(uri.host().bytes().all(is_safe));

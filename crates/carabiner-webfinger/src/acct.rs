@@ -1,4 +1,4 @@
-use std::{fmt, net::Ipv6Addr, str::FromStr};
+use std::{fmt, str::FromStr};
 
 use crate::{
     Error,
@@ -47,6 +47,7 @@ impl AcctUri {
     /// 小文字にそろえたホスト。国際化ドメイン名はPunycodeで表す
     ///
     /// 仕様の文法にはないが、開発用のサーバーも指せるように、ポート番号が付くことを許す。
+    /// carabinerはIPv6アドレスのホストを扱わないので、`[::1]`のようなホストは受け付けない。
     pub fn host(&self) -> &str {
         &self.host
     }
@@ -85,15 +86,11 @@ fn is_literal(byte: u8) -> bool {
 }
 
 fn is_host(host: &str) -> bool {
-    let (name, port) = match host.rsplit_once(':') {
-        // `[::1]`の中の`:`は、ポート番号との区切りではない
-        Some((name, port)) if !host.ends_with(']') => (name, Some(port)),
-        _ => (host, None),
+    let (name, port) = match host.split_once(':') {
+        Some((name, port)) => (name, Some(port)),
+        None => (host, None),
     };
-    let is_name = match name.strip_prefix('[').and_then(|n| n.strip_suffix(']')) {
-        Some(address) => address.parse::<Ipv6Addr>().is_ok(),
-        None => !name.is_empty() && name.bytes().all(is_literal),
-    };
+    let is_name = !name.is_empty() && name.bytes().all(is_literal);
     let is_port = port
         .is_none_or(|port| port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok());
     is_name && is_port
