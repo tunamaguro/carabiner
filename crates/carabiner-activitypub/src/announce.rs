@@ -380,6 +380,11 @@ impl Server {
         activity: &Value,
         condition: Condition,
     ) -> Result<(), Failure> {
+        let mut inboxes = inboxes.into_iter().peekable();
+        if inboxes.peek().is_some() {
+            // まだ鍵がなければ、ここで作っておく。配送は同時に実行するので、その中で作ると、同じ鍵をいくつも作ってしまう。
+            self.client.signing_key(Signer::Account(sender)).await?;
+        }
         let id = activity["id"].as_str().unwrap_or_default();
         for inbox in inboxes {
             // 索引に入れられる長さに収まるように、ハッシュ値にする
