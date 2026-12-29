@@ -4,18 +4,20 @@ use crate::Version;
 
 /// サーバーのソフトウェアと利用状況を知らせる文書
 ///
-/// 知らないメンバーは無視して読む。
+/// 知らないメンバーは無視して読む。`services`と`metadata`は、省くサーバーがあるので、なければ空として読む。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NodeInfo {
     pub version: Version,
     pub software: Software,
-    /// 対応するプロトコル。ActivityPubは`activitypub`
+    /// 対応するプロトコル。1つ以上要る。ActivityPubは`activitypub`
     pub protocols: Vec<String>,
+    #[serde(default)]
     pub services: Services,
     /// 誰でも登録できるか
     pub open_registrations: bool,
     pub usage: Usage,
+    #[serde(default)]
     pub metadata: Metadata,
 }
 

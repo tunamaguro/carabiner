@@ -73,6 +73,22 @@ fn a_minimal_document_has_every_required_member() {
     assert_eq!(serde_json::to_value(&info).unwrap(), json);
 }
 
+/// BookWyrmやMastodon 3系は、`services`や`metadata`を書かない
+#[test]
+fn missing_services_and_metadata_are_read_as_empty() {
+    let json = json!({
+        "version": "2.0",
+        "software": { "name": "example", "version": "1.0" },
+        "protocols": ["activitypub"],
+        "openRegistrations": false,
+        "usage": { "users": {} }
+    });
+    let info: NodeInfo = serde_json::from_value(json).unwrap();
+
+    assert_eq!(info.services, Services::default());
+    assert_eq!(info.metadata, Metadata::default());
+}
+
 /// `metadata`のメンバーは、ソフトウェアごとに違う
 #[test]
 fn unknown_members_are_ignored() {

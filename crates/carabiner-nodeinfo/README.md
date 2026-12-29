@@ -8,7 +8,7 @@ NodeInfoの文書のURLは、サーバーが自由に決める。読む側は、
 
 ## 答える
 
-`/.well-known/nodeinfo`（`WELL_KNOWN_PATH`）では、文書のURLを答える。
+`/.well-known/nodeinfo`（`WELL_KNOWN_PATH`）では、文書のURLを答える。応答の`Content-Type`は、WebFingerと違い、`application/json`にする。
 
 ```rust
 use carabiner_nodeinfo::Version;
@@ -62,12 +62,15 @@ use carabiner_nodeinfo::{NodeInfo, Version};
 
 let url = [Version::V2_1, Version::V2_0]
     .iter()
-    .find_map(|version| jrd.links.iter().find(|link| link.rel == version.rel()))
-    .and_then(|link| link.href.as_deref())
+    .find_map(|version| {
+        let link = jrd.links.iter().find(|link| link.rel == version.rel())?;
+        link.href.as_deref()
+    })
     .ok_or("the server has no supported NodeInfo")?;
 let info: NodeInfo = serde_json::from_slice(&fetch(url)?)?;
 ```
 
 - 取得するときの`Accept`は、`application/json`にする。
-- スキーマが求めるメンバーのない文書は、エラーになる。
+- スキーマが求めるメンバーのない文書は、エラーになる。ただし、`services`と`metadata`は、なければ空として読む。
+- 文書のURLは相手のサーバーが決めるので、内部ネットワークやループバックのアドレスへの要求は、HTTPクライアントの側で拒否する。
 - 応答の大きさは制限しないので、HTTPクライアントの側で制限する。
