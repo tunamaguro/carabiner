@@ -52,6 +52,7 @@ fn bare_items_are_read_and_written() {
             ":cHJldGVuZCB0aGlzIGlzIGJpbmFyeSBjb250ZW50Lg==:",
             BareItem::ByteSequence(b"pretend this is binary content.".to_vec()),
         ),
+        (":++//:", BareItem::ByteSequence(vec![0xfb, 0xef, 0xff])),
         ("?1", true.into()),
         ("?0", false.into()),
         (
@@ -81,6 +82,14 @@ fn numbers_are_written_without_redundant_digits() {
     ] {
         assert_eq!(Item::new(parse_bare_item(text)).serialize(), canonical);
     }
+}
+
+#[test]
+fn byte_sequences_with_nonzero_pad_bits_are_accepted() {
+    assert_eq!(
+        parse_bare_item(":Zh==:"),
+        BareItem::ByteSequence(b"f".to_vec())
+    );
 }
 
 #[test]

@@ -267,8 +267,8 @@ impl<'a> Parser<'a> {
         self.expect(b':', "expected `:`")?;
         let encoded = self.take_while(|c| c != b':');
         self.expect(b':', "expected a closing `:`")?;
-        crate::base64::decode(encoded)
-            .ok_or_else(|| self.error_at(start, "the byte sequence is not valid base64"))
+        base64::Engine::decode(&crate::BASE64, encoded)
+            .map_err(|_| self.error_at(start, "the byte sequence is not valid base64"))
     }
 
     fn boolean(&mut self) -> Result<bool, Error> {

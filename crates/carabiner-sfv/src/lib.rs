@@ -1,6 +1,5 @@
 //! HTTPの構造化フィールド（[RFC 9651](https://www.rfc-editor.org/rfc/rfc9651)）のパーサーとシリアライザー
 
-mod base64;
 mod error;
 pub use error::Error;
 mod map;
@@ -9,6 +8,12 @@ mod parse;
 mod serialize;
 mod value;
 pub use value::{BareItem, Decimal, Integer, Key, SfString, Token};
+
+/// RFC 9651の4.2.7節は、`=`の不足と、0ではない余りのビットを受け付けるよう求めている
+const BASE64: base64::engine::GeneralPurpose = base64::engine::GeneralPurpose::new(
+    &base64::alphabet::STANDARD,
+    base64::engine::general_purpose::PAD_INDIFFERENT.with_decode_allow_trailing_bits(true),
+);
 
 /// [`Item`]か[`InnerList`]に付くパラメーター
 pub type Parameters<'a> = OrderedMap<'a, BareItem<'a>>;

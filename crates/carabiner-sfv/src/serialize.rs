@@ -87,7 +87,9 @@ fn serialize_bare_item(bare_item: &BareItem) -> String {
             format!("\"{escaped}\"")
         }
         BareItem::Token(value) => value.as_str().to_owned(),
-        BareItem::ByteSequence(value) => format!(":{}:", crate::base64::encode(value)),
+        BareItem::ByteSequence(value) => {
+            format!(":{}:", base64::Engine::encode(&crate::BASE64, value))
+        }
         BareItem::Boolean(value) => if *value { "?1" } else { "?0" }.to_owned(),
         BareItem::Date(value) => format!("@{}", i64::from(*value)),
         BareItem::DisplayString(value) => serialize_display_string(value),
