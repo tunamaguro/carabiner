@@ -22,7 +22,7 @@ fn token() -> impl Strategy<Value = Token<'static>> {
     "[A-Za-z*][A-Za-z0-9!#$%&'*+.^_`|~:/-]{0,16}".prop_map(|text| Token::try_from(text).unwrap())
 }
 
-/// 一様に選ぶと小さい値がほとんど出ないので、別に選ぶ
+/// 一様に選ぶと小さい値がほとんど出ないので、小さい値だけの範囲からも選ぶ
 fn up_to_15_digits() -> impl Strategy<Value = i64> {
     prop_oneof![-MAX_INTEGER..=MAX_INTEGER, -2000..=2000_i64]
 }
@@ -105,7 +105,7 @@ proptest! {
         prop_assert_eq!(Item::parse([&text]), Ok(item));
     }
 
-    /// 行が1つなら、書いた値を読むと元の値に戻ることになる
+    /// 行が1つのときは、書いた値を読むと元の値に戻ることを確かめる
     #[test]
     fn field_lines_are_combined(
         lists in vec(list(), 0..4),
@@ -336,7 +336,8 @@ proptest! {
     }
 }
 
-// 途中で切れた入力や、でたらめな入力を読んでも壊れない
+// 途中で切れた入力はエラーになる
+// でたらめな入力は、エラーになるか、書いて読み直しても同じ値になる
 
 proptest! {
     #[test]

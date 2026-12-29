@@ -31,7 +31,7 @@ impl<'a, V> OrderedMap<'a, V> {
         self.iter().find(|(k, _)| k.as_str() == key).map(|(_, v)| v)
     }
 
-    /// `index`番目（0始まり）のキーと値を返す
+    /// 0から数えて`index`番目のキーと値を返す
     pub fn get_index(&self, index: usize) -> Option<(&Key<'a>, &V)> {
         self.entries.get(index).map(|(key, value)| (key, value))
     }

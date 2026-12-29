@@ -1,17 +1,17 @@
 # carabiner-sfv
 
-HTTPの構造化フィールド（[RFC 9651](https://www.rfc-editor.org/rfc/rfc9651)）のパーサーとシリアライザー
+[RFC 9651](https://www.rfc-editor.org/rfc/rfc9651)が定めるHTTPの構造化フィールドを読み書きする
 
-`Signature-Input`、`Signature`、`Content-Digest`などのフィールドの読み書きに使う。標準ライブラリのほかには依存しない。
+`List`、`Dictionary`、`Item`のどれを使うかは、フィールドごとに仕様で決まっている。たとえば`Signature-Input`、`Signature`、`Content-Digest`は`Dictionary`である。
 
-## 読む
+## フィールドの値を読む
 
-フィールドの型に合わせて、`List`、`Dictionary`、`Item`のどれかの`parse`を呼ぶ。
+同じ名前のフィールドは、複数の行に分けて送られることがある。`parse`には、すべての行の値を届いた順に渡す。`http`クレートの`HeaderMap`を使うときは、`get_all`の結果をそのまま渡せる。
 
 ```rust
 use carabiner_sfv::{BareItem, Dictionary, Member};
 
-let input = Dictionary::parse([r#"sig1=("@method" "@target-uri");created=1618884473"#])?;
+let input = Dictionary::parse(headers.get_all("signature-input"))?;
 
 let Some(Member::InnerList(sig1)) = input.get("sig1") else {
     return Err("there is no sig1".into());
@@ -19,18 +19,15 @@ let Some(Member::InnerList(sig1)) = input.get("sig1") else {
 let Some(BareItem::Integer(created)) = sig1.params.get("created") else {
     return Err("sig1 has no created".into());
 };
-assert_eq!(i64::from(*created), 1618884473);
-assert_eq!(sig1.serialize(), r#"("@method" "@target-uri");created=1618884473"#);
+let created = i64::from(*created);
 ```
 
-- 同じ名前のフィールドが複数の行に分かれていることがあるので、`parse`にはすべての行を渡す。`http`クレートの`HeaderMap`なら、`Dictionary::parse(headers.get_all("signature-input"))`と書ける。
-- 読んだ値は、渡した行の文字列を参照する。コピーするのは、エスケープなどを元に戻すときと、バイト列をデコードするときだけである。
 - フィールドがなければ、`List`と`Dictionary`は空の値になり、`Item`はエラーになる。
-- 値の一部でも仕様に合わなければ、全体をエラーにする。文字列の途中で行が分かれているときも、エラーにする。
-- 再帰を使わずに読むので、どんな入力でもスタックはあふれない。
-- 入力の長さは制限しない。短い値が大量に並ぶ最悪の入力では、入力の長さの約60倍のメモリを使う。外部から受け取る値は、HTTPサーバーの側で長さを制限する。
+- 1か所でも読めなければ、値全体がエラーになる。読めた部分だけを取り出すことはできない。
+- 文字列の途中で行が分かれているときも、エラーになる。
+- `parse`は入力の長さを制限しない。入力の長さの数十倍のメモリを使うことがあるので、外部から受け取る値は、渡す前に長さを制限する。
 
-## 書く
+## フィールドの値を作る
 
 ```rust
 use carabiner_sfv::{Dictionary, InnerList, Integer, Item, Key, Parameters, SfString};
@@ -53,6 +50,6 @@ assert_eq!(
 );
 ```
 
-- 仕様で表せない値は、`Integer`や`SfString`などを作るときにエラーになる。そのため`serialize`は失敗しない。
 - 空の`List`と`Dictionary`の`serialize`は`None`を返す。そのときは、フィールドそのものを送らない。
-- `Decimal`は、1000倍した整数から作る。`f64`に変えることはできるが、`f64`から作ることはできない。
+- フィールドに書けない値は、`Integer`や`SfString`などを作るときにエラーになる。`serialize`は失敗しない。
+- 読んだ値を`serialize`しても、元と同じ文字列になるとは限らない。たとえば`a=?1`は`a`に、`a=5.230`は`a=5.23`になる。
