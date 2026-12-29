@@ -15,6 +15,7 @@ carabiner-migrator-macro = { path = "crates/carabiner-migrator-macro" }
 carabiner-nodeinfo = { path = "crates/carabiner-nodeinfo" }
 carabiner-rusqlite = { path = "crates/carabiner-rusqlite" }
 carabiner-job-queue = { path = "crates/carabiner-job-queue" }
+carabiner-sfv = { path = "crates/carabiner-sfv" }
 carabiner-test-db = { path = "crates/carabiner-test-db" }
 carabiner-webfinger = { path = "crates/carabiner-webfinger" }
 
@@ -25,6 +26,7 @@ tracing = "0.1.45"
 
 serde = "1.0.230"
 serde_json = "1.0.157"
+base64 = "0.23.1"
 
 tokio-postgres = { version = "0.7.19", default-features = false }
 deadpool-postgres = "0.15.0"
