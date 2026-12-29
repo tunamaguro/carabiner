@@ -1,23 +1,18 @@
-//! [Activity Streams 2.0](https://www.w3.org/TR/activitystreams-core/)の文書を読み書きする型
-//!
-//! [Activity Vocabulary](https://www.w3.org/TR/activitystreams-vocabulary/)のうち、独自のプロパティを持つ型を構造体にした。
-//! `Note`や`Create`のように独自のプロパティがない型は、継承元の構造体と[`Type`]で表す。
+#![doc = include_str!("../README.md")]
 
-mod object_or_link;
-pub use object_or_link::ObjectOrLink;
-mod property;
-mod types;
-pub use types::Type;
-mod vocabulary;
-pub use vocabulary::{
-    Activity, Actor, Collection, CollectionPage, Endpoints, Link, Object, Place, Profile, Question,
-    Relationship, Tombstone,
-};
+mod activity;
+pub use activity::Activity;
+mod actor;
+pub use actor::{Actor, Key};
+mod document;
+pub use document::{Document, Reference};
+mod json;
+mod kind;
+pub use kind::{ActivityKind, ActorKind, NoteKind};
+mod note;
+pub use note::{Media, Mention, Note};
 
-/// `@context`に書くURL
-pub const CONTEXT: &str = "https://www.w3.org/ns/activitystreams";
-
-/// Activity Streamsの文書のメディアタイプ
+/// 文書のメディアタイプ
 pub const MEDIA_TYPE: &str = "application/activity+json";
 
 /// ActivityPubが、取得の`Accept`と配送の`Content-Type`に使うように求めるメディアタイプ
@@ -26,12 +21,10 @@ pub const MEDIA_TYPE: &str = "application/activity+json";
 pub const LD_MEDIA_TYPE: &str =
     r#"application/ld+json; profile="https://www.w3.org/ns/activitystreams""#;
 
-/// `to`や`cc`に書くと、誰でも見られることを表すIRI
+/// 宛先に書くと、誰でも見られる。届いた宛先は[`is_public`]で調べる
 pub const PUBLIC: &str = "https://www.w3.org/ns/activitystreams#Public";
 
-/// `iri`が[`PUBLIC`]を指すか
-///
-/// JSON-LDの処理をせずに読む文書では、`as:Public`か`Public`とも書かれる。ActivityPubは、3つの書き方のどれも受け付けるように求めている。
+/// 宛先の`iri`が[`PUBLIC`]か、それを略した書き方か
 pub fn is_public(iri: &str) -> bool {
     matches!(iri, PUBLIC | "as:Public" | "Public")
 }
