@@ -58,8 +58,11 @@ impl<'a> Item<'a> {
         parser.skip_spaces();
         let item = parser.item()?;
         parser.skip_spaces();
-        if parser.peek().is_some() || lines.next().is_some() {
+        if parser.peek().is_some() {
             return Err(parser.error("expected the end of the value"));
+        }
+        if lines.next().is_some() {
+            return Err(Error::syntax("expected no more lines", 1, 0));
         }
         Ok(item)
     }
