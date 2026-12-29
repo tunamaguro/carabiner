@@ -5,7 +5,5 @@ pub use document::{Metadata, NodeInfo, Services, Software, Usage, Users};
 mod version;
 pub use version::Version;
 
-/// [`NodeInfo`]のURLを知らせるパス
-///
-/// 応答はWebFingerと同じJRDで、[`Version::rel`]のリンクが[`NodeInfo`]を指す。
+/// ここで答えるJRDに、[`NodeInfo`]のURLを[`Version::rel`]のリンクとして入れる
 pub const WELL_KNOWN_PATH: &str = "/.well-known/nodeinfo";

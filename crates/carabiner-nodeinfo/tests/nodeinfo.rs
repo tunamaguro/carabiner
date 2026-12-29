@@ -1,7 +1,6 @@
 use carabiner_nodeinfo::{Metadata, NodeInfo, Services, Software, Usage, Users, Version};
 use serde_json::json;
 
-/// スキーマにあるメンバーをすべて持つ文書
 #[test]
 fn a_full_document_is_read_and_written() {
     let json = json!({
@@ -56,7 +55,6 @@ fn a_full_document_is_read_and_written() {
     assert_eq!(serde_json::from_value::<NodeInfo>(json).unwrap(), info);
 }
 
-/// 省けるメンバーがなくても、スキーマが求めるメンバーは空のまま書く
 #[test]
 fn a_minimal_document_has_every_required_member() {
     let json = json!({
@@ -73,7 +71,7 @@ fn a_minimal_document_has_every_required_member() {
     assert_eq!(serde_json::to_value(&info).unwrap(), json);
 }
 
-/// BookWyrmやMastodon 3系は、`services`や`metadata`を書かない
+/// BookWyrmやMastodon 3系が、この形の文書を返す
 #[test]
 fn missing_services_and_metadata_are_read_as_empty() {
     let json = json!({
@@ -89,7 +87,6 @@ fn missing_services_and_metadata_are_read_as_empty() {
     assert_eq!(info.metadata, Metadata::default());
 }
 
-/// `metadata`のメンバーは、ソフトウェアごとに違う
 #[test]
 fn unknown_members_are_ignored() {
     let json = json!({
