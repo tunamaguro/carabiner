@@ -15,7 +15,7 @@ pub enum BareItem<'a> {
     Date(Integer),
     /// ASCII以外の文字も含められる、利用者に見せるための文字列
     ///
-    /// 相手から受け取った値には、制御文字を含むどんな文字も入りうる。
+    /// 相手から受け取った値には、制御文字も入りうる。表示する前に、エスケープするか取り除く。
     DisplayString(Cow<'a, str>),
 }
 
@@ -99,7 +99,6 @@ impl Decimal {
         Ok(Self { thousandths })
     }
 
-    /// 1000倍した値
     pub fn thousandths(self) -> i64 {
         self.thousandths
     }
@@ -131,9 +130,11 @@ macro_rules! text_type {
 
             /// ソースコードに書いた文字列から作る
             ///
+            /// 実行時に決まる文字列には、panicしない`try_from`を使う。
+            ///
             /// # Panics
             ///
-            /// 使えない文字を含むとき。`const`の中で呼ぶと、コンパイルエラーになる。
+            /// `text`がこの型で使えない文字列のとき。`const`の値として書けば、コンパイルエラーになる。
             pub const fn from_static(text: &'static str) -> Self {
                 assert!(Self::is_valid(text.as_bytes()), $error);
                 Self(Cow::Borrowed(text))
@@ -180,7 +181,9 @@ text_type!(
 );
 
 text_type!(
-    /// ASCIIの空白と印字可能な文字だけの文字列
+    /// ASCIIの印字可能な文字だけの文字列
+    ///
+    /// スペースは使える。タブ、改行、ASCII以外の文字は使えない。
     SfString,
     _,
     is_string_char,
@@ -188,7 +191,7 @@ text_type!(
 );
 
 text_type!(
-    /// 引用符で囲まずに書く短い語
+    /// 引用符で囲まずに書く語
     ///
     /// 英字か`*`で始まり、英数字と``!#$%&'*+-.^_`|~:/``の記号が続く。
     Token,

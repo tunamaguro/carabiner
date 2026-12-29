@@ -1,6 +1,5 @@
 use std::fmt;
 
-/// フィールドの値を読めなかったとき、または値が仕様の範囲にないときのエラー
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Error(Kind);
 

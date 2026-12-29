@@ -1,4 +1,4 @@
-//! HTTPの構造化フィールド（[RFC 9651](https://www.rfc-editor.org/rfc/rfc9651)）のパーサーとシリアライザー
+//! [RFC 9651](https://www.rfc-editor.org/rfc/rfc9651)が定めるHTTPの構造化フィールドを読み書きする
 
 mod error;
 pub use error::Error;
@@ -18,16 +18,18 @@ const BASE64: base64::engine::GeneralPurpose = base64::engine::GeneralPurpose::n
 /// [`Item`]か[`InnerList`]に付くパラメーター
 pub type Parameters<'a> = OrderedMap<'a, BareItem<'a>>;
 
-/// トップレベルの値の1つ。キーと[`Member`]の、順序を保つ対応表
+/// フィールドの値になる、キーと[`Member`]の対応表
 pub type Dictionary<'a> = OrderedMap<'a, Member<'a>>;
 
-/// トップレベルの値の1つ。0個以上の[`Member`]の並び
+/// フィールドの値になる、[`Member`]の並び
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct List<'a> {
     pub members: Vec<Member<'a>>,
 }
 
-/// トップレベルの値の1つ。[`List`]、[`Dictionary`]、[`InnerList`]の要素にもなる
+/// パラメーターを付けられる値
+///
+/// フィールドの値にも、[`List`]、[`Dictionary`]、[`InnerList`]の要素にもなる。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Item<'a> {
     pub bare_item: BareItem<'a>,
@@ -49,7 +51,6 @@ pub enum Member<'a> {
 }
 
 impl<'a> Item<'a> {
-    /// パラメーターのない値を作る
     pub fn new(bare_item: impl Into<BareItem<'a>>) -> Self {
         Self {
             bare_item: bare_item.into(),

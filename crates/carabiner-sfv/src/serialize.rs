@@ -33,7 +33,11 @@ impl Dictionary<'_> {
 }
 
 impl Member<'_> {
-    /// [`List`]か[`Dictionary`]の要素として書くときの表記を作る
+    /// キーを含まない、要素だけの表記を作る
+    ///
+    /// 要素の値が`true`なら`?1`と書く。[`Dictionary`]の`serialize`は、この`?1`を省く。
+    ///
+    /// HTTP Message Signaturesで、`key`パラメーターの付いたコンポーネントの値は、この表記である。
     pub fn serialize(&self) -> String {
         match self {
             Self::Item(item) => item.serialize(),
@@ -43,7 +47,6 @@ impl Member<'_> {
 }
 
 impl Item<'_> {
-    /// フィールドの値を作る
     pub fn serialize(&self) -> String {
         let mut output = serialize_bare_item(&self.bare_item);
         output.push_str(&serialize_parameters(&self.params));
@@ -52,9 +55,9 @@ impl Item<'_> {
 }
 
 impl InnerList<'_> {
-    /// [`Member::serialize`]と同じ表記を作る
+    /// [`List`]か[`Dictionary`]の要素としての表記を作る
     ///
-    /// HTTP Message Signatures（RFC 9421）の`@signature-params`の値も、この表記である。
+    /// HTTP Message Signaturesの`@signature-params`の値は、この表記である。
     pub fn serialize(&self) -> String {
         let items: Vec<String> = self.items.iter().map(Item::serialize).collect();
         format!(
