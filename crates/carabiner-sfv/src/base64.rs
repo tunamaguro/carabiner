@@ -1,5 +1,3 @@
-//! base64（RFC 4648の4節）
-
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 pub(crate) fn encode(bytes: &[u8]) -> String {
@@ -57,7 +55,6 @@ mod tests {
     #[test]
     fn encodes_and_decodes_known_values() {
         let values: [(&[u8], &str); 8] = [
-            // RFC 4648の10節の例
             (b"", ""),
             (b"f", "Zg=="),
             (b"fo", "Zm8="),
@@ -65,7 +62,6 @@ mod tests {
             (b"foob", "Zm9vYg=="),
             (b"fooba", "Zm9vYmE="),
             (b"foobar", "Zm9vYmFy"),
-            // RFC 4648の例にない`+`と`/`
             (&[0xfb, 0xef, 0xff], "++//"),
         ];
         for (decoded, encoded) in values {

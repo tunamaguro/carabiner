@@ -201,7 +201,6 @@ fn an_empty_list_or_dictionary_is_a_missing_field() {
     assert!(Item::parse(NO_LINES).is_err());
 }
 
-/// RFC 9651が、パーサーに対応を求める大きさ
 #[test]
 fn values_of_the_required_sizes_are_accepted() {
     let long_key = "k".repeat(64);
@@ -233,7 +232,6 @@ fn values_of_the_required_sizes_are_accepted() {
     );
 }
 
-/// 再帰で読むと、スタックがあふれてプロセスごと落ちる長さの入力
 #[test]
 fn long_input_does_not_overflow_the_stack() {
     const COUNT: usize = 100_000;
@@ -268,20 +266,18 @@ fn syntax_errors_tell_the_position() {
     }
 }
 
-/// 相手がキーを大量に送ってきても、読む時間がキーの数の2乗で増えないことを確かめる
-///
-/// 2乗で増えると、最適化しないビルドでは1分近くかかる。
 #[test]
-fn many_distinct_keys_are_read_quickly() {
+fn reading_many_distinct_keys_does_not_take_quadratic_time() {
+    const FAR_BELOW_QUADRATIC_TIME: Duration = Duration::from_secs(10);
+
     let params: String = (0..100_000).map(|i| format!(";k{i}")).collect();
     let item = format!("1{params}");
     let start = Instant::now();
 
     assert_eq!(Item::parse([&item]).unwrap().params.len(), 100_000);
-    assert!(start.elapsed() < Duration::from_secs(10));
+    assert!(start.elapsed() < FAR_BELOW_QUADRATIC_TIME);
 }
 
-/// RFC 9421の2.5節の例
 #[test]
 fn signature_params_are_reproduced_from_signature_input() {
     let params = r#"("@method" "@authority" "@path" "content-digest" "content-length" "content-type");created=1618884473;keyid="test-key-rsa-pss""#;

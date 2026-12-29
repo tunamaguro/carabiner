@@ -8,19 +8,18 @@ pub struct Error(Kind);
 enum Kind {
     Syntax {
         message: &'static str,
-        line: usize,
-        column: usize,
+        line_index: usize,
+        position: usize,
     },
     InvalidValue(&'static str),
 }
 
 impl Error {
-    /// `line`と`column`は1から数える
-    pub(crate) fn syntax(message: &'static str, line: usize, column: usize) -> Self {
+    pub(crate) fn syntax(message: &'static str, line_index: usize, position: usize) -> Self {
         Self(Kind::Syntax {
             message,
-            line,
-            column,
+            line_index,
+            position,
         })
     }
 
@@ -34,9 +33,14 @@ impl fmt::Display for Error {
         match self.0 {
             Kind::Syntax {
                 message,
-                line,
-                column,
-            } => write!(f, "{message} at line {line}, column {column}"),
+                line_index,
+                position,
+            } => write!(
+                f,
+                "{message} at line {}, column {}",
+                line_index + 1,
+                position + 1
+            ),
             Kind::InvalidValue(message) => f.write_str(message),
         }
     }

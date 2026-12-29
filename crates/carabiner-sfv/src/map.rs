@@ -74,7 +74,6 @@ impl<'a, V> FromIterator<(Key<'a>, V)> for OrderedMap<'a, V> {
                 }
             }
         }
-        // 要素が1つだけの対応表が大量にあっても、`Vec`の余分な容量でメモリを使わないようにする
         entries.shrink_to_fit();
         Self { entries }
     }

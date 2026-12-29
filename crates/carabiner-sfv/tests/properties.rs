@@ -22,17 +22,17 @@ fn token() -> impl Strategy<Value = Token<'static>> {
     "[A-Za-z*][A-Za-z0-9!#$%&'*+.^_`|~:/-]{0,16}".prop_map(|text| Token::try_from(text).unwrap())
 }
 
-/// 一様に選ぶと小さい値がほとんど出ないので、小さい値だけの範囲からも選ぶ
-fn up_to_15_digits() -> impl Strategy<Value = i64> {
+fn up_to_15_digits_often_small() -> impl Strategy<Value = i64> {
     prop_oneof![-MAX_INTEGER..=MAX_INTEGER, -2000..=2000_i64]
 }
 
 fn integer() -> impl Strategy<Value = Integer> {
-    up_to_15_digits().prop_map(|value| Integer::try_from(value).unwrap())
+    up_to_15_digits_often_small().prop_map(|value| Integer::try_from(value).unwrap())
 }
 
 fn decimal() -> impl Strategy<Value = Decimal> {
-    up_to_15_digits().prop_map(|thousandths| Decimal::from_thousandths(thousandths).unwrap())
+    up_to_15_digits_often_small()
+        .prop_map(|thousandths| Decimal::from_thousandths(thousandths).unwrap())
 }
 
 fn bare_item() -> impl Strategy<Value = BareItem<'static>> {
@@ -79,7 +79,6 @@ fn dictionary() -> impl Strategy<Value = Dictionary<'static>> {
     vec((key(), member()), 0..4).prop_map(Dictionary::from_iter)
 }
 
-/// 正しい値の1文字を置き換えた入力
 fn almost_valid_input() -> impl Strategy<Value = Vec<u8>> {
     let text = prop_oneof![
         list().prop_map(|list| list.serialize()),
@@ -95,8 +94,6 @@ fn almost_valid_input() -> impl Strategy<Value = Vec<u8>> {
     })
 }
 
-// 書いた値を読むと、元の値に戻る
-
 proptest! {
     #[test]
     fn items_round_trip(item in item(), spaces in " {0,2}") {
@@ -105,9 +102,8 @@ proptest! {
         prop_assert_eq!(Item::parse([&text]), Ok(item));
     }
 
-    /// 行が1つのときは、書いた値を読むと元の値に戻ることを確かめる
     #[test]
-    fn field_lines_are_combined(
+    fn field_lines_round_trip_combined(
         lists in vec(list(), 0..4),
         dictionaries in vec(dictionary(), 0..4),
         item in item(),
@@ -124,8 +120,6 @@ proptest! {
         prop_assert_eq!(Item::parse([&line, &line]).ok(), None);
     }
 }
-
-// 仕様が許す表記のゆれは、値を変えない
 
 proptest! {
     #[test]
@@ -166,7 +160,6 @@ proptest! {
         prop_assert_eq!(List::parse([&text]), Ok(List { members: vec![inner_list.into()] }));
     }
 
-    /// 真の値を省略しない表記と、同じキーの繰り返しも読める
     #[test]
     fn parameters_are_read_in_any_form(
         entries in vec((" {0,2}", "[ab]", bare_item()), 0..6),
@@ -198,9 +191,6 @@ proptest! {
         prop_assert_eq!(Item::parse([&text]).ok(), None);
     }
 
-    /// RFC 9651の4.2節は、行をつないでから読むように定めている
-    ///
-    /// 文字列の途中で行が分かれているときだけは、エラーにすることを認めている。
     #[test]
     fn field_lines_are_read_as_if_joined(
         lines in vec(
@@ -209,19 +199,18 @@ proptest! {
         ),
     ) {
         let joined = lines.join(", ");
+        let may_split_a_string = joined.contains('"');
 
         match List::parse(&lines) {
             Ok(list) => prop_assert_eq!(Ok(list), List::parse([&joined])),
-            Err(_) => prop_assert!(joined.contains('"') || List::parse([&joined]).is_err()),
+            Err(_) => prop_assert!(may_split_a_string || List::parse([&joined]).is_err()),
         }
         match Dictionary::parse(&lines) {
             Ok(dictionary) => prop_assert_eq!(Ok(dictionary), Dictionary::parse([&joined])),
-            Err(_) => prop_assert!(joined.contains('"') || Dictionary::parse([&joined]).is_err()),
+            Err(_) => prop_assert!(may_split_a_string || Dictionary::parse([&joined]).is_err()),
         }
     }
 }
-
-// 仕様で表せる範囲だけを受け付ける
 
 proptest! {
     #[test]
@@ -335,9 +324,6 @@ proptest! {
         prop_assert_eq!(Item::parse([&encoded]).ok(), None);
     }
 }
-
-// 途中で切れた入力はエラーになる
-// でたらめな入力は、エラーになるか、書いて読み直しても同じ値になる
 
 proptest! {
     #[test]

@@ -18,7 +18,7 @@ impl<'a> List<'a> {
     pub fn parse<L: AsRef<[u8]> + ?Sized + 'a>(
         lines: impl IntoIterator<Item = &'a L>,
     ) -> Result<Self, Error> {
-        let members = parse_members(lines, Parser::member)?;
+        let members = parse_members_separated_by_comma_or_line(lines, Parser::member)?;
         Ok(Self { members })
     }
 }
@@ -37,7 +37,7 @@ impl<'a> Dictionary<'a> {
     pub fn parse<L: AsRef<[u8]> + ?Sized + 'a>(
         lines: impl IntoIterator<Item = &'a L>,
     ) -> Result<Self, Error> {
-        parse_members(lines, Parser::dictionary_member)
+        parse_members_separated_by_comma_or_line(lines, Parser::dictionary_member)
     }
 }
 
@@ -54,7 +54,7 @@ impl<'a> Item<'a> {
     ) -> Result<Self, Error> {
         let mut lines = lines.into_iter();
         let line = lines.next().map_or(&[][..], AsRef::as_ref);
-        let mut parser = Parser::new(1, line)?;
+        let mut parser = Parser::new(0, line)?;
         parser.skip_spaces();
         let item = parser.item()?;
         parser.skip_spaces();
@@ -65,65 +65,68 @@ impl<'a> Item<'a> {
     }
 }
 
-/// `,`か行の境目で区切った要素を、`read`で1つずつ読む
-///
-/// RFC 9651の手順では、すべての行を`,`でつないでから読む。
-/// この関数は、読んだ値が元の行を参照できるように、行をつながずに読む。
-/// 結果が違うのは、文字列の途中で行が分かれているときだけで、そのときはエラーになる。
-/// RFC 9651の4.2節は、このエラーを認めている。
-fn parse_members<'a, L: AsRef<[u8]> + ?Sized + 'a, T, C: FromIterator<T>>(
+fn parse_members_separated_by_comma_or_line<
+    'a,
+    L: AsRef<[u8]> + ?Sized + 'a,
+    T,
+    C: FromIterator<T>,
+>(
     lines: impl IntoIterator<Item = &'a L>,
     read: impl Fn(&mut Parser<'a>) -> Result<T, Error>,
 ) -> Result<C, Error> {
-    let mut lines = (1..).zip(lines).peekable();
-    let mut parser = Parser::new(0, &[])?;
-    let mut next = || {
-        if parser.peek().is_some() {
-            parser.expect(b',', "expected `,`")?;
-            parser.skip_optional_whitespace();
-        } else if let Some((number, line)) = lines.next() {
-            parser = Parser::new(number, line.as_ref())?;
-            if number > 1 {
+    let mut lines = lines.into_iter().enumerate().peekable();
+    let mut current_line: Option<Parser<'a>> = None;
+    let mut next_member = || {
+        let parser = match &mut current_line {
+            Some(parser) if parser.peek().is_some() => {
+                parser.expect(b',', "expected `,`")?;
                 parser.skip_optional_whitespace();
-            } else {
-                parser.skip_spaces();
-                if parser.peek().is_none() && lines.peek().is_none() {
+                parser
+            }
+            _ => {
+                let Some((line_index, line)) = lines.next() else {
+                    return Ok(None);
+                };
+                let parser = current_line.insert(Parser::new(line_index, line.as_ref())?);
+                if line_index == 0 {
+                    parser.skip_spaces();
+                } else {
+                    parser.skip_optional_whitespace();
+                }
+                let is_only_line = line_index == 0 && lines.peek().is_none();
+                if is_only_line && parser.peek().is_none() {
                     return Ok(None);
                 }
+                parser
             }
-        } else {
-            return Ok(None);
-        }
-        // 末尾に`,`があるときと、複数の行の中に空の行があるときは、ここでエラーになる
-        let member = read(&mut parser)?;
+        };
+        let member = read(parser)?;
         parser.skip_optional_whitespace();
         Ok(Some(member))
     };
-    std::iter::from_fn(|| next().transpose()).collect()
+    std::iter::from_fn(|| next_member().transpose()).collect()
 }
 
 struct Parser<'a> {
-    /// ASCIIの文字だけを含む、1行分の値
-    input: &'a str,
+    ascii: &'a str,
     position: usize,
-    /// 1から数えた行の番号
-    line: usize,
+    line_index: usize,
 }
 
 impl<'a> Parser<'a> {
-    fn new(line: usize, input: &'a [u8]) -> Result<Self, Error> {
+    fn new(line_index: usize, input: &'a [u8]) -> Result<Self, Error> {
         match str::from_utf8(input) {
-            Ok(input) if input.is_ascii() => Ok(Self {
-                input,
+            Ok(ascii) if ascii.is_ascii() => Ok(Self {
+                ascii,
                 position: 0,
-                line,
+                line_index,
             }),
             _ => {
                 let position = input.iter().take_while(|c| c.is_ascii()).count();
                 Err(Error::syntax(
                     "found a non-ASCII character",
-                    line,
-                    position + 1,
+                    line_index,
+                    position,
                 ))
             }
         }
@@ -151,7 +154,7 @@ impl<'a> Parser<'a> {
     }
 
     fn inner_list(&mut self) -> Result<InnerList<'a>, Error> {
-        self.skip_first();
+        self.expect(b'(', "expected `(`")?;
         let mut items = Vec::new();
         loop {
             self.skip_spaces();
@@ -178,7 +181,6 @@ impl<'a> Parser<'a> {
         std::iter::from_fn(|| self.eat(b';').then(|| self.parameter())).collect()
     }
 
-    /// `;`に続くキーと値を読む
     fn parameter(&mut self) -> Result<(Key<'a>, BareItem<'a>), Error> {
         self.skip_spaces();
         let key = self.key()?;
@@ -209,7 +211,6 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// [`Integer`]か[`Decimal`]を読む
     fn number(&mut self) -> Result<BareItem<'a>, Error> {
         let start = self.position;
         let sign = if self.eat(b'-') { -1 } else { 1 };
@@ -238,7 +239,7 @@ impl<'a> Parser<'a> {
     fn string(&mut self) -> Result<SfString<'a>, Error> {
         let start = self.position;
         let is_literal = |c| !matches!(c, b'"' | b'\\');
-        self.skip_first();
+        self.expect(b'"', "expected `\"`")?;
         let mut output = Cow::Borrowed(self.take_while(is_literal));
         loop {
             match self.next() {
@@ -263,7 +264,7 @@ impl<'a> Parser<'a> {
 
     fn byte_sequence(&mut self) -> Result<Vec<u8>, Error> {
         let start = self.position;
-        self.skip_first();
+        self.expect(b':', "expected `:`")?;
         let encoded = self.take_while(|c| c != b':');
         self.expect(b':', "expected a closing `:`")?;
         crate::base64::decode(encoded)
@@ -271,7 +272,7 @@ impl<'a> Parser<'a> {
     }
 
     fn boolean(&mut self) -> Result<bool, Error> {
-        self.skip_first();
+        self.expect(b'?', "expected `?`")?;
         if self.eat(b'1') {
             Ok(true)
         } else if self.eat(b'0') {
@@ -282,7 +283,7 @@ impl<'a> Parser<'a> {
     }
 
     fn date(&mut self) -> Result<Integer, Error> {
-        self.skip_first();
+        self.expect(b'@', "expected `@`")?;
         let start = self.position;
         match self.number()? {
             BareItem::Integer(seconds) => Ok(seconds),
@@ -292,7 +293,7 @@ impl<'a> Parser<'a> {
 
     fn display_string(&mut self) -> Result<Cow<'a, str>, Error> {
         let start = self.position;
-        self.skip_first();
+        self.expect(b'%', "expected `%`")?;
         self.expect(b'"', "expected `\"` after `%`")?;
         let encoded = self.take_while(|c| c != b'"');
         self.expect(b'"', "expected a closing `\"`")?;
@@ -311,20 +312,13 @@ impl<'a> Parser<'a> {
     }
 
     fn peek(&self) -> Option<u8> {
-        self.input.as_bytes().get(self.position).copied()
+        self.ascii.as_bytes().get(self.position).copied()
     }
 
     fn next(&mut self) -> Option<u8> {
         let c = self.peek()?;
         self.position += 1;
         Some(c)
-    }
-
-    /// 先頭の1文字を読み飛ばす
-    ///
-    /// どの文字かは、呼び出し側が値の種類を決めるときに確かめている。
-    fn skip_first(&mut self) {
-        self.position += 1;
     }
 
     fn eat(&mut self, expected: u8) -> bool {
@@ -344,7 +338,7 @@ impl<'a> Parser<'a> {
     }
 
     fn take_while(&mut self, predicate: impl Fn(u8) -> bool) -> &'a str {
-        let rest = &self.input[self.position..];
+        let rest = &self.ascii[self.position..];
         let end = rest.bytes().position(|c| !predicate(c));
         let taken = &rest[..end.unwrap_or(rest.len())];
         self.position += taken.len();
@@ -364,11 +358,10 @@ impl<'a> Parser<'a> {
     }
 
     fn error_at(&self, position: usize, message: &'static str) -> Error {
-        Error::syntax(message, self.line, position + 1)
+        Error::syntax(message, self.line_index, position)
     }
 }
 
-/// `digits`は15桁以内の数字に限る
 fn parse_digits(digits: &str) -> i64 {
     digits.parse().expect("at most 15 digits fit in i64")
 }

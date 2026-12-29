@@ -55,7 +55,6 @@ impl From<bool> for BareItem<'_> {
     }
 }
 
-/// 15桁の整数の最大値
 const MAX_15_DIGITS: i64 = 999_999_999_999_999;
 
 /// 15桁以内の整数
@@ -112,7 +111,6 @@ impl From<Decimal> for f64 {
     }
 }
 
-/// `$start`に合う形で始まり、`$is_char`を満たす文字だけが続く文字列の型を作る
 macro_rules! text_type {
     ($(#[$attribute:meta])* $name:ident, $start:pat, $is_char:ident, $error:literal) => {
         $(#[$attribute])*
@@ -207,7 +205,6 @@ const fn is_string_char(c: u8) -> bool {
     matches!(c, b' '..=b'~')
 }
 
-/// RFC 9110の`tchar`と、`:`と`/`
 pub(crate) const fn is_token_char(c: u8) -> bool {
     c.is_ascii_alphanumeric()
         || matches!(
