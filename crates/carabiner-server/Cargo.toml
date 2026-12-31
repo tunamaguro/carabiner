@@ -13,3 +13,8 @@ tower-http = { version = "0.7.1", features = ["trace", "normalize-path"] }
 
 tracing = { workspace = true }
 tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
+
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+
+[dev-dependencies]
