@@ -83,25 +83,28 @@ pub struct Actor {
     /// https://www.w3.org/TR/activitypub/#inbox
     pub inbox: String,
     /// https://www.w3.org/TR/activitypub/#outbox
-    pub outbox: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outbox: Option<String>,
     /// ハンドル名
     /// https://www.w3.org/TR/activitypub/#preferredUsername
-    #[serde(rename = "preferredUsername", skip_serializing_if = "Option::is_some")]
+    #[serde(rename = "preferredUsername", skip_serializing_if = "Option::is_none")]
     pub preferred_username: Option<String>,
     /// https://www.w3.org/TR/activitypub/#following
-    #[serde(skip_serializing_if = "Option::is_some")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub following: Option<String>,
     /// https://www.w3.org/TR/activitypub/#followers
-    #[serde(skip_serializing_if = "Option::is_some")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub followers: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_some")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub endpoints: Option<ServerEndpoints>,
+    #[serde(rename = "publicKey", skip_serializing_if = "Option::is_none")]
+    pub public_key: Option<ActorPublicKey>,
 }
 
 /// https://www.w3.org/TR/activitypub/#endpoints
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ServerEndpoints {
-    #[serde(skip_serializing_if = "Option::is_some")]
+    #[serde(rename = "sharedInbox", skip_serializing_if = "Option::is_none")]
     pub shared_inbox: Option<String>,
 }
 
@@ -132,4 +135,112 @@ pub struct Multikey {
     pub controller: String,
     #[serde(rename = "publicKeyMultibase")]
     pub public_key_multibase: String,
+}
+
+object_kind!(
+    /// Follow type
+    #[derive(Default)]
+
+    pub enum FollowKind {
+        #[default]
+        Follow,
+    }
+);
+
+/// Follow activity
+/// https://www.w3.org/TR/activitypub/#follow-activity-inbox
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Follow {
+    #[serde(rename = "type")]
+    pub kind: FollowKind,
+    pub id: String,
+    pub actor: String,
+    pub object: String,
+}
+
+object_kind!(
+    /// Accept type
+    #[derive(Default)]
+
+    pub enum AcceptKind {
+        #[default]
+        Accept,
+    }
+);
+
+/// Accept Follow activity
+/// https://www.w3.org/TR/activitypub/#accept-activity-inbox
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Accept<T> {
+    #[serde(rename = "type")]
+    pub kind: AcceptKind,
+    pub id: String,
+    pub actor: String,
+    pub object: T,
+}
+
+object_kind!(
+    /// Reject type
+    #[derive(Default)]
+
+    pub enum RejectKind {
+        #[default]
+        Reject,
+    }
+);
+
+/// Reject activity
+/// https://www.w3.org/TR/activitypub/#reject-activity-inbox
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Reject<T> {
+    #[serde(rename = "type")]
+    pub kind: RejectKind,
+    pub id: String,
+    pub actor: String,
+    pub object: T,
+}
+
+object_kind!(
+    /// Undo type
+    #[derive(Default)]
+
+    pub enum UndoKind {
+        #[default]
+        Undo,
+    }
+);
+
+/// Undo activity
+/// https://www.w3.org/TR/activitypub/#undo-activity-inbox
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Undo<T> {
+    #[serde(rename = "type")]
+    pub kind: UndoKind,
+    pub id: String,
+    pub actor: String,
+    pub object: T,
+}
+
+/// Mastodon等はinboxに来たActivityへ`@context`があることを要求するので、それ用のラッパー
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct WithContext<T> {
+    #[serde(rename = "@context")]
+    pub context: &'static [&'static str],
+    #[serde(flatten)]
+    pub inner: T,
+}
+
+const AS2_CONTEXT: &str = "https://www.w3.org/ns/activitystreams";
+const SECURITY_CONTEXT: &str = "https://w3id.org/security/v1";
+
+impl<T> WithContext<T> {
+    pub const fn actor(inner: T) -> Self {
+        const CONTEXT: &'static [&str] = &[AS2_CONTEXT, SECURITY_CONTEXT];
+        WithContext { context: CONTEXT, inner }
+    }
+
+    pub const fn activity(inner: T) -> Self {
+        const CONTEXT: &'static [&str] = &[AS2_CONTEXT];
+        WithContext { context: CONTEXT, inner }
+    }
 }
