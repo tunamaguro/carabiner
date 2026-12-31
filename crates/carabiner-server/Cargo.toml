@@ -6,3 +6,10 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal"] }
+axum = "0.8.9"
+tower = "0.5.3"
+tower-http = { version = "0.7.1", features = ["trace", "normalize-path"] }
+
+tracing = { workspace = true }
+tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
