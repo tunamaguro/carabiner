@@ -115,6 +115,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "carabiner-server"
+version = "0.1.0"
+
+[[package]]
 name = "carabiner-sfv"
 version = "0.1.0"
 dependencies = [

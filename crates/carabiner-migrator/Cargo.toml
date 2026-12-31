@@ -16,4 +16,4 @@ tracing.workspace = true
 carabiner-test-db = { workspace = true }
 test-context = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt"] }
-trybuild = { workspace = true }
+trybuild = "1.0.128"
